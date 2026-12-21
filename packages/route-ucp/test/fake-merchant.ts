@@ -2,6 +2,12 @@ import type { AddressInfo } from "node:net";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import type { Merchant } from "@browsernet/contracts";
 
+declare module "fastify" {
+  interface FastifyContextConfig {
+    operation?: Operation;
+  }
+}
+
 export const VERSION = "2026-08-25";
 export const CARD_NUMBER = "4000009990001984";
 
@@ -95,10 +101,9 @@ export async function startFakeMerchant() {
     app.removeAllContentTypeParsers();
     app.addContentTypeParser("*", { parseAs: "string" }, (_request, body, done) => done(null, body));
     app.addHook("preHandler", async (request) => {
-      const operation = request.routeOptions.config as { operation?: Operation };
       requests.push({
         server,
-        operation: operation.operation ?? "other",
+        operation: request.routeOptions.config.operation ?? "other",
         method: request.method,
         path: request.url,
         headers: request.headers,

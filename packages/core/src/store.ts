@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS purchases (
   approved_at timestamptz,
   submitted_at timestamptz,
   confirmed_at timestamptz,
+  settled_at timestamptz,
   audit_seq integer NOT NULL,
   audit_head text NOT NULL,
   UNIQUE (agent_id, idempotency_hash)
@@ -151,7 +152,7 @@ export interface Store {
   /** Adds events without touching the purchase or its version. */
   append(id: string, events: NewEvent[], at: string): Promise<void>;
   events(id: string): Promise<{ row: PurchaseRow; events: AuditEvent[] } | null>;
-  /** Everything that still needs work, including orders confirmed after `watchSince`. */
+  /** Everything that still needs work, including orders confirmed or cancelled after `watchSince`. */
   unfinished(watchSince: string): Promise<{ id: string; state: PurchaseState }[]>;
   expiredQuotes(now: string): Promise<string[]>;
   counts(): Promise<{ states: StateCount[]; medianApprovalToConfirmedMs: number | null }>;
@@ -359,7 +360,7 @@ class SqlStore implements Store {
       `SELECT id, state FROM purchases
        WHERE state IN ('draft', 'quoted', 'approved', 'paying', 'submitted', 'handed_off')
           OR spend_release_due
-          OR (state IN ('confirmed', 'cancelled') AND confirmed_at >= $1::timestamptz)
+          OR (state IN ('confirmed', 'cancelled') AND settled_at >= $1::timestamptz)
        ORDER BY row_no`,
       [watchSince],
     );
@@ -454,8 +455,8 @@ async function writeChange(sql: Sql, current: PurchaseRow, change: Change, at: s
        state = $2, version = version + 1, body = $3, route = $4, route_state = $5, spend_id = $6, spend_release_due = $7,
        failure_code = $8, handoff_reason = $9, quote_expires_at = $10::timestamptz, approved_total = $11,
        approved_at = $12::timestamptz, submitted_at = $13::timestamptz, confirmed_at = $14::timestamptz,
-       audit_seq = $15, audit_head = $16
-     WHERE id = $1 AND version = $17
+       settled_at = $15::timestamptz, audit_seq = $16, audit_head = $17
+     WHERE id = $1 AND version = $18
      RETURNING ${ROW_COLUMNS}`,
     [
       purchase.id,
@@ -472,6 +473,7 @@ async function writeChange(sql: Sql, current: PurchaseRow, change: Change, at: s
       purchase.approval?.approvedAt ?? null,
       purchase.submittedAt,
       change.to === "confirmed" ? at : current.confirmedAt,
+      purchase.settledAt,
       head.seq,
       head.hash,
       current.version,

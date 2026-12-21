@@ -216,6 +216,37 @@ describe("after a crash", () => {
     expect(later.route.executes).toEqual([]);
   });
 
+  it("still sees the refund of an order that was already cancelled when it was found", async () => {
+    const { boot, crash } = await machine();
+    const cancelledOrder = (refunded: number) => ({ kind: "order" as const, order: orderFor({ status: "cancelled", refunded }) });
+    const first = await boot({ script: { execute: submitting(() => ({ kind: "uncertain", detail: "lost" })), inspect: () => cancelledOrder(0) } });
+    const { id } = await askAndApprove(first.service);
+    await reach(first.service, id, "cancelled");
+    await crash();
+
+    const second = await boot({ script: { inspect: () => cancelledOrder(5036) } });
+    await eventually(async () => (await second.service.getPurchase(owner, id)).order?.refunded === 5036, "the refund is recorded");
+    expect(second.route.executes).toEqual([]);
+  });
+
+  it("watches an order for as long after its cancellation as it would have without the crash", async () => {
+    const { boot, crash } = await machine();
+    let now = Date.now();
+    const clock = () => new Date(now);
+    const first = await boot({ clock });
+    const { id } = await askAndApprove(first.service);
+    await reach(first.service, id, "confirmed");
+    now += 50_000;
+    first.route.script = { inspect: () => ({ kind: "order", order: orderFor({ status: "cancelled" }) }) };
+    await reach(first.service, id, "cancelled");
+    await crash();
+
+    // Past the watch time of the confirmation, but not of the cancellation.
+    now += 20_000;
+    const second = await boot({ clock, script: { inspect: () => ({ kind: "order", order: orderFor({ status: "cancelled", refunded: 5036 }) }) } });
+    await eventually(async () => (await second.service.getPurchase(owner, id)).order?.refunded === 5036, "the refund is recorded");
+  });
+
   it("cancels a spend whose cancelling was cut short", async () => {
     const { boot, crash } = await machine();
     const wallet = new FakeWallet();
