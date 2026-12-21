@@ -1,0 +1,46 @@
+import type { Metadata, Viewport } from "next";
+import Link from "next/link";
+import type { ReactNode } from "react";
+import { NavLink } from "@/components/nav-link.tsx";
+import "./globals.css";
+
+export const metadata: Metadata = { title: { default: "BrowserNet", template: "%s · BrowserNet" } };
+export const viewport: Viewport = {
+  colorScheme: "light dark",
+  themeColor: [
+    { media: "(prefers-color-scheme: light)", color: "#eceeec" },
+    { media: "(prefers-color-scheme: dark)", color: "#0f1412" },
+  ],
+};
+
+/** Every page is live data behind a per-request script nonce, so nothing may be prerendered. */
+export const dynamic = "force-dynamic";
+
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <body>
+        <a className="skip" href="#content">
+          Skip to content
+        </a>
+        <header className="bar">
+          <div className="bar-inner">
+            <Link href="/" className="wordmark">
+              BrowserNet
+            </Link>
+            <nav aria-label="Main">
+              <NavLink href="/">Purchases</NavLink>
+              <NavLink href="/metrics">Metrics</NavLink>
+            </nav>
+            <p className="test-mode">
+              Test mode<span className="test-mode-more">: no real money moves</span>
+            </p>
+          </div>
+        </header>
+        <main id="content" tabIndex={-1}>
+          {children}
+        </main>
+      </body>
+    </html>
+  );
+}

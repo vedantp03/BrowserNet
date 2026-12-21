@@ -4,9 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "next dev -p 4200",
+    "dev": "next dev -H 127.0.0.1 -p 4200",
     "build": "next build",
-    "start": "next start -p 4200",
-    "typecheck": "tsc --noEmit"
+    "start": "next start -H 127.0.0.1 -p 4200",
+    "typecheck": "next typegen && tsc --noEmit",
+    "check:browser": "tsx test/browser-check.ts"
   }
 }

@@ -1,0 +1,120 @@
+import { type AuditEvent, FailureCodeSchema, HandoffReasonSchema, type PurchaseState, PurchaseStateSchema } from "@browsernet/contracts";
+import { FAILURE_COPY, HANDOFF_COPY } from "./copy.ts";
+import { plainText } from "./text.ts";
+
+export interface TimelineEntry {
+  seq: number;
+  at: string;
+  text: string;
+  detail: string | null;
+}
+
+export const ACTOR_COPY: Readonly<Record<AuditEvent["actor"], string>> = {
+  agent: "the agent",
+  owner: "you",
+  system: "BrowserNet",
+  merchant: "the merchant",
+  wallet: "the wallet",
+};
+
+export const STATE_EVENT_COPY: Readonly<Record<PurchaseState, string>> = {
+  draft: "The agent asked for this purchase.",
+  quoted: "The merchant gave a quote.",
+  awaiting_approval: "BrowserNet asked you to approve the quote.",
+  approved: "You approved the exact total.",
+  paying: "BrowserNet went to the checkout to pay.",
+  submitted: "BrowserNet submitted the payment. From here it only checks the result, and never pays again.",
+  confirmed: "The merchant confirmed the order.",
+  cancelled: "The merchant cancelled the order.",
+  handed_off: "BrowserNet handed the next step to you.",
+  failed: "BrowserNet stopped the purchase.",
+  abandoned: "The purchase was called off.",
+};
+
+const WHO_CALLED_IT_OFF: Partial<Record<AuditEvent["actor"], string>> = {
+  owner: "You declined the purchase.",
+  agent: "The agent called the purchase off.",
+};
+
+/** Events other than state changes that core and the checkout routes are known to record. */
+const EVENT_COPY: Readonly<Record<string, string>> = {
+  "policy.halted": "The live checkout did not match your approval, so BrowserNet stopped it.",
+  "policy.order_total_mismatch": "The merchant's order has a different total from the one you approved.",
+  "policy.unexpected_order": "The merchant now shows a different order number for this purchase. Ask the merchant about it.",
+  "policy.spend_mismatch": "The wallet offered a different amount from the one you approved.",
+  "quote.route_missing": "One way to check out is not set up here, so BrowserNet tried the next one.",
+  "quote.route_unsupported": "The merchant does not offer one way to check out, so BrowserNet tried the next one.",
+  "wallet.error": "The wallet reported a problem.",
+  "wallet.spend_cancelled": "The wallet cancelled the unused card.",
+  "wallet.cancel_failed": "The wallet did not confirm that the unused card is cancelled.",
+  "order.refunded": "The merchant recorded a refund.",
+  "handoff.updated": "What the merchant needs from you changed.",
+  "reconcile.unsettled": "BrowserNet asked the merchant about the order and got no clear answer yet.",
+  "payment.authorized": "The live checkout matched your approval, so the wallet released the card.",
+  "payment.outcome_uncertain": "The merchant's answer was unclear, so BrowserNet started looking for an order.",
+  "adapter.error": "A checkout step failed inside BrowserNet.",
+  "adapter.contract_violation": "A checkout step reported something it was not allowed to do, so BrowserNet did not trust it.",
+  "security.card_data_rejected": "Something that looked like a card number was kept out of this record.",
+  "route.notes_truncated": "There were too many checkout steps to record them all.",
+  "route.ucp.card_tokenized": "The payment site exchanged the card for a single-use token.",
+  "route.ucp.merchant_warnings": "The merchant sent a notice with the checkout.",
+  "route.ucp.recovering": "The merchant's answer was lost, so BrowserNet checked what had happened.",
+  "route.ucp.order_lookup_failed": "BrowserNet could not look up the order.",
+  "route.ucp.complete_replayed": "BrowserNet repeated the identical request, which the merchant must treat as the same payment.",
+  "route.browser.step": "BrowserNet moved to the next checkout step.",
+  "route.browser.card_entered": "BrowserNet filled in the card on the payment form.",
+  "route.browser.pay_clicked": "BrowserNet clicked the pay button once.",
+  "route.browser.order_page_unreadable": "The merchant's order page could not be read.",
+  "route.browser.request_blocked": "BrowserNet blocked the checkout page from contacting a site that is not registered.",
+  "route.browser.overlay_closed": "BrowserNet closed a pop-up on the merchant's page.",
+};
+
+/** The wallet reports the same request again when its status changes. */
+const SPEND_COPY: Readonly<Record<string, string>> = {
+  pending: "BrowserNet asked your wallet for a card limited to this total.",
+  approved: "Your wallet agreed to this total.",
+};
+
+/** "policy.something_new" becomes "Policy: something new", so an event without a sentence is still readable. */
+export function humanizeEventType(type: string): string {
+  const [area = "", ...rest] = plainText(type, 80).split(".");
+  const words = (part: string) => part.replace(/[_-]+/g, " ").trim();
+  const head = words(area);
+  const title = head.charAt(0).toUpperCase() + head.slice(1);
+  return rest.length === 0 ? title : `${title}: ${rest.map(words).join(", ")}`;
+}
+
+function describe(event: AuditEvent): string | null {
+  if (event.type === "wallet.spend_requested") return SPEND_COPY[String(event.data.status)] ?? "The wallet answered BrowserNet's request for a card.";
+  if (!event.type.startsWith("state.")) return Object.hasOwn(EVENT_COPY, event.type) ? (EVENT_COPY[event.type] ?? null) : null;
+  const state = PurchaseStateSchema.safeParse(event.type.slice("state.".length));
+  if (!state.success) return null;
+  return (state.data === "abandoned" && WHO_CALLED_IT_OFF[event.actor]) || STATE_EVENT_COPY[state.data];
+}
+
+/** Why it stopped, for the two states that carry a reason. */
+function detail({ type, data }: AuditEvent): string | null {
+  if (type === "state.failed") {
+    const code = FailureCodeSchema.safeParse(data.code);
+    return code.success ? FAILURE_COPY[code.data].title : null;
+  }
+  if (type === "state.handed_off") {
+    const reason = HandoffReasonSchema.safeParse(data.reason);
+    return reason.success ? HANDOFF_COPY[reason.data].title : null;
+  }
+  return null;
+}
+
+export function toTimeline(events: readonly AuditEvent[]): TimelineEntry[] {
+  return [...events]
+    .sort((a, b) => a.seq - b.seq)
+    .map((event) => {
+      const known = describe(event);
+      return {
+        seq: event.seq,
+        at: event.at,
+        text: known ?? humanizeEventType(event.type),
+        detail: known === null ? `Recorded by ${ACTOR_COPY[event.actor]}` : detail(event),
+      };
+    });
+}

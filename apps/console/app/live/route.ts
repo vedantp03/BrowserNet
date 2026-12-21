@@ -1,0 +1,20 @@
+import type { NextRequest } from "next/server";
+import { PurchaseIdSchema } from "@/lib/api.ts";
+import { versionOf } from "@/lib/purchases.ts";
+import { loadPurchase, loadPurchases } from "@/lib/server.ts";
+
+const answer = (body: string, status = 200) =>
+  new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
+
+/** Answers "has anything changed?" with a fingerprint. The page then asks Next to render itself again. */
+export async function GET(request: NextRequest): Promise<Response> {
+  const requested = request.nextUrl.searchParams.get("purchase");
+  if (requested === null) {
+    const loaded = await loadPurchases();
+    return loaded.ok ? answer(versionOf([...loaded.data.open, ...loaded.data.finished])) : answer("unavailable", 503);
+  }
+  const id = PurchaseIdSchema.safeParse(requested);
+  if (!id.success) return answer("unknown", 404);
+  const loaded = await loadPurchase(id.data);
+  return loaded.ok ? answer(versionOf(loaded.data)) : answer("unavailable", 503);
+}

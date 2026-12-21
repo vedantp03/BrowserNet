@@ -1,0 +1,113 @@
+import { CheckoutHalt, LineSchema, quoteHash, QuoteSchema, TotalsSchema, type Failure, type Quote, type RouteKind, type RouteState } from "@browsernet/contracts";
+import { z } from "zod";
+import { runBounded } from "./async.ts";
+import { createNotes, isIn, type Kernel } from "./kernel.ts";
+import { cleanFailure, failed, PlausibleMoneySchema } from "./outcomes.ts";
+import { checkQuote, DAY_MS } from "./policy.ts";
+import { storableRouteState, type Change, type PurchaseRow } from "./store.ts";
+import { CardDataError, cleanText, describeError } from "./text.ts";
+
+const ABORT_GRACE_MS = 2_000;
+/** Titles are cleaned and shortened by core, so an odd one is no reason to refuse the quote. */
+const LooseQuoteSchema = QuoteSchema.extend({
+  lines: z.array(LineSchema.extend({ title: z.string() })).min(1),
+  totals: TotalsSchema.extend({ total: PlausibleMoneySchema }),
+});
+
+/** Gets a quote for a draft and records it, or records why there is none. Leaves the draft alone when stopped. */
+export async function quoteDraft(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): Promise<void> {
+  const change = await findQuote(kernel, row, stop);
+  if (change !== null) await kernel.persist(row.purchase.id, (current) => (isIn(current, "draft") ? change : null));
+}
+
+async function findQuote(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): Promise<Change | null> {
+  const { purchase } = row;
+  const { request } = purchase;
+  const merchant = kernel.merchants.get(request.merchantId);
+  if (merchant === undefined || !kernel.policy.allowedMerchants.includes(merchant.id)) {
+    return failed({ code: "MERCHANT_NOT_ALLOWED", message: "The owner has not allowed purchases from this merchant." });
+  }
+
+  for (const route of merchant.routes) {
+    const adapter = kernel.routes[route];
+    if (adapter === undefined) {
+      await kernel.record(purchase.id, [{ actor: "system", type: "quote.route_missing", data: { route } }]);
+      continue;
+    }
+    const notes = createNotes(kernel, purchase.id);
+    const { quoteTimeoutMs } = kernel.timing;
+    const run = await runBounded((signal) => adapter.quote(kernel.context(purchase, merchant, signal, notes)), {
+      timeoutMs: quoteTimeoutMs,
+      graceMs: Math.min(ABORT_GRACE_MS, quoteTimeoutMs),
+      stop,
+    });
+    notes.close();
+    await notes.flush();
+    if (run.aborted === "stopped") return null;
+    if (run.settled?.kind !== "value") {
+      const error = run.settled?.error;
+      if (error instanceof CheckoutHalt) return failed(cleanFailure(error.failure, purchase));
+      if (run.aborted === "timeout") return failed({ code: "CHECKOUT_TIMEOUT", message: "The merchant did not produce a quote in time." });
+      return failed(
+        { code: "INTERNAL", message: "The checkout adapter failed while getting a quote." },
+        { events: [{ actor: "system", type: "adapter.error", data: { route, step: "quote", ...describeError(error, false) } }] },
+      );
+    }
+    const result = run.settled.value;
+    if (result.kind === "failed") return failed(cleanFailure(result.failure, purchase));
+    if (result.kind === "quoted") return acceptQuote(kernel, row, route, result.quote, result.routeState);
+    await kernel.record(purchase.id, [{ actor: "system", type: "quote.route_unsupported", data: { route, detail: cleanText(String(result.detail), 300) } }]);
+  }
+  return failed({ code: "MERCHANT_ERROR", message: "None of the checkout routes BrowserNet has work with this merchant." });
+}
+
+async function acceptQuote(kernel: Kernel, row: PurchaseRow, route: RouteKind, raw: Quote, rawState: RouteState): Promise<Change> {
+  const { request } = row.purchase;
+  const merchant = kernel.merchants.get(request.merchantId);
+  const parsed = LooseQuoteSchema.safeParse(raw);
+  if (merchant === undefined || !parsed.success) return failed({ code: "PROTOCOL_ERROR", message: "The merchant's quote could not be read." });
+
+  // The adapter's clock and ours can differ, so only the length of its validity is taken from it.
+  const validFor = Math.min(kernel.timing.quoteTtlMs, Date.parse(parsed.data.expiresAt) - Date.parse(parsed.data.quotedAt));
+  if (validFor <= 0) return failed({ code: "QUOTE_EXPIRED", message: "The merchant's quote had already expired when it arrived." });
+  const quotedAt = kernel.clock();
+  const quote: Quote = {
+    ...parsed.data,
+    lines: parsed.data.lines.map((line) => ({ ...line, sku: cleanText(line.sku, 64) || "unknown", title: cleanText(line.title, 200) || request.sku })),
+    quotedAt: quotedAt.toISOString(),
+    expiresAt: new Date(quotedAt.getTime() + validFor).toISOString(),
+  };
+
+  const spentToday = await kernel.store.spentSince(new Date(quotedAt.getTime() - DAY_MS).toISOString());
+  const problem = checkQuote({ quote, route, request, merchant, policy: kernel.policy, spentToday });
+  if (problem !== null) return failed(safeText(problem));
+
+  let routeState: RouteState;
+  try {
+    routeState = storableRouteState(rawState);
+  } catch (error) {
+    const type = error instanceof CardDataError ? "security.card_data_rejected" : "adapter.error";
+    return failed(
+      { code: "INTERNAL", message: "The checkout adapter returned data that must not be stored." },
+      { events: [{ actor: "system", type, data: { source: "quote route state", route } }] },
+    );
+  }
+  const hash = quoteHash(quote);
+  return {
+    to: "quoted",
+    actor: "merchant",
+    fields: { quote, quoteHash: hash },
+    data: { route, quoteHash: hash, total: quote.totals.total, currency: quote.currency },
+    route,
+    routeState,
+  };
+}
+
+/** `expected` and `observed` can quote the merchant. */
+function safeText(failure: Failure): Failure {
+  return {
+    ...failure,
+    ...(failure.expected === undefined ? {} : { expected: cleanText(failure.expected, 300) }),
+    ...(failure.observed === undefined ? {} : { observed: cleanText(failure.observed, 300) }),
+  };
+}
