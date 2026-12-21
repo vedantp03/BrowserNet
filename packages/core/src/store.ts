@@ -79,6 +79,9 @@ const LOCK_APPROVALS = 2;
 /** Purchases whose approved total counts against the daily cap. */
 const COUNTED_STATES: readonly PurchaseState[] = ["approved", "paying", "submitted", "handed_off", "confirmed"];
 
+/** States in which the owner has the item, may have it, or is about to buy it. */
+const MAYBE_BOUGHT_STATES: readonly PurchaseState[] = ["awaiting_approval", "approved", "paying", "submitted", "handed_off", "confirmed"];
+
 type Param = string | number | boolean | null;
 
 interface Sql {
@@ -103,7 +106,7 @@ export interface PurchaseRow {
   auditHead: ChainHead;
 }
 
-type PurchaseFields = Partial<Pick<Purchase, "quote" | "quoteHash" | "approval" | "walletApprovalUrl" | "card" | "order" | "failure" | "handoff">>;
+type PurchaseFields = Partial<Pick<Purchase, "quote" | "quoteHash" | "approval" | "walletApprovalUrl" | "walletMaxCharge" | "card" | "order" | "cautions" | "failure" | "handoff">>;
 
 /** One atomic step: at most one state transition, the fields that go with it, and its audit events. */
 export interface Change {
@@ -128,6 +131,15 @@ export interface NewPurchase {
   requestHash: string;
 }
 
+export interface HistoryQuery {
+  /** The purchase that is being quoted, which does not count. */
+  id: string;
+  merchantId: string;
+  sku: string;
+  similarSince: string;
+  ordersSince: string;
+}
+
 export interface StateCount {
   state: PurchaseState;
   failureCode: string | null;
@@ -149,6 +161,10 @@ export interface Store {
   /** Like `apply`, but picks the change from what other approvals since `since` add up to, one approval at a time. */
   applyApproval(seen: PurchaseRow, decide: (spent: number) => Change, since: string, at: string): Promise<PurchaseRow | null>;
   spentSince(since: string): Promise<number>;
+  /** What the owner should know about earlier purchases before approving this one. */
+  history(query: HistoryQuery): Promise<{ similar: PurchaseRow | null; orders: number; cancelled: number }>;
+  /** Records that the merchant still says the same about the order. Not a change, so it leaves no audit event. */
+  markChecked(id: string, at: string): Promise<void>;
   /** Adds events without touching the purchase or its version. */
   append(id: string, events: NewEvent[], at: string): Promise<void>;
   events(id: string): Promise<{ row: PurchaseRow; events: AuditEvent[] } | null>;
@@ -232,6 +248,8 @@ export function storableRouteState(routeState: RouteState): RouteState {
 /** The purchase after a change, with the timestamps and clean-ups every transition implies. */
 function nextPurchase(current: Purchase, change: Change, at: string): Purchase {
   const next: Purchase = { ...current, ...change.fields, updatedAt: at };
+  // An order only ever comes from the merchant's answer, so recording one is also a check.
+  if (change.fields?.order != null) next.orderCheckedAt = at;
   if (change.to === undefined) return next;
   if (!canTransition(current.state, change.to)) throw new Error(`Illegal transition ${current.state} -> ${change.to}`);
   next.state = change.to;
@@ -331,6 +349,36 @@ class SqlStore implements Store {
 
   async spentSince(since: string): Promise<number> {
     return sumApproved(this.#open(), since);
+  }
+
+  async history({ id, merchantId, sku, similarSince, ordersSince }: HistoryQuery): ReturnType<Store["history"]> {
+    const sql = this.#open();
+    const [similar] = await sql.query(
+      `SELECT ${ROW_COLUMNS} FROM purchases
+       WHERE id <> $1 AND body::json->'request'->>'merchantId' = $2 AND body::json->'request'->>'sku' = $3
+         AND (body::json->>'createdAt')::timestamptz >= $4::timestamptz
+         AND state IN (${placeholders(MAYBE_BOUGHT_STATES.length, 5)})
+       ORDER BY row_no DESC LIMIT 1`,
+      [id, merchantId, sku, similarSince, ...MAYBE_BOUGHT_STATES],
+    );
+    const [counts] = await sql.query(
+      `SELECT count(*)::int AS orders, (count(*) FILTER (WHERE state = 'cancelled'))::int AS cancelled FROM purchases
+       WHERE state IN ('confirmed', 'cancelled') AND body::json->'request'->>'merchantId' = $1 AND submitted_at >= $2::timestamptz`,
+      [merchantId, ordersSince],
+    );
+    return {
+      similar: similar === undefined ? null : RowSchema.parse(similar),
+      ...z.object({ orders: z.number().int(), cancelled: z.number().int() }).parse(counts),
+    };
+  }
+
+  async markChecked(id: string, at: string): Promise<void> {
+    await this.#open().transaction(async (sql) => {
+      // The lock keeps a change that is being written from being overwritten with the older body.
+      const [row] = await sql.query(`SELECT ${ROW_COLUMNS} FROM purchases WHERE id = $1 FOR UPDATE`, [id]);
+      if (row === undefined) return;
+      await sql.query("UPDATE purchases SET body = $2 WHERE id = $1", [id, JSON.stringify({ ...RowSchema.parse(row).purchase, orderCheckedAt: at })]);
+    });
   }
 
   async append(id: string, events: NewEvent[], at: string): Promise<void> {

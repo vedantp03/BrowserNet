@@ -1,4 +1,4 @@
-import { CheckoutHalt, LineSchema, quoteHash, QuoteSchema, TotalsSchema, type Failure, type Quote, type RouteKind, type RouteState } from "@browsernet/contracts";
+import { CheckoutHalt, LineSchema, quoteHash, QuoteSchema, TotalsSchema, type Caution, type Failure, type Quote, type RouteKind, type RouteState } from "@browsernet/contracts";
 import { z } from "zod";
 import { runBounded } from "./async.ts";
 import { createNotes, isIn, type Kernel } from "./kernel.ts";
@@ -8,6 +8,8 @@ import { storableRouteState, type Change, type PurchaseRow } from "./store.ts";
 import { CardDataError, cleanText, describeError } from "./text.ts";
 
 const ABORT_GRACE_MS = 2_000;
+const SIMILAR_DAYS = 7;
+const MERCHANT_RECORD_DAYS = 90;
 /** Titles are cleaned and shortened by core, so an odd one is no reason to refuse the quote. */
 const LooseQuoteSchema = QuoteSchema.extend({
   lines: z.array(LineSchema.extend({ title: z.string() })).min(1),
@@ -93,14 +95,35 @@ async function acceptQuote(kernel: Kernel, row: PurchaseRow, route: RouteKind, r
     );
   }
   const hash = quoteHash(quote);
+  const cautions = await findCautions(kernel, row);
   return {
     to: "quoted",
     actor: "merchant",
-    fields: { quote, quoteHash: hash },
-    data: { route, quoteHash: hash, total: quote.totals.total, currency: quote.currency },
+    fields: { quote, quoteHash: hash, cautions },
+    data: { route, quoteHash: hash, total: quote.totals.total, currency: quote.currency, ...(cautions.length > 0 && { cautions: cautions.map(({ code }) => code) }) },
     route,
     routeState,
   };
+}
+
+/** What earlier purchases say about this one. */
+async function findCautions(kernel: Kernel, { purchase }: PurchaseRow): Promise<Caution[]> {
+  const { merchantId, sku } = purchase.request;
+  const daysAgo = (days: number): string => new Date(kernel.clock().getTime() - days * DAY_MS).toISOString();
+  const { similar, orders, cancelled } = await kernel.store.history({
+    id: purchase.id,
+    merchantId,
+    sku,
+    similarSince: daysAgo(SIMILAR_DAYS),
+    ordersSince: daysAgo(MERCHANT_RECORD_DAYS),
+  });
+  const cautions: Caution[] = [];
+  if (similar !== null) {
+    const { id, agentId, state, createdAt } = similar.purchase;
+    cautions.push({ code: "SIMILAR_PURCHASE", purchaseId: id, agentId, state, at: createdAt });
+  }
+  if (cancelled > 0) cautions.push({ code: "MERCHANT_CANCELS_ORDERS", cancelled, orders });
+  return cautions;
 }
 
 /** `expected` and `observed` can quote the merchant. */

@@ -48,6 +48,10 @@ const EVENT_COPY: Readonly<Record<string, string>> = {
   "wallet.spend_cancelled": "The wallet cancelled the unused card.",
   "wallet.cancel_failed": "The wallet did not confirm that the unused card is cancelled.",
   "order.refunded": "The merchant recorded a refund.",
+  "order.shipped": "The merchant says the order was sent.",
+  "order.delivered": "The merchant says the order was delivered.",
+  "order.delivery_problem": "The merchant reports a problem with the delivery.",
+  "order.cancel_reason": "The merchant gave a reason for cancelling.",
   "handoff.updated": "What the merchant needs from you changed.",
   "reconcile.unsettled": "BrowserNet asked the merchant about the order and got no clear answer yet.",
   "payment.authorized": "The live checkout matched your approval, so the wallet released the card.",
@@ -71,7 +75,7 @@ const EVENT_COPY: Readonly<Record<string, string>> = {
 
 /** The wallet reports the same request again when its status changes. */
 const SPEND_COPY: Readonly<Record<string, string>> = {
-  pending: "BrowserNet asked your wallet for a card limited to this total.",
+  pending: "BrowserNet asked your wallet for a card for this total.",
   approved: "Your wallet agreed to this total.",
 };
 

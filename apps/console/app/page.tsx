@@ -7,7 +7,7 @@ import { PurchaseList } from "@/components/purchase-list.tsx";
 import { QuoteRows } from "@/components/quote-rows.tsx";
 import { Row, Sheet } from "@/components/sheet.tsx";
 import { plural } from "@/lib/format.ts";
-import { groupOpen, headline, inProgress, versionOf } from "@/lib/purchases.ts";
+import { groupOpen, headline, inProgress, mayChange, splitCancelled, versionOf } from "@/lib/purchases.ts";
 import { FINISHED_LIMIT, loadPurchases } from "@/lib/server.ts";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -39,11 +39,12 @@ export default async function PurchasesPage() {
   const { open, finished } = loaded.data;
   const { waiting, active } = groupOpen(open);
   const now = Date.now();
+  const { cancelled, rest } = splitCancelled(finished, now);
   const empty = open.length === 0 && finished.length === 0;
 
   return (
     <>
-      <LiveRefresh version={versionOf([...open, ...finished])} active={inProgress(open)} source="/live" />
+      <LiveRefresh version={versionOf([...open, ...finished])} active={inProgress(open)} watching={mayChange([...open, ...finished])} source="/live" />
       <header className="page-head">
         <h1>
           {waiting.length > 0
@@ -74,16 +75,22 @@ export default async function PurchasesPage() {
         </article>
       ))}
 
+      {cancelled.length > 0 && (
+        <section aria-labelledby="cancelled-heading" className="block">
+          <h2 id="cancelled-heading">Cancelled by the merchant this week</h2>
+          <PurchaseList purchases={cancelled} />
+        </section>
+      )}
       {active.length > 0 && (
         <section aria-labelledby="active-heading" className="block">
           <h2 id="active-heading">Active</h2>
           <PurchaseList purchases={active} />
         </section>
       )}
-      {finished.length > 0 && (
+      {rest.length > 0 && (
         <section aria-labelledby="finished-heading" className="block">
           <h2 id="finished-heading">Finished</h2>
-          <PurchaseList purchases={finished} />
+          <PurchaseList purchases={rest} />
           {finished.length === FINISHED_LIMIT && <p className="note">Only the latest {FINISHED_LIMIT} are listed.</p>}
         </section>
       )}

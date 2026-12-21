@@ -26,7 +26,7 @@ it("serves the tools over stdio", async () => {
   const client = new Client({ name: "test", version: "1.0.0" });
   await client.connect(transport);
   onTestFinished(() => client.close());
-  expect((await client.listTools()).tools).toHaveLength(6);
+  expect((await client.listTools()).tools).toHaveLength(7);
   const result = await client.callTool({ name: "get_purchase", arguments: { purchase_id: "pur_1" } });
   expect(result.structuredContent).toMatchObject({ purchase: { state: "awaiting_approval" } });
 });

@@ -276,6 +276,27 @@ const checks: Record<ScenarioSku, () => Promise<void>> = {
     expect((await ucp.get(done.id)).status).toBe("completed");
     expectLedger(sandbox, done.id, { submits: 1, orders: 1, net: 0 });
   },
+
+  "BN-CANCEL-SILENT": async () => {
+    const done = await pay(await ucp.quote("BN-CANCEL-SILENT"));
+    const orderId = done.order?.id ?? "";
+    expect((await ucp.get(done.id)).status).toBe("completed");
+    const cancelled = await until(() => ucp.order(orderId), (order) => order.status === "cancelled");
+    expect(cancelled.adjustments.map(({ type, description }) => [type, description])).toEqual([["cancellation", undefined], ["refund", "Full refund"]]);
+    // From now on only the order itself can tell.
+    expect((await ucp.call("GET", `/checkout-sessions/${done.id}`)).status).toBe(404);
+    expectLedger(sandbox, done.id, { submits: 1, orders: 1, net: 0 });
+  },
+
+  "BN-SHIPPED": async () => {
+    const done = await pay(await ucp.quote("BN-SHIPPED"));
+    await expectConfirmed("BN-SHIPPED", done);
+    const orderId = done.order?.id ?? "";
+    const shown = await until(() => ucp.order(orderId), (order) => order.fulfillment.events.length === 2);
+    expect(shown.fulfillment.events.map(({ type }) => type)).toEqual(["shipped", "delivered"]);
+    expect(new Set(shown.fulfillment.events.map((event) => event.tracking_number)).size).toBe(1);
+    expect(shown.line_items[0]).toMatchObject({ quantity: { total: 1, fulfilled: 1 }, status: "fulfilled" });
+  },
 };
 
 describe("UCP scenarios", () => {

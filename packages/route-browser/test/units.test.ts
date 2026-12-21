@@ -82,6 +82,22 @@ describe("reading an order", () => {
     });
   });
 
+  it("reads the reason and the parcel when the page shows them, and never lets them hide the order", () => {
+    const rows = (extra: Record<string, string>) => [...page().rows, ...Object.entries(extra).map(([label, value]) => ({ label, value }))];
+    const read = (extra: Record<string, string>, status = "Placed") => readOrder(page({ status: [status], rows: rows(extra) }), MERCHANT, SANDBOX_STORE);
+    expect(read({ Reason: "Could not\n verify" }, "Cancelled")).toMatchObject({ status: "cancelled", cancelReason: "Could not verify" });
+    expect(read({ Reason: "Gift" })).not.toHaveProperty("cancelReason");
+    expect(read({ Delivery: "Shipped", Carrier: "Post", "Tracking number": "TRK-1" })?.shipment).toEqual({ status: "shipped", carrier: "Post", trackingNumber: "TRK-1" });
+    expect(read({ Delivery: "Delivery problem" })?.shipment).toEqual({ status: "problem" });
+    const oddities: Record<string, string>[] = [{ Delivery: "Any day now" }, { "Tracking number": "TRK-1" }];
+    for (const odd of oddities) {
+      expect(read(odd)).toMatchObject({ id: "ord_1" });
+      expect(read(odd)).not.toHaveProperty("shipment");
+    }
+    expect(read({ Delivery: "Shipped", "Tracking number": "9400111899223197428490" })?.shipment?.trackingNumber).toBe("9400111899223197428490");
+    expect(read({ Reason: "Card 4000009990001984 was refused" }, "Cancelled")?.cancelReason).toBe("Card [redacted] was refused");
+  });
+
   it.each([
     ["on another origin", { origin: "http://localhost:4302" }],
     ["with two numbers", { id: ["ord_1", "ord_2"] }],

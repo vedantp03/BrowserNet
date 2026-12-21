@@ -1,4 +1,4 @@
-import type { Purchase } from "@browsernet/contracts";
+import type { Order, Purchase } from "@browsernet/contracts";
 import Link from "next/link";
 import { STATE_COPY } from "../lib/copy.ts";
 import { formatDayTime } from "../lib/format.ts";
@@ -6,10 +6,24 @@ import { amountOf, headline, itemSummary } from "../lib/purchases.ts";
 import { plainText } from "../lib/text.ts";
 import { StateMark } from "./state-mark.tsx";
 
+const SHIPMENT_REMARK = {
+  none: "The merchant confirmed the order",
+  shipped: "The merchant says it was sent",
+  delivered: "The merchant says it was delivered",
+  problem: "The merchant reports a problem with the delivery",
+} as const;
+
+function cancelRemark(order: Order | null): string {
+  if (order === null || order.refunded === 0) return "The order is not coming, and no refund is recorded yet";
+  return order.refunded >= order.total ? "The order is not coming, and it was refunded in full" : "The order is not coming, and part of it was refunded";
+}
+
 function remark(purchase: Purchase): string {
   if (purchase.walletApprovalUrl !== null) return "Next step: approve it in your wallet";
   if (purchase.state === "handed_off" || purchase.state === "failed") return headline(purchase);
   if (purchase.state === "abandoned") return headline(purchase);
+  if (purchase.state === "confirmed") return SHIPMENT_REMARK[purchase.order?.shipment?.status ?? "none"];
+  if (purchase.state === "cancelled") return cancelRemark(purchase.order);
   return STATE_COPY[purchase.state].sentence;
 }
 

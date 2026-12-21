@@ -35,6 +35,8 @@ export interface StackOptions {
   /** Where the database lives. In memory when left out. */
   dataDir?: string;
   wallet?: WalletAdapter["kind"];
+  /** The Link CLI to run. Found on the PATH when left out. */
+  linkCli?: string;
   /** Overrides parts of the default test policy: 500 USD per purchase and 2000 USD per day. */
   policy?: Partial<ServiceDeps["policy"]>;
   /** Random for each start when left out. */
@@ -88,7 +90,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
       store,
       merchants: [merchant],
       routes,
-      wallet: options.wallet === "link-test" ? createLinkTestWallet() : createSandboxWallet(),
+      wallet: options.wallet === "link-test" ? createLinkTestWallet({ binary: options.linkCli }) : createSandboxWallet(),
       owner: { id: OWNER_ID, buyer: TEST_BUYER },
       policy: {
         perPurchaseCap: 50_000,

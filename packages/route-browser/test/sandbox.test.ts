@@ -57,10 +57,12 @@ async function purchase(sku: string, expected: Scenario["expect"]["browser"]): P
   if (result.kind === "failed") return finish({ state: "failed", failure: result.failure.code }, total);
   if (result.kind === "handoff") return finish({ state: "handed_off", handoff: result.handoff.reason }, total);
 
+  const order = result.kind === "confirmed" ? result.order : null;
   let settled: Settled | null = result.kind === "confirmed" ? orderState(result.order) : null;
   const deadline = Date.now() + (expected.handoff === "OUTCOME_UNKNOWN" ? 2_000 : 10_000);
   while ((settled === null || settled.state !== expected.state) && Date.now() < deadline) {
-    const inspected: InspectResult = await route.inspect(ctx, quoted.routeState);
+    // Like core, which asks about the order it has on record.
+    const inspected: InspectResult = await route.inspect({ ...ctx, order }, quoted.routeState);
     records.push(inspected);
     if (inspected.kind === "order") settled = orderState(inspected.order);
     else if (inspected.kind === "handoff") settled = { state: "handed_off", handoff: inspected.handoff.reason };

@@ -3,7 +3,7 @@ import type { Background } from "./background.ts";
 import { CATALOG, type Product } from "./behaviors.ts";
 import { html, Html, type HtmlValue } from "./html.ts";
 import type { Origins } from "./server.ts";
-import { CURRENCY, DELIVERY, lineOf, stepOf, totalsOf, type DeliveryId, type Order, type Session, type Step } from "./shop.ts";
+import { CARRIER, CURRENCY, DELIVERY, lineOf, stepOf, totalsOf, type DeliveryId, type Order, type Session, type Step } from "./shop.ts";
 import { COUNTRIES } from "./validation.ts";
 
 const money = (amount: number): string => formatMoney(amount, CURRENCY);
@@ -166,11 +166,15 @@ ${totalRow("Total", totals.shipping === null ? UNKNOWN_AMOUNT : money(totals.tot
 
 function orderDetails(order: Order): Html {
   const status = order.status === "placed" ? "Placed" : "Cancelled";
+  const { cancelReason } = order.session.behavior;
+  const row = (label: string, value: string) => html`<tr><th scope="row">${label}</th><td>${value}</td></tr>`;
   return html`<table aria-label="Order details"><tbody>
 <tr><th scope="row">Order number</th><td data-order-id="${order.id}">${order.id}</td></tr>
 <tr><th scope="row">Status</th><td data-order-status="${status}">${status}</td></tr>
 <tr><th scope="row">Total</th><td>${money(order.totals.total)}</td></tr>
 <tr><th scope="row">Refunded</th><td>${money(order.refunded)}</td></tr>
+${order.status === "cancelled" && cancelReason !== null && row("Reason", cancelReason)}
+${order.parcel && html`${row("Delivery", order.parcel.deliveredAt ? "Delivered" : "Shipped")}${row("Carrier", CARRIER)}${row("Tracking number", order.parcel.trackingNumber)}`}
 </tbody></table>`;
 }
 

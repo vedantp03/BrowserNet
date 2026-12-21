@@ -59,7 +59,7 @@ async function readOrder(run: Run, checkout: Checkout): Promise<Order | null> {
   run.ctx.note("ucp.order_lookup_failed");
   const money = readGrandTotal(checkout);
   if (money === null) return null;
-  return toOrder({ id: checkout.order.id, permalink: checkout.order.permalink_url, status: "placed", ...money, refunded: 0 }, run.ctx.merchant);
+  return toOrder({ id: checkout.order.id, permalink: checkout.order.permalink_url, ...money, refunded: 0 }, run.ctx.merchant);
 }
 
 /**

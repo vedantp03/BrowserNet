@@ -39,6 +39,8 @@ export interface Kernel extends Omit<KernelDeps, "merchants"> {
   advance(id: string, decide: Decide): Promise<Advanced>;
   /** `advance`, retried through database outages. For outcomes that must not be lost. */
   persist(id: string, decide: Decide): Promise<Advanced>;
+  /** Notes that the merchant has just repeated what is on record. Never fails the caller. */
+  checked(id: string): Promise<void>;
   /** Appends audit events without ever failing the caller. */
   record(id: string, events: NewEvent[]): Promise<void>;
   report(context: string, error: unknown): void;
@@ -114,8 +116,17 @@ export function createKernel(deps: KernelDeps): Kernel {
     }
   };
 
+  const checked = async (id: string): Promise<void> => {
+    try {
+      await store.markChecked(id, now());
+    } catch (error) {
+      report("could not record a look at an order", error);
+    }
+  };
+
   return {
     ...deps,
+    checked,
     merchants: new Map(deps.merchants.map((merchant) => [merchant.id, merchant])),
     runaways: new Set(),
     now,
@@ -137,6 +148,7 @@ export function createKernel(deps: KernelDeps): Kernel {
       merchant: structuredClone(merchant),
       request: structuredClone(purchase.request),
       buyer: structuredClone(deps.owner.buyer),
+      order: structuredClone(purchase.order),
       signal,
       note: notes.note,
     }),

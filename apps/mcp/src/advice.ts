@@ -122,6 +122,35 @@ function failedAdvice(purchase: Purchase): Advice {
   return { meaning: `${known.meaning} ${payment}`, nextStep: known.nextStep };
 }
 
+const ASK_AGAIN =
+  "Merchants can cancel an order days after confirming it. When the owner asks about it later, call get_purchase again and answer with what it says then, and with the time in order_checked_at.";
+
+/** A confirmed order is not a sent one. Only the merchant's own word about the parcel may be repeated as such. */
+function confirmedAdvice({ order }: Purchase): Advice {
+  switch (order?.shipment?.status) {
+    case undefined:
+      return {
+        meaning: "The merchant confirmed the order. It has not said that anything was sent.",
+        nextStep: `Tell the owner. get_receipt has the details. Do not say that the item is on its way. ${ASK_AGAIN}`,
+      };
+    case "shipped":
+      return {
+        meaning: "The merchant confirmed the order and says that it was sent.",
+        nextStep: `Tell the owner, with the tracking details from the merchant data if there are any. ${ASK_AGAIN}`,
+      };
+    case "delivered":
+      return {
+        meaning: "The merchant says that the order was delivered.",
+        nextStep: "Tell the owner. If they did not receive it, they should contact the merchant. Do not request the item again unless they ask for it.",
+      };
+    case "problem":
+      return {
+        meaning: "The merchant reports a problem with the delivery.",
+        nextStep: "Tell the owner now, and suggest that they contact the merchant. Do not request the item again unless they ask for it, because this order still exists.",
+      };
+  }
+}
+
 export function adviceFor(purchase: Purchase): Advice {
   switch (purchase.state) {
     case "draft":
@@ -157,14 +186,14 @@ export function adviceFor(purchase: Purchase): Advice {
         nextStep: "Call wait_for_purchase to watch it. Do not request the item again or buy it anywhere else, because the owner could pay twice.",
       };
     case "confirmed":
-      return {
-        meaning: "The merchant confirmed the order.",
-        nextStep: "Tell the owner. get_receipt has the details. The merchant can still cancel or refund the order later.",
-      };
+      return confirmedAdvice(purchase);
     case "cancelled":
       return {
-        meaning: "The order was placed, and the merchant cancelled it afterwards.",
-        nextStep: "Tell the owner, including how much has been refunded. Request the item again only if they ask for it.",
+        meaning: `The order was placed, and the merchant cancelled it afterwards. ${
+          purchase.order?.cancelReason === undefined ? "It gave no reason." : "Its reason is cancel_reason in the merchant data."
+        }`,
+        nextStep:
+          "Tell the owner right away that the item is not coming, and how much has been refunded. Repeat the merchant's reason if there is one, and do not guess at one if there is not. Request the item again only if they ask for it.",
       };
     case "abandoned":
       return purchase.submittedAt === null

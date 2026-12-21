@@ -6,6 +6,7 @@ import { CATALOG } from "./behaviors.ts";
 import { IdempotencyStore, type Answer, type Attempt } from "./idempotency.ts";
 import { dropConnection, userAgentOf, type Origins } from "./server.ts";
 import {
+  CARRIER,
   CURRENCY,
   DELIVERY,
   isPayable,
@@ -327,11 +328,28 @@ function checkoutBody(session: Session, origins: Origins, extraMessages: ErrorMe
   };
 }
 
+function parcelEvents({ id, line, parcel }: Order, origins: Origins): object[] {
+  if (!parcel) return [];
+  const { trackingNumber, shippedAt, deliveredAt } = parcel;
+  const event = (type: string, at: Date) => ({
+    id: `evt_${type}`,
+    type,
+    occurred_at: at.toISOString(),
+    line_items: [{ id: LINE_ID, quantity: line.quantity }],
+    tracking_number: trackingNumber,
+    tracking_url: `${origins.shop}/orders/${id}`,
+    carrier: CARRIER,
+  });
+  return [event("shipped", shippedAt), ...(deliveredAt ? [event("delivered", deliveredAt)] : [])];
+}
+
 function orderBody(order: Order, origins: Origins): object {
   const { line } = order;
   const cancelled = order.status === "cancelled";
   const occurredAt = order.cancelledAt?.toISOString();
   const affected = [{ id: LINE_ID, quantity: -line.quantity }];
+  const { cancelReason } = order.session.behavior;
+  const shipped = order.parcel ? line.quantity : 0;
   return {
     ucp: { version: VERSION, status: "success", capabilities: capabilities("dev.ucp.shopping.order") },
     id: order.id,
@@ -343,9 +361,9 @@ function orderBody(order: Order, origins: Origins): object {
       {
         id: LINE_ID,
         item: { id: line.sku, title: line.title, price: line.unitPrice },
-        quantity: { original: line.quantity, total: cancelled ? 0 : line.quantity, fulfilled: 0 },
+        quantity: { original: line.quantity, total: cancelled ? 0 : line.quantity, fulfilled: shipped },
         totals: lineTotals(line.unitPrice * line.quantity),
-        status: cancelled ? "removed" : "processing",
+        status: cancelled ? "removed" : order.parcel ? "fulfilled" : "processing",
       },
     ],
     fulfillment: {
@@ -358,11 +376,11 @@ function orderBody(order: Order, origins: Origins): object {
           description: DELIVERY[order.delivery].description,
         },
       ],
-      events: [],
+      events: parcelEvents(order, origins),
     },
     adjustments: cancelled
       ? [
-          { id: "adj_1", type: "cancellation", occurred_at: occurredAt, status: "completed", line_items: affected, description: "Cancelled by the shop" },
+          { id: "adj_1", type: "cancellation", occurred_at: occurredAt, status: "completed", line_items: affected, ...(cancelReason !== null && { description: cancelReason }) },
           {
             id: "adj_2",
             type: "refund",

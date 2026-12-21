@@ -1,4 +1,4 @@
-import { formatMoney, LineSchema, OrderSchema, parseDisplayedMoney, PurchaseRequestSchema, TotalsSchema } from "@browsernet/contracts";
+import { formatMoney, LineSchema, OrderSchema, parseDisplayedMoney, PurchaseRequestSchema, ShipmentSchema, TotalsSchema } from "@browsernet/contracts";
 import type { Failure, Line, Merchant, Order, RouteContext, Totals } from "@browsernet/contracts";
 import { OrderTextSchema, SummarySchema } from "./page-script.ts";
 import type { SummaryText } from "./page-script.ts";
@@ -69,6 +69,26 @@ export function readTotals(summary: SummaryText, profile: CheckoutProfile, curre
   });
 }
 
+/** The parts of an order page that may be missing. One that cannot be read is left out, so that it never hides the order. */
+function readOrderNews(rows: Rows, { order }: CheckoutProfile, cancelled: boolean): Pick<Order, "cancelReason" | "shipment"> {
+  const raw = (label: string | undefined): string => {
+    const matches = label === undefined ? [] : rows.filter((row) => sameText(row.label, label));
+    return matches.length === 1 ? (matches[0]?.value ?? "").trim() : "";
+  };
+  const shown = (label: string | undefined, maxLength: number): string | undefined => cleanText(raw(label), maxLength) || undefined;
+  const cancelReason = cancelled ? shown(order.cancelReason, 300) : undefined;
+  const news: Pick<Order, "cancelReason" | "shipment"> = cancelReason === undefined ? {} : { cancelReason };
+  const { shipment } = order;
+  if (shipment === undefined) return news;
+  const label = shown(shipment.status, 80);
+  const status = ShipmentSchema.shape.status.options.find((option) => label !== undefined && sameText(shipment.statuses[option], label));
+  if (status === undefined) return news;
+  const carrier = shown(shipment.carrier, 80);
+  // Real tracking numbers are as long as card numbers, so only core, which knows the card, can tell them apart.
+  const trackingNumber = raw(shipment.trackingNumber).slice(0, 80) || undefined;
+  return { ...news, shipment: { status, ...(carrier === undefined ? {} : { carrier }), ...(trackingNumber === undefined ? {} : { trackingNumber }) } };
+}
+
 /** Null unless the page shows one complete, readable order. */
 export function readOrder(raw: unknown, merchant: Merchant, profile: CheckoutProfile): Order | null {
   const page = OrderTextSchema.safeParse(raw);
@@ -86,6 +106,7 @@ export function readOrder(raw: unknown, merchant: Merchant, profile: CheckoutPro
       total: amount(rows, profile.order.total, merchant.currency),
       currency: merchant.currency,
       refunded: amount(rows, profile.order.refunded, merchant.currency),
+      ...readOrderNews(rows, profile, named?.[0] === "cancelled"),
     });
     return order.success ? order.data : null;
   } catch (error) {

@@ -1,4 +1,4 @@
-import { type Failure, formatMoney, type Handoff, type Purchase, type Receipt } from "@browsernet/contracts";
+import { type Failure, formatMoney, type Handoff, type Order, type Purchase, type Receipt, type Shipment } from "@browsernet/contracts";
 import { FAILURE_COPY, HANDOFF_COPY } from "../lib/copy.ts";
 import { formatDayTime } from "../lib/format.ts";
 import { paymentFact } from "../lib/purchases.ts";
@@ -7,12 +7,20 @@ import { ExternalLink } from "./external-link.tsx";
 import { RefreshButton } from "./refresh-button.tsx";
 import { Row, Sheet } from "./sheet.tsx";
 
-export function WalletStep({ url }: { url: string }) {
+export function WalletStep({ url, purchase }: { url: string; purchase: Purchase }) {
+  const { approval, walletMaxCharge } = purchase;
   return (
     <Sheet tone="asks">
       <Row label="Next step">
         <p className="lead">Approve this payment in your wallet.</p>
         <p>BrowserNet cannot pay until your wallet agrees to the same total.</p>
+        {approval && walletMaxCharge !== null && (
+          <p className="callout">
+            Your wallet would let the merchant charge up to {formatMoney(walletMaxCharge, approval.currency)}. BrowserNet pays{" "}
+            {formatMoney(approval.total, approval.currency)}, and your wallet adds the rest by itself as a buffer. This is a test payment, so no money
+            moves.
+          </p>
+        )}
         <ExternalLink url={url} button="primary">
           Open your wallet
         </ExternalLink>
@@ -104,6 +112,28 @@ function refundText(purchase: Purchase): string | null {
   return order.status === "cancelled" ? "None recorded yet. Ask the merchant when it will arrive." : null;
 }
 
+const SHIPMENT_COPY: Readonly<Record<Shipment["status"], string>> = {
+  shipped: "The merchant says it was sent.",
+  delivered: "The merchant says it was delivered.",
+  problem: "The merchant reports a problem with the delivery. Contact them about it.",
+};
+
+function DeliveryRow({ order }: { order: Order }) {
+  if (order.status === "cancelled") return null;
+  const { shipment } = order;
+  return (
+    <Row label="Delivery">
+      <p className="lead">{shipment ? SHIPMENT_COPY[shipment.status] : "The merchant has not said that it was sent."}</p>
+      {(shipment?.carrier || shipment?.trackingNumber) && (
+        <p>
+          <bdi>{plainText([shipment.carrier, shipment.trackingNumber].filter(Boolean).join(", "), 170)}</bdi>
+        </p>
+      )}
+      <ExternalLink url={shipment?.trackingUrl}>Track the parcel</ExternalLink>
+    </Row>
+  );
+}
+
 export function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt: Receipt | null }) {
   const { order, approval, card } = purchase;
   if (!order) return null;
@@ -114,12 +144,28 @@ export function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt:
 
   return (
     <Sheet>
+      {order.status === "cancelled" && (
+        <Row label="Reason">
+          {order.cancelReason ? (
+            <>
+              <blockquote>
+                <bdi>{plainText(order.cancelReason, 300)}</bdi>
+              </blockquote>
+              <p className="note">Written by the merchant.</p>
+            </>
+          ) : (
+            <p className="lead">The merchant gave no reason. Ask them why.</p>
+          )}
+        </Row>
+      )}
       <Row label="Order">
         <p className="lead">
           <bdi>{plainText(order.id, 120)}</bdi>
         </p>
         <ExternalLink url={order.permalinkUrl}>Open the order page</ExternalLink>
+        {purchase.orderCheckedAt && <p className="note">BrowserNet last checked it with the merchant on {formatDayTime(purchase.orderCheckedAt)}.</p>}
       </Row>
+      <DeliveryRow order={order} />
       <Row label="Order total">
         <p className="amount">{total}</p>
         {differs ? (

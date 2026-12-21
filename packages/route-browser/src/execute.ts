@@ -3,6 +3,7 @@ import { describeChange, readOrder } from "./checkout.ts";
 import { runOn } from "./page-script.ts";
 import { findCardForm, holdsCard, observe, settle, typeCard } from "./payment.ts";
 import type { CardForm, SettledSummary } from "./payment.ts";
+import { fillPath } from "./profile.ts";
 import { refusal } from "./quote.ts";
 import type { CheckoutSession, View } from "./session.ts";
 import { callHook, interruption, Stop } from "./stop.ts";
@@ -157,13 +158,18 @@ async function awaitOutcome(session: CheckoutSession, before: Pick<View, "docume
 
 export async function inspectCheckout(session: CheckoutSession, state: CheckoutState): Promise<InspectResult> {
   const { ctx } = session;
+  if (ctx.order !== null) {
+    // Shops drop a finished checkout, and a later cancellation only shows on the order's own page.
+    const order = await latestOrder(session, ctx.order.id);
+    return order ? { kind: "order", order } : { kind: "none", conclusive: false, detail: "The shop's order page could not be read." };
+  }
   await session.open(state.checkoutUrl);
   const view = await session.nextStep(null);
   switch (view.kind) {
     case "confirmed": {
       const order = await orderOnPage(session);
       if (!order) return { kind: "none", conclusive: false, detail: "The shop confirmed an order, but its details could not be read." };
-      const latest = await latestOrder(session, order).catch(() => null);
+      const latest = await latestOrder(session, order.id).catch(() => null);
       if (!latest) ctx.note("browser.order_page_unreadable");
       return { kind: "order", order: latest ?? order };
     }
@@ -181,8 +187,8 @@ export async function inspectCheckout(session: CheckoutSession, state: CheckoutS
 }
 
 /** The order page is where later cancellations and refunds show up. */
-async function latestOrder(session: CheckoutSession, order: Order): Promise<Order | null> {
-  await session.open(order.permalinkUrl);
+async function latestOrder(session: CheckoutSession, orderId: string): Promise<Order | null> {
+  await session.open(session.ctx.merchant.origin + fillPath(session.profile.paths.order, { orderId }));
   const latest = await session.until(session.timing.stepMs, () => orderOnPage(session));
-  return latest?.id === order.id ? latest : null;
+  return latest?.id === orderId ? latest : null;
 }

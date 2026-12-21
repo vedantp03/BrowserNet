@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { CardDetails, Merchant, Order } from "@browsernet/contracts";
 import type { HttpClient, HttpRequest, LostReason } from "./http.ts";
 import { cleanText, merchantUrl, readGrandTotal, type CardHandler } from "./mapping.ts";
+import { readCancellation, readShipment } from "./order-news.ts";
 import {
   CapabilitySchema,
   CHECKOUT_CAPABILITY,
@@ -138,7 +139,9 @@ export function createCheckoutApi(options: {
         .flatMap(({ totals }) => (totals ?? []).filter(({ type }) => type === "total"))
         .reduce((sum, { amount }) => sum - amount, 0);
       if (money === null || !Number.isSafeInteger(refunded) || refunded < 0) return null;
-      return toOrder({ id: orderId, permalink: parsed.data.permalink_url, status: parsed.data.status, ...money, refunded }, merchant);
+      const order = toOrder({ id: orderId, permalink: parsed.data.permalink_url, ...money, refunded }, merchant);
+      const shipment = readShipment(parsed.data);
+      return order && { ...order, ...readCancellation(parsed.data), ...(shipment === undefined ? {} : { shipment }) };
     },
 
     async tokenize(handler, sessionId, card) {
@@ -171,11 +174,11 @@ export function createCheckoutApi(options: {
 }
 
 /**
- * `permalinkUrl` is required by the contract, so a link that is missing or on another origin is
+ * An order that was placed, as far as is known. `permalinkUrl` is required by the contract, so a link that is missing or on another origin is
  * replaced by the merchant's home page instead of being passed on.
  */
 export function toOrder(
-  order: { id: string; permalink: string | undefined; status: Order["status"]; total: number; currency: string; refunded: number },
+  order: { id: string; permalink: string | undefined; total: number; currency: string; refunded: number },
   merchant: Merchant,
 ): Order | null {
   const id = cleanText(order.id, 120);
@@ -183,7 +186,7 @@ export function toOrder(
   return {
     id,
     permalinkUrl: merchantUrl(order.permalink, merchant.origin) ?? `${merchant.origin}/`,
-    status: order.status,
+    status: "placed",
     total: order.total,
     currency: order.currency,
     refunded: order.refunded,

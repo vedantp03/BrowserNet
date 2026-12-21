@@ -21,6 +21,27 @@ npm run console    # in a second terminal: the owner's console on http://localho
 The first start writes the owner token and the agent key to `.data/credentials.json`.
 The console reads the owner token from there by itself.
 
+To pay with test cards from your own [Link](https://link.com) account instead of the built-in test wallet, install `@stripe/link-cli`, log in with `link-cli auth login`, and start with:
+
+```sh
+BROWSERNET_WALLET=link-test npm start      # add BROWSERNET_LINK_CLI=/path/to/link-cli if it is not on the PATH
+```
+
+Every purchase then also needs your approval in Link.
+It is still test mode, so no money moves.
+
+## After the order
+
+A confirmed order is not a delivered one.
+BrowserNet keeps asking the merchant about each order for 30 days, often at first and at least once an hour later on.
+It shows a cancellation with the merchant's reason, refunds, and tracking details, and when it last checked.
+It never says that an item is on its way unless the merchant said so.
+
+Before you approve, it warns you when the same item was requested from the same merchant in the last week, and when that merchant has cancelled earlier orders.
+
+BrowserNet has to be running to notice any of this, and it catches up when it starts again.
+It does not send notifications yet, so a cancellation shows up in the console and when your agent asks.
+
 ## Connect an agent
 
 The MCP server talks to the running API with the agent key.
@@ -54,6 +75,6 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 
 ## Known limits
 
-- The Link wallet has only been tested against a fake command line tool, never the real one. `packages/wallet/README.md` lists what to verify first.
+- Link adds an overcharge buffer to every request, and link-cli 1.7.1 cannot turn it off. BrowserNet accepts that in test mode only and shows you the most a store could charge. Real payments stay off until the buffer can be 0. `packages/wallet/README.md` has the results of the check against the real tool.
 - When BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand. It cannot reach any site, because its proxy ends with BrowserNet.
 - Only one BrowserNet process may use a database at a time.

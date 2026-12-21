@@ -51,14 +51,15 @@ async function approvedSpend(behavior: FakeBehavior = {}) {
 describe("command line", () => {
   it("is never built without test mode", () => {
     expect(() => linkArgs({ action: "create", test: false })).toThrow(/--test/);
-    expect(linkArgs({ action: "retrieve", id: "lsrq_1", test: true })).toEqual(["spend-request", "retrieve", "lsrq_1", "--format", "json", "--test"]);
+    expect(linkArgs({ action: "retrieve", id: "lsrq_1", test: true })).toEqual(["spend-request", "retrieve", "lsrq_1", "--format", "json"]);
+    expect(linkArgs({ action: "create", test: true })).toEqual(["spend-request", "create", "--format", "json", "--test"]);
   });
 
   it("refuses values that look like options", () => {
     expect(() => linkArgs({ action: "create", flags: [["--context", "--force"]], test: true })).toThrow(/starts with a dash/);
   });
 
-  it("passes the terms as separate arguments and --test on every call", async () => {
+  it("passes the terms as separate arguments, and --test to the only command that accepts it", async () => {
     const link = wallet();
     const title = "Shelf, unit_amount:1; $(touch pwned) `id`\u0000\n";
     const spend = await link.requestSpend(spendRequest({ lines: [{ sku: "BN-OK", title, quantity: 2, unitPrice: 2100 }] }));
@@ -67,7 +68,7 @@ describe("command line", () => {
 
     const calls = await cli.calls();
     expect(calls.map((call) => call[1])).toEqual(["create", "retrieve", "retrieve", "cancel", "retrieve"]);
-    for (const call of calls) expect(call.filter((arg) => arg === "--test")).toHaveLength(1);
+    for (const call of calls) expect(call.filter((arg) => arg === "--test")).toHaveLength(call[1] === "create" ? 1 : 0);
 
     const create = calls[0] ?? [];
     const valueOf = (flag: string) => create[create.indexOf(flag) + 1];
@@ -87,12 +88,49 @@ describe("command line", () => {
 });
 
 describe("requesting a spend", () => {
+  describe("with a CLI that cannot turn the buffer off", () => {
+    it("asks for no buffer first, then accepts Link's in test mode and reports the most that can be charged", async () => {
+      await cli.behave({ noBufferFlag: true });
+      const link = wallet();
+      const spend = await link.requestSpend(spendRequest());
+      expect(spend).toMatchObject({ status: "pending", amount: 5036, maxCharge: 6043 });
+      const calls = await cli.calls();
+      expect(calls.map((call) => [call[1], call.includes("--buffer-amount"), call.includes("--test")])).toEqual([["create", true, true], ["create", false, true]]);
+      expect(await link.getSpend(spend.id)).toMatchObject({ maxCharge: 6043 });
+    });
+
+    it.each<[string, Record<string, unknown>, RegExp]>([
+      ["does not report", { buffer_amount: null }, /zero overcharge buffer/],
+      ["reports as larger than the amount", { buffer_amount: 5037 }, /zero overcharge buffer/],
+      ["reports as negative", { buffer_amount: -1 }, /zero overcharge buffer/],
+    ])("refuses and cancels a request whose buffer Link %s", async (_what, override, message) => {
+      await cli.behave({ noBufferFlag: true, override });
+      await expect(wallet().requestSpend(spendRequest())).rejects.toThrow(message);
+      expect((await cli.calls()).some((call) => call[1] === "cancel")).toBe(true);
+    });
+
+    it("refuses the card when the buffer has changed since it was requested", async () => {
+      await cli.behave({ noBufferFlag: true });
+      const link = wallet();
+      const { id } = await link.requestSpend(spendRequest());
+      await cli.behave({ noBufferFlag: true, status: "approved", override: { buffer_amount: 1008 } });
+      await expect(link.credential(id)).rejects.toThrow(/buffer changed/);
+    });
+
+    it("does not take any other failure for a missing option", async () => {
+      await cli.behave({ noBufferFlag: false, crash: "create" });
+      await expect(wallet().requestSpend(spendRequest())).rejects.toThrow(/exit code 1/);
+      expect(await cli.calls()).toHaveLength(1);
+    });
+  });
+
   it("returns the pending request with its approval URL", async () => {
     expect(await wallet().requestSpend(spendRequest())).toEqual({
       id: "lsrq_1",
       status: "pending",
       approvalUrl: "https://app.link.com/activity/approve/lsrq_1",
       amount: 5036,
+      maxCharge: 5036,
       currency: "USD",
       expiresAt: null,
     });

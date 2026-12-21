@@ -90,6 +90,16 @@ export const CheckoutProfileSchema = z.strictObject({
     statuses: z.strictObject({ placed: Text, cancelled: Text }),
     total: Text,
     refunded: Text,
+    /** Rows that are only shown once there is something to say. */
+    cancelReason: Text.optional(),
+    shipment: z
+      .strictObject({
+        status: Text,
+        statuses: z.strictObject({ shipped: Text, delivered: Text, problem: Text }),
+        carrier: Text,
+        trackingNumber: Text,
+      })
+      .optional(),
   }),
   /** Dialogs that may be closed, each by its accessible name and the name of its close button. */
   overlays: z.array(z.strictObject({ dialog: Text, close: Text })),
@@ -149,6 +159,13 @@ export const SANDBOX_STORE: CheckoutProfile = {
     statuses: { placed: "Placed", cancelled: "Cancelled" },
     total: "Total",
     refunded: "Refunded",
+    cancelReason: "Reason",
+    shipment: {
+      status: "Delivery",
+      statuses: { shipped: "Shipped", delivered: "Delivered", problem: "Delivery problem" },
+      carrier: "Carrier",
+      trackingNumber: "Tracking number",
+    },
   },
   overlays: [{ dialog: "Join our newsletter", close: "No thanks" }],
 };

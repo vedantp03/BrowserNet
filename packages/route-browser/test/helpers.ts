@@ -1,5 +1,5 @@
 import { CheckoutHalt, createCredentialHandle, formatMoney, Secret } from "@browsernet/contracts";
-import type { Buyer, CardDetails, ExecuteHooks, Failure, Merchant, ObservedCheckout, Quote, RouteContext, RouteState } from "@browsernet/contracts";
+import type { Buyer, CardDetails, ExecuteHooks, Failure, Merchant, ObservedCheckout, Order, Quote, RouteContext, RouteState } from "@browsernet/contracts";
 import type { BrowserTiming } from "../src/index.ts";
 
 export const CARD_NUMBER = "4000009990001984";
@@ -23,13 +23,14 @@ export interface TestContext extends RouteContext {
   notes: { type: string; data?: Record<string, unknown> }[];
 }
 
-export function contextFor(merchant: Merchant, sku: string, options: { quantity?: number; signal?: AbortSignal } = {}): TestContext {
+export function contextFor(merchant: Merchant, sku: string, options: { quantity?: number; signal?: AbortSignal; order?: Order } = {}): TestContext {
   const notes: TestContext["notes"] = [];
   return {
     purchaseId: `test-${sku}`,
     merchant,
     request: { merchantId: merchant.id, sku, quantity: options.quantity ?? 1, maxTotal: 1_000_000, reason: "test" },
     buyer: BUYER,
+    order: options.order ?? null,
     signal: options.signal ?? new AbortController().signal,
     note: (type, data) => void notes.push(data ? { type, data } : { type }),
     notes,

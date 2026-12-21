@@ -222,7 +222,9 @@ try {
     threeds: "/purchases/pur_3ds",
     confirmed: "/purchases/pur_confirmed",
     mismatch: "/purchases/pur_mismatch",
+    shipped: "/purchases/pur_shipped",
     cancelled: "/purchases/pur_cancelled",
+    unrefunded: "/purchases/pur_unrefunded",
     abandoned: "/purchases/pur_abandoned",
     failed: "/purchases/pur_failed_TOTAL_MISMATCH",
     outofstock: "/purchases/pur_failed_OUT_OF_STOCK",
@@ -290,7 +292,7 @@ try {
     if (new URL(request.url()).pathname === "/live") polls += 1;
   });
   await page.waitForTimeout(5_000);
-  check("polling stops once settled", polls === 0, `${polls} polls`);
+  check("polling all but stops once settled", polls === 0, `${polls} polls`);
 
   // The quote changes between display and click, and the page has not noticed yet.
   await page.route("**/live*", (route) => route.abort());

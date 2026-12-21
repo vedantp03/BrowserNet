@@ -5,6 +5,7 @@ import { PRICE_BUMP, SWAPPED_ITEM, type Behavior, type Product } from "./behavio
 import { contactProblems, EMPTY_CONTACT, type Contact, type StoredCard } from "./validation.ts";
 
 export const CURRENCY = "USD";
+export const CARRIER = "Sandbox Post";
 const SESSION_TTL_MS = 60 * 60 * 1000;
 
 export type DeliveryId = "standard" | "express";
@@ -58,6 +59,7 @@ export interface Order {
   refunded: number;
   status: "placed" | "cancelled";
   cancelledAt: Date | null;
+  parcel: { trackingNumber: string; shippedAt: Date; deliveredAt: Date | null } | null;
 }
 
 export interface Session {
@@ -82,6 +84,8 @@ export interface Session {
   distinctSubmits: number;
   readonly submitKeys: Set<string>;
   readonly userAgents: Set<string>;
+  /** Still in the ledger, but no longer served. */
+  dropped: boolean;
 }
 
 interface Token {
@@ -185,13 +189,15 @@ export class Shop {
       distinctSubmits: 0,
       submitKeys: new Set(),
       userAgents: new Set([userAgent]),
+      dropped: false,
     };
     this.#sessions.set(session.id, session);
     return session;
   }
 
   session(id: string): Session | undefined {
-    return this.#sessions.get(id);
+    const session = this.#sessions.get(id);
+    return session?.dropped ? undefined : session;
   }
 
   order(id: string): Order | undefined {
@@ -310,6 +316,7 @@ export class Shop {
       refunded: 0,
       status: "placed",
       cancelledAt: null,
+      parcel: null,
     };
     session.order = order;
     session.payment = { kind: "ordered" };
@@ -319,6 +326,17 @@ export class Shop {
         order.status = "cancelled";
         order.refunded = order.charged;
         order.cancelledAt = new Date();
+        session.dropped = session.behavior.dropsCheckout;
+      });
+    }
+    const { shipsAfterMs } = session.behavior;
+    if (shipsAfterMs !== null) {
+      this.#background.later(shipsAfterMs, () => {
+        const parcel = { trackingNumber: randomId("trk", 12).toUpperCase(), shippedAt: new Date(), deliveredAt: null };
+        order.parcel = parcel;
+        this.#background.later(shipsAfterMs, () => {
+          order.parcel = { ...parcel, deliveredAt: new Date() };
+        });
       });
     }
   }

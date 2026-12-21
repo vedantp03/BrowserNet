@@ -298,7 +298,27 @@ const checks: Record<ScenarioSku, () => Promise<void>> = {
     const cancelled = await until(() => web.page(path), (view) => rowsOf(view, "Order details").Status === "Cancelled");
     expect(cancelled.step).toBe("confirmed");
     expect(rowsOf(cancelled, "Order details")).toMatchObject({ Total: total, Refunded: total });
+    expect(rowsOf(cancelled, "Order details").Reason).toBe("Cancelled by the shop");
     expectLedger(sandbox, id, { submits: 1, orders: 1, net: 0 });
+  },
+
+  "BN-CANCEL-SILENT": async () => {
+    const { id, path } = await web.quote("BN-CANCEL-SILENT");
+    await web.pay(path);
+    await expectConfirmed(id, "BN-CANCEL-SILENT", await web.page(path));
+    const orderPath = `/orders/${sandbox.ledger().find((entry) => entry.sessionId === id)?.orders[0]?.id}`;
+    const cancelled = await until(() => web.page(orderPath), (view) => rowsOf(view, "Order details").Status === "Cancelled");
+    expect(rowsOf(cancelled, "Order details")).not.toHaveProperty("Reason");
+    expect((await fetch(sandbox.origin + path)).status).toBe(404);
+    expectLedger(sandbox, id, { submits: 1, orders: 1, net: 0 });
+  },
+
+  "BN-SHIPPED": async () => {
+    const { id, path } = await web.quote("BN-SHIPPED");
+    await web.pay(path);
+    await expectConfirmed(id, "BN-SHIPPED", await web.page(path));
+    const shown = await until(() => web.page(path), (view) => rowsOf(view, "Order details").Delivery === "Delivered");
+    expect(rowsOf(shown, "Order details")).toMatchObject({ Status: "Placed", Carrier: "Sandbox Post", "Tracking number": expect.stringMatching(/^TRK_[A-Z]{12}$/) });
   },
 };
 

@@ -53,7 +53,10 @@ export interface LinkCommand {
   test: boolean;
 }
 
-/** The only place a Link command line is built. It refuses anything that is not test mode. */
+/**
+ * The only place a Link command line is built. It refuses anything that is not test mode.
+ * Only `create` has a `--test` option: the mode is fixed there, and the other commands reject the option.
+ */
 export function linkArgs(command: LinkCommand): string[] {
   if (command.test !== true) throw new WalletError("Refusing to build a Link command without --test");
   const args = ["spend-request", command.action];
@@ -63,7 +66,8 @@ export function linkArgs(command: LinkCommand): string[] {
     if (value.startsWith("-")) throw new WalletError(`Refusing a value for ${name} that starts with a dash`);
     args.push(name, value);
   }
-  args.push("--format", "json", "--test");
+  args.push("--format", "json");
+  if (command.action === "create") args.push("--test");
   return args;
 }
 

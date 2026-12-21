@@ -179,6 +179,20 @@ export const SCENARIOS = [
     behavior: "The order is confirmed, then the merchant cancels and fully refunds it 2500 ms later.",
     expect: both({ state: "cancelled", orders: 1, charged: "nothing" }),
   },
+  {
+    sku: "BN-CANCEL-SILENT",
+    title: "Wireless mechanical keyboard",
+    price: 3999,
+    behavior: "The order is confirmed. 8000 ms later the merchant stops serving the checkout and cancels and refunds the order, without giving a reason.",
+    expect: both({ state: "cancelled", orders: 1, charged: "nothing" }),
+  },
+  {
+    sku: "BN-SHIPPED",
+    title: "Stoneware dinner plate",
+    price: 3400,
+    behavior: "The order is confirmed, ships with a tracking number 1500 ms later and is delivered after another 1500 ms.",
+    expect: both(confirmed),
+  },
 ] as const satisfies readonly Scenario[];
 
 export type ScenarioSku = (typeof SCENARIOS)[number]["sku"];

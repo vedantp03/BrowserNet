@@ -27,6 +27,8 @@ export interface RouteContext {
   merchant: Merchant;
   request: PurchaseRequest;
   buyer: Buyer;
+  /** The order that is already on record, so that `inspect` can ask about it after the checkout itself is gone. */
+  order: Order | null;
   /** Aborts on shutdown or when the time budget for this step runs out. */
   signal: AbortSignal;
   /** Adds a step to the audit log. `data` must not hold card details or raw HTML. */
@@ -90,6 +92,8 @@ export interface Spend {
   status: SpendStatus;
   approvalUrl: string | null;
   amount: number;
+  /** The most the merchant can charge. Equal to `amount` unless the wallet adds a buffer it cannot turn off. */
+  maxCharge: number;
   currency: string;
   expiresAt: string | null;
 }

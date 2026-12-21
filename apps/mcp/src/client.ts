@@ -41,6 +41,8 @@ export class ApiUnavailable extends Error {
 export interface ApiClient {
   merchants(signal: AbortSignal): Promise<PublicMerchant[]>;
   request(request: PurchaseRequest, idempotencyKey: string, signal: AbortSignal): Promise<Purchase>;
+  /** The agent's own purchases, newest first. */
+  list(limit: number, signal: AbortSignal): Promise<Purchase[]>;
   get(id: string, signal: AbortSignal): Promise<Purchase>;
   wait(id: string, whileIn: PurchaseState[], waitMs: number, signal: AbortSignal): Promise<Purchase>;
   receipt(id: string, signal: AbortSignal): Promise<Receipt>;
@@ -112,6 +114,7 @@ export function createApiClient(options: { apiUrl: string; agentKey: string }): 
     merchants: (signal) => call(z.array(PublicMerchantSchema), "/v1/merchants", { method: "GET", signal }),
     request: (request, idempotencyKey, signal) =>
       call(PurchaseSchema, "/v1/purchases", { method: "POST", body: request, headers: { "idempotency-key": idempotencyKey }, signal }),
+    list: (limit, signal) => call(z.array(PurchaseSchema), `/v1/purchases?limit=${limit}`, { method: "GET", signal }),
     get: (id, signal) => call(PurchaseSchema, purchasePath(id), { method: "GET", signal }),
     wait: (id, whileIn, waitMs, signal) =>
       call(PurchaseSchema, purchasePath(id, `?wait_ms=${waitMs}&while=${whileIn.join(",")}`), {

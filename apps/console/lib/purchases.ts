@@ -1,6 +1,7 @@
-import { formatMoney, isSettled, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical } from "@browsernet/contracts";
+import { type Caution, formatMoney, isSettled, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical } from "@browsernet/contracts";
 import type { Audit } from "./api.ts";
 import { FAILURE_COPY, HANDOFF_COPY, STATE_COPY } from "./copy.ts";
+import { formatDayTime } from "./format.ts";
 import { plainText } from "./text.ts";
 
 /** A handed-off purchase is still open for the owner, although BrowserNet has stopped working on it. */
@@ -24,6 +25,19 @@ export function groupOpen(purchases: readonly Purchase[]): Groups {
       .filter((p) => p.state !== "awaiting_approval" && isOpen(p.state))
       .sort((a, b) => Number(needsOwner(b)) - Number(needsOwner(a)) || b.updatedAt.localeCompare(a.updatedAt)),
   };
+}
+
+const CANCELLED_IS_NEWS_FOR_MS = 7 * 24 * 60 * 60_000;
+
+/** Orders that the owner may still believe are coming. They are listed on their own, ahead of the history. */
+export function splitCancelled(finished: readonly Purchase[], now: number): { cancelled: Purchase[]; rest: Purchase[] } {
+  const isNews = (purchase: Purchase) => purchase.state === "cancelled" && now - Date.parse(purchase.updatedAt) < CANCELLED_IS_NEWS_FOR_MS;
+  return { cancelled: finished.filter(isNews), rest: finished.filter((purchase) => !isNews(purchase)) };
+}
+
+/** Whether the merchant can still change what the page says, although BrowserNet has nothing left to do. */
+export function mayChange(purchases: readonly Purchase[]): boolean {
+  return purchases.some(({ state }) => state === "confirmed" || state === "cancelled" || state === "handed_off");
 }
 
 export function inProgress(purchases: readonly Purchase[]): boolean {
@@ -70,6 +84,29 @@ export function headline(purchase: Purchase): string {
   }
 }
 
+export interface CautionCopy {
+  text: string;
+  /** The earlier purchase it is about. */
+  purchaseId: string | null;
+}
+
+export function cautionCopy(caution: Caution, merchantName: string): CautionCopy {
+  if (caution.code === "MERCHANT_CANCELS_ORDERS") {
+    const orders = caution.orders === 1 ? "the only order" : `${caution.cancelled} of the last ${caution.orders} orders`;
+    return { text: `${plainText(merchantName, 120)} cancelled ${orders} that BrowserNet placed there, after confirming ${caution.cancelled === 1 ? "it" : "them"}.`, purchaseId: null };
+  }
+  const when = formatDayTime(caution.at);
+  switch (caution.state) {
+    case "confirmed":
+      return { text: `You already bought this item here. That purchase was requested on ${when}.`, purchaseId: caution.purchaseId };
+    case "handed_off":
+    case "submitted":
+      return { text: `You may already have paid for this item here. That purchase was requested on ${when}, and its outcome was not settled.`, purchaseId: caution.purchaseId };
+    default:
+      return { text: `Another purchase of this item here was already under way. It was requested on ${when}.`, purchaseId: caution.purchaseId };
+  }
+}
+
 /** The one thing every stopped purchase has to answer: did a payment go out? */
 export function paymentFact(purchase: Purchase): string {
   if (purchase.submittedAt === null) return "No payment was submitted.";
@@ -89,5 +126,7 @@ export function paymentFact(purchase: Purchase): string {
 
 /** Changes whenever anything on the page would. Lets the browser ask "anything new?" without the data. */
 export function versionOf(value: Purchase[] | { purchase: Purchase; audit: Audit | null }): string {
-  return sha256Canonical(value).slice(0, 32);
+  // Lists do not show when an order was last looked at, which happens far more often than it changes.
+  const shown = Array.isArray(value) ? value.map((purchase) => ({ ...purchase, orderCheckedAt: null })) : value;
+  return sha256Canonical(shown).slice(0, 32);
 }

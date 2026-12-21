@@ -56,6 +56,68 @@ describe("a submission that has an order", () => {
     expect(await inspect()).toMatchObject({ kind: "order", order: { status: "cancelled", total: 5036, refunded: 5036 } });
   });
 
+  it("reads an order that has only the fields of the UCP schema, which has no order status", async () => {
+    fake.placeOrder();
+    delete fake.order.status;
+    fake.order.line_items = [{ id: "li_1", item: { id: "SKU-1" }, quantity: { original: 1, total: 0, fulfilled: 0 }, totals: [], status: "removed" }];
+    fake.order.adjustments = [
+      { id: "adj_1", type: "cancellation", status: "completed", occurred_at: "2026-11-25T10:00:00Z", description: "Could not verify the order" },
+      { id: "adj_2", type: "refund", status: "completed", occurred_at: "2026-11-25T10:00:00Z", totals: [{ type: "total", amount: -5036 }] },
+    ];
+    expect(await inspect()).toMatchObject({ kind: "order", order: { status: "cancelled", refunded: 5036 } });
+  });
+
+  it("does not take a partial cancellation or a full return for a cancelled order", async () => {
+    fake.placeOrder();
+    delete fake.order.status;
+    fake.order.line_items = [{ status: "removed" }, { status: "processing" }];
+    fake.order.adjustments = [{ type: "cancellation", status: "completed" }];
+    expect(await inspect()).toMatchObject({ order: { status: "placed" } });
+    fake.order.line_items = [{ status: "removed" }];
+    fake.order.adjustments = [{ type: "return", status: "completed" }, { type: "cancellation", status: "pending" }];
+    expect(await inspect()).toMatchObject({ order: { status: "placed" } });
+  });
+
+  const known = { id: "ord_one", permalinkUrl: "http://localhost/", status: "placed", total: 5036, currency: "USD", refunded: 0 } as const;
+  const lookUp = () => createFastRoute().inspect(createContext(fake.merchant, { order: known }), submitted);
+
+  it("finds a cancellation after the merchant has dropped the checkout", async () => {
+    fake.placeOrder();
+    fake.always("get", ({ reply }) => reply.code(404).send({ code: "not_found", content: "Gone" }));
+    fake.order.status = "cancelled";
+    fake.order.adjustments = [{ type: "cancellation", status: "completed", description: " Could not verify the order " }];
+    expect(await lookUp()).toMatchObject({ kind: "order", order: { status: "cancelled", cancelReason: "Could not verify the order" } });
+  });
+
+  it("never takes a finished checkout as news about the order", async () => {
+    fake.placeOrder();
+    fake.always("order", ({ reply }) => reply.code(503).send({ code: "busy", content: "Later" }));
+    expect(await lookUp()).toMatchObject({ kind: "none", conclusive: false });
+    expect(fake.sent("complete")).toHaveLength(0);
+  });
+
+  const event = (type: string, hour: number, extra: object = {}) => ({ id: `${type}_${hour}`, type, occurred_at: `2026-11-25T${hour}:00:00Z`, line_items: [], ...extra });
+  const parcel = { tracking_number: "TRK-A", tracking_url: "https://carrier.example/TRK-A", carrier: "Post" };
+  it.each<[string, unknown, string[], object | undefined]>([
+    ["nothing before anything is sent", [event("processing", 10)], ["processing"], undefined],
+    ["nothing for a type it does not know", [event("drone_launched", 10)], ["processing"], undefined],
+    ["nothing when the events cannot be read", "soon", ["processing"], undefined],
+    ["a parcel with its tracking", [event("shipped", 10, parcel)], ["fulfilled"], { status: "shipped", carrier: "Post", trackingNumber: "TRK-A", trackingUrl: "https://carrier.example/TRK-A" }],
+    ["the newest event, whatever the order of the list", [event("delivered", 12), event("shipped", 10, parcel)], ["fulfilled"], { status: "delivered", trackingNumber: "TRK-A" }],
+    ["no delivery while another parcel is on its way", [event("delivered", 12, parcel), event("shipped", 11, { tracking_number: "TRK-B" })], ["fulfilled"], { status: "shipped", trackingNumber: "TRK-B" }],
+    ["no delivery while an item is still to be sent", [event("delivered", 12, parcel)], ["fulfilled", "processing"], { status: "shipped" }],
+    ["a problem before anything else", [event("undeliverable", 11, parcel), event("shipped", 12, { tracking_number: "TRK-B" })], ["fulfilled"], { status: "problem", trackingNumber: "TRK-A" }],
+    ["a parcel without its broken link", [event("shipped", 10, { ...parcel, tracking_url: "nowhere" })], ["fulfilled"], { status: "shipped", trackingNumber: "TRK-A" }],
+  ])("reports %s", async (_what, events, lineStatuses, shipment) => {
+    fake.placeOrder();
+    fake.order.fulfillment = { events };
+    fake.order.line_items = lineStatuses.map((status) => ({ status }));
+    const seen = await inspect();
+    if (seen.kind !== "order") throw new Error("no order");
+    if (shipment === undefined) expect(seen.order.shipment).toBeUndefined();
+    else expect(seen.order.shipment).toMatchObject(shipment);
+  });
+
   it("still reports it long after the replay window", async () => {
     fake.placeOrder();
     expect(await inspect(later(30 * 24 * 3_600_000))).toMatchObject({ kind: "order" });

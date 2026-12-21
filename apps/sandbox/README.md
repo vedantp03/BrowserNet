@@ -319,6 +319,14 @@ Cancelled and refunded (`BN-CANCEL-LATER`): `status` is `"cancelled"`, the line 
 
 **Refunded amount = the sum of `-amount` over `total` entries in completed `refund` adjustments.** Amounts are negative, as UCP requires. The `cancellation` adjustment has no `totals`, so nothing is counted twice. The checkout itself stays `completed`.
 
+`BN-CANCEL-SILENT` cancels in the same way, but its `cancellation` adjustment has no `description`, and from that moment the checkout answers 404 over UCP and on the web. The order stays available at `/ucp/orders/{id}` and `/orders/{id}`.
+
+`BN-SHIPPED` adds an entry to `fulfillment.events` when the parcel is sent and another when it is delivered. Both have the same `tracking_number`, and the line becomes `"fulfilled"`.
+
+```json
+{ "id": "evt_shipped", "type": "shipped", "occurred_at": "2026-12-21T17:00:01.500Z", "line_items": [{ "id": "li_1", "quantity": 1 }], "tracking_number": "TRK_QXWMABCDEFGH", "tracking_url": "http://localhost:4300/orders/ord_kzqmwhtbvxcjrnpl", "carrier": "Sandbox Post" }
+```
+
 ### Create that fails
 
 `BN-OOS`, and an unknown SKU with code `item_unavailable`, return HTTP **200** and no checkout:
@@ -353,7 +361,7 @@ URLs, steps, labels and buttons are as in the architecture document. Details it 
 - `Delivery option` is a `fieldset` with that legend, so its role is `group`. Every SKU except `BN-SHIP-LAST` has standard checked. `BN-SHIP-LAST` lists express first.
 - Order summary: `<table aria-label="Order summary">`. An item row has three `td`s: title, quantity, unit price. A total row is `th` then `td`.
 - Before delivery is chosen the Total row reads `Calculated at next step` as well.
-- Order details: `<table aria-label="Order details">` with the rows Order number, Status, Total and Refunded. `data-order-id` and `data-order-status` are on the `td`s. The order page's `<main>` has no `data-step`.
+- Order details: `<table aria-label="Order details">` with the rows Order number, Status, Total and Refunded, then Reason, Delivery, Carrier and Tracking number when they apply. `data-order-id` and `data-order-status` are on the `td`s. The order page's `<main>` has no `data-step`.
 - `BN-OOS` can still be added to the cart. The checkout then shows `out_of_stock`.
 - `BN-POPUP` dialog: `role="dialog"`, name `Join our newsletter`, buttons `Sign me up` and `No thanks`. It covers the page and has no input fields. It appears once per page load on every checkout step.
 - Card frame: title `Secure card payment`, at `{paymentOrigin}/frame?checkout_id=...`. All five card fields are inside it. `Pay now` is on the parent page. A click asks the frame for a token, then posts it. A click before the frame has loaded waits for it. If the card fields are invalid, the frame shows errors and nothing is posted.

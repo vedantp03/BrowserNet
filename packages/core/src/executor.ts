@@ -145,6 +145,13 @@ async function obtainSpend(kernel: Kernel, id: string, checkout: Checkout, stop:
     }
     switch (spend.status) {
       case "approved":
+        // Only Link's test mode may let the merchant charge more, because its buffer cannot be turned off and no money moves.
+        if (spend.maxCharge !== spend.amount && wallet.kind !== "link-test") {
+          return giveUp(
+            { code: "WALLET_UNAVAILABLE", message: "The wallet would let the merchant charge more than the owner approved.", expected: `${approval.total} ${approval.currency}`, observed: cleanText(`${spend.maxCharge} ${spend.currency}`, 300) },
+            { events: [{ actor: "system", type: "policy.spend_mismatch", data: { approved: approval.total, spend: spend.maxCharge } }] },
+          );
+        }
         if (spend.amount === approval.total && spend.currency === approval.currency) return spend;
         return giveUp(
           {
@@ -176,12 +183,13 @@ async function keepSpend(kernel: Kernel, id: string, spend: Spend): Promise<bool
   const event: NewEvent = {
     actor: "wallet",
     type: "wallet.spend_requested",
-    data: { spendId: cleanText(spend.id, 200), status: spend.status, amount: spend.amount, currency: spend.currency },
+    data: { spendId: cleanText(spend.id, 200), status: spend.status, amount: spend.amount, maxCharge: spend.maxCharge, currency: spend.currency },
   };
+  const walletMaxCharge = spend.maxCharge === spend.amount ? null : spend.maxCharge;
   const { row } = await kernel.persist(id, (current) => {
     if (isIn(current, "approved")) {
       if (current.spendId === spend.id && current.purchase.walletApprovalUrl === url) return null;
-      return { spendId: spend.id, fields: { walletApprovalUrl: url }, events: [event] };
+      return { spendId: spend.id, fields: { walletApprovalUrl: url, walletMaxCharge }, events: [event] };
     }
     return current.spendId === null ? { spendId: spend.id, releaseSpend: true, events: [event] } : null;
   });

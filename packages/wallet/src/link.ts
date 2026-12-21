@@ -60,6 +60,11 @@ const LinkSpendSchema = z.object({
     .nullish(),
 });
 type LinkSpend = z.infer<typeof LinkSpendSchema>;
+/** `create` and `retrieve` print a list that holds the one request. */
+const LinkSpendOutputSchema = z.tuple([LinkSpendSchema]).transform(([spend]) => spend);
+
+/** link-cli 1.7.1 answers this to `--buffer-amount`. Nothing has been created at that point. */
+const NoBufferFlagSchema = z.object({ message: z.literal("Unknown flag: --buffer-amount") });
 
 const CardSchema = z.object({
   brand: z.string().regex(/^[A-Za-z][A-Za-z ]{1,30}$/),
@@ -106,6 +111,7 @@ function describe(spend: LinkSpend): Spend {
     status,
     approvalUrl: status === "pending" ? (url ?? null) : null,
     amount: spend.amount,
+    maxCharge: spend.amount + (spend.buffer_amount ?? 0),
     currency: spend.currency.toUpperCase(),
     expiresAt: spend.expires_at?.toISOString() ?? null,
   };
@@ -124,12 +130,22 @@ function parseJson<T>(text: string, schema: z.ZodType<T>, what: string): T {
   return parsed.data;
 }
 
+function isJson(text: string, schema: z.ZodType): boolean {
+  try {
+    return schema.safeParse(JSON.parse(text)).success;
+  } catch {
+    return false;
+  }
+}
+
 function sameOrigin(url: string, origin: string): boolean {
   return URL.canParse(url) && new URL(url).origin === origin;
 }
 
 interface Terms {
   amount: number;
+  /** The overcharge buffer that Link may have on this spend. Not 0 only when the CLI could not turn it off. */
+  buffer: number;
   currency: string;
   merchantOrigin: string;
 }
@@ -139,11 +155,14 @@ function isOver(spend: LinkSpend): boolean {
   return status !== "pending" && status !== "approved";
 }
 
-/** Why this spend must not be used, or null. A buffer that Link does not report counts as a buffer. */
+/** Why this spend must not be used, or null. A buffer that Link does not report is never accepted. */
 function objection(spend: LinkSpend, terms: Terms | undefined): string | null {
   if (isOver(spend)) return null;
   if (spend.livemode === true) return "it is not a test mode request";
-  if (spend.buffer_amount !== 0) return "Link did not confirm a zero overcharge buffer";
+  const buffer = terms?.buffer ?? 0;
+  if (spend.buffer_amount !== buffer) {
+    return buffer === 0 ? "Link did not confirm a zero overcharge buffer" : "its overcharge buffer changed after it was requested";
+  }
   if (spend.recurring !== undefined && spend.recurring !== null) return "it is recurring";
   if (spend.credential_type != null && spend.credential_type !== "card") return "it is not for a card";
   if (!terms) return null;
@@ -153,13 +172,13 @@ function objection(spend: LinkSpend, terms: Terms | undefined): string | null {
   return null;
 }
 
-function createFlags(request: SpendRequest): NonNullable<LinkCommand["flags"]> {
+function createFlags(request: SpendRequest, buffer: "none" | "automatic"): NonNullable<LinkCommand["flags"]> {
   const { totals } = request;
   const total = (type: string, label: string, amount: number) => ["--total", `type:${type},display_text:${label},amount:${amount}`] as const;
   return [
     ["--amount", String(totals.total)],
     ["--currency", request.currency.toLowerCase()],
-    ["--buffer-amount", "0"],
+    ...(buffer === "none" ? [["--buffer-amount", "0"] as const] : []),
     ["--credential-type", "card"],
     ["--merchant-name", plainText(request.merchant.name, 120)],
     ["--merchant-url", request.merchant.origin],
@@ -174,6 +193,12 @@ function createFlags(request: SpendRequest): NonNullable<LinkCommand["flags"]> {
     ...(totals.discount > 0 ? [total("discount", "Discount", totals.discount)] : []),
     total("total", "Total", totals.total),
   ];
+}
+
+class NoBufferFlag extends WalletError {
+  constructor() {
+    super("This version of the Link CLI cannot turn off the overcharge buffer");
+  }
 }
 
 export function createLinkTestWallet(options: LinkTestWalletOptions = {}): WalletAdapter {
@@ -197,13 +222,16 @@ export function createLinkTestWallet(options: LinkTestWalletOptions = {}): Walle
       // An injected runner may put output into its error, so only our own messages pass.
       throw new WalletError(error instanceof WalletError ? `${label}: ${error.message}` : `${label} could not be run`);
     }
-    if (result.exitCode !== 0) throw new WalletError(`${label} failed with exit code ${result.exitCode}`);
+    if (result.exitCode !== 0) {
+      if (command.action === "create" && isJson(result.stdout, NoBufferFlagSchema)) throw new NoBufferFlag();
+      throw new WalletError(`${label} failed with exit code ${result.exitCode}`);
+    }
     return result.stdout;
   }
 
   async function retrieve(id: string): Promise<LinkSpend> {
     if (!IdSchema.safeParse(id).success) throw new WalletError("This is not a Link spend request ID");
-    const spend = parseJson(await link({ action: "retrieve", id }), LinkSpendSchema, "The Link spend request");
+    const spend = parseJson(await link({ action: "retrieve", id }), LinkSpendOutputSchema, "The Link spend request");
     if (spend.id !== id) throw new WalletError("Link answered with a different spend request");
     return spend;
   }
@@ -227,8 +255,19 @@ export function createLinkTestWallet(options: LinkTestWalletOptions = {}): Walle
   }
 
   async function create(request: SpendRequest): Promise<LinkSpend> {
-    const spend = parseJson(await link({ action: "create", flags: createFlags(request) }), LinkSpendSchema, "The Link spend request");
-    const terms: Terms = { amount: request.totals.total, currency: request.currency, merchantOrigin: request.merchant.origin };
+    let automatic = false;
+    const output = await link({ action: "create", flags: createFlags(request, "none") }).catch((error: unknown) => {
+      if (!(error instanceof NoBufferFlag)) throw error;
+      // Test mode charges nobody, so Link may keep its buffer here. A wallet for real money must refuse instead.
+      automatic = true;
+      return link({ action: "create", flags: createFlags(request, "automatic") });
+    });
+    const spend = parseJson(output, LinkSpendOutputSchema, "The Link spend request");
+    const amount = request.totals.total;
+    const reported = spend.buffer_amount ?? 0;
+    // Link documents a buffer of at most the amount itself. Any other value is refused below.
+    const buffer = automatic && Number.isSafeInteger(reported) && reported >= 0 && reported <= amount ? reported : 0;
+    const terms: Terms = { amount, buffer, currency: request.currency, merchantOrigin: request.merchant.origin };
     const reason = objection(spend, terms);
     if (reason !== null) return refuse(spend.id, reason);
     termsById.set(spend.id, terms);

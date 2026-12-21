@@ -267,7 +267,14 @@ export function createUcpRoute(options: UcpRouteOptions = {}): RouteAdapter {
   const inspect: RouteAdapter["inspect"] = async (ctx, routeState): Promise<InspectResult> => {
     const state = readState(ctx, routeState);
     if (state === null) return { kind: "none", conclusive: false, detail: "The stored checkout could not be read." };
-    const run: Run = { ctx, api: apiFor(ctx, state.endpoint), sessionId: state.sessionId, submission: state.submission ?? null, now };
+    const api = apiFor(ctx, state.endpoint);
+    if (ctx.order !== null) {
+      // Only the order itself can say what became of it. Merchants drop a finished checkout, and one that is
+      // still there says "completed" even after the order was cancelled.
+      const order = await api.order(ctx.order.id, state.sessionId);
+      return order === null ? { kind: "none", conclusive: false, detail: "The merchant gave no answer about the order." } : { kind: "order", order };
+    }
+    const run: Run = { ctx, api, sessionId: state.sessionId, submission: state.submission ?? null, now };
     const attempt = attempts.get(attemptKey(state)) ?? (state.submission ? startAttempt(state) : newAttempt());
     const verdict = await lookAgain(run, attempt, timing.pollInitialMs);
     switch (verdict.kind) {

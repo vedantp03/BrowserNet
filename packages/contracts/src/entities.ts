@@ -131,6 +131,15 @@ export const ApprovalSchema = z.object({
 });
 export type Approval = z.infer<typeof ApprovalSchema>;
 
+/** What the merchant has said about sending the order. Nothing here is ever inferred from an order being confirmed. */
+export const ShipmentSchema = z.object({
+  status: z.enum(["shipped", "delivered", "problem"]),
+  carrier: z.string().min(1).max(80).optional(),
+  trackingNumber: z.string().min(1).max(80).optional(),
+  trackingUrl: z.url().optional(),
+});
+export type Shipment = z.infer<typeof ShipmentSchema>;
+
 export const OrderSchema = z.object({
   id: z.string().min(1).max(120),
   permalinkUrl: z.url(),
@@ -138,8 +147,27 @@ export const OrderSchema = z.object({
   total: MinorUnitsSchema,
   currency: CurrencySchema,
   refunded: MinorUnitsSchema,
+  /** The merchant's own words. Absent when it gave no reason. */
+  cancelReason: z.string().min(1).max(300).optional(),
+  /** Absent until the merchant says that something was sent. */
+  shipment: ShipmentSchema.optional(),
 });
 export type Order = z.infer<typeof OrderSchema>;
+
+/** Something the owner should know before approving. It never blocks a purchase by itself. */
+export const CautionSchema = z.discriminatedUnion("code", [
+  /** The same item at the same merchant was bought, or is about to be. A second order may be a mistake, and can look like fraud to the merchant. */
+  z.object({
+    code: z.literal("SIMILAR_PURCHASE"),
+    purchaseId: z.string(),
+    agentId: z.string(),
+    state: PurchaseStateSchema,
+    at: z.iso.datetime(),
+  }),
+  /** How many of BrowserNet's recent orders this merchant cancelled after confirming them. */
+  z.object({ code: z.literal("MERCHANT_CANCELS_ORDERS"), cancelled: z.number().int().min(1), orders: z.number().int().min(1) }),
+]);
+export type Caution = z.infer<typeof CautionSchema>;
 
 export const PurchaseSchema = z.object({
   id: z.string(),
@@ -154,8 +182,14 @@ export const PurchaseSchema = z.object({
   approval: ApprovalSchema.nullable(),
   /** Where the owner approves the spend in their wallet, while that is pending. */
   walletApprovalUrl: z.url().nullable(),
+  /** The most the wallet lets the merchant charge, when that is more than the approved total. Test wallets only. */
+  walletMaxCharge: MinorUnitsSchema.nullable().default(null),
   card: z.object({ brand: z.string(), last4: z.string() }).nullable(),
   order: OrderSchema.nullable(),
+  /** When the merchant last answered about this order. What `order` says is only known to be true at this moment. */
+  orderCheckedAt: z.iso.datetime().nullable().default(null),
+  /** Set when quoted. */
+  cautions: z.array(CautionSchema).default([]),
   failure: FailureSchema.nullable(),
   handoff: HandoffSchema.nullable(),
   createdAt: z.iso.datetime(),

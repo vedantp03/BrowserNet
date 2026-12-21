@@ -11,7 +11,7 @@ import { StateMark } from "@/components/state-mark.tsx";
 import { Timeline } from "@/components/timeline.tsx";
 import { PurchaseIdSchema } from "@/lib/api.ts";
 import { FAILURE_COPY, STATE_COPY } from "@/lib/copy.ts";
-import { amountOf, headline, inProgress, paymentFact, versionOf } from "@/lib/purchases.ts";
+import { amountOf, headline, inProgress, mayChange, paymentFact, versionOf } from "@/lib/purchases.ts";
 import { connect, loadPurchase } from "@/lib/server.ts";
 
 interface Props {
@@ -53,7 +53,7 @@ export default async function PurchasePage({ params }: Props) {
 
   return (
     <>
-      <LiveRefresh version={versionOf(loaded.data)} active={inProgress([purchase])} source={`/live?purchase=${purchase.id}`} />
+      <LiveRefresh version={versionOf(loaded.data)} active={inProgress([purchase])} watching={mayChange([purchase])} source={`/live?purchase=${purchase.id}`} />
       <p className="back">
         <Link href="/">All purchases</Link>
       </p>
@@ -69,7 +69,7 @@ export default async function PurchasePage({ params }: Props) {
           {deciding && ", and do not approve,"} until you know why.
         </p>
       )}
-      {purchase.walletApprovalUrl !== null && <WalletStep url={purchase.walletApprovalUrl} />}
+      {purchase.walletApprovalUrl !== null && <WalletStep url={purchase.walletApprovalUrl} purchase={purchase} />}
       {state === "handed_off" && handoff && <HandoffSheet purchase={purchase} handoff={handoff} />}
       {state === "failed" && failure && <FailureSheet purchase={purchase} failure={failure} />}
       {state === "abandoned" && (

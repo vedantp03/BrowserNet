@@ -2,6 +2,7 @@ import { join } from "node:path";
 import type { ExecuteResult, Purchase } from "@browsernet/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { openPgliteStore } from "../src/index.ts";
+import { DEFAULT_TIMING } from "../src/timing.ts";
 import {
   ask,
   askAndApprove,
@@ -133,7 +134,7 @@ describe("after a crash", () => {
     await crash();
 
     wallet.setAll("approved");
-    const second = await boot({ wallet, clock: () => new Date(Date.now() + 11 * 60_000) });
+    const second = await boot({ wallet, clock: () => new Date(Date.now() + DEFAULT_TIMING.approvalTtlMs + 60_000) });
     expect((await reach(second.service, id, "failed")).failure?.code).toBe("APPROVAL_EXPIRED");
     expect(second.route.executes).toEqual([]);
     await eventually(() => wallet.cancelled.length === 1, "the spend is cancelled");

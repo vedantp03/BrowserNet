@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-/** What the fake should do. Everything is optional; the default follows the documentation. */
+/** What the fake should do. Everything is optional; the default follows link-cli 1.7.1, plus the documented buffer option. */
 export interface FakeBehavior {
   status?: string;
   /** Merged over every spend request the fake prints. `null` removes a field. */
@@ -19,6 +19,8 @@ export interface FakeBehavior {
   hang?: "create" | "card";
   flood?: boolean;
   ignoreCancel?: boolean;
+  /** link-cli 1.7.1 has no option for the buffer, although Stripe documents the parameter. */
+  noBufferFlag?: boolean;
 }
 
 const SCRIPT = String.raw`
@@ -33,7 +35,7 @@ const spends = read("spends.json", {});
 const argv = process.argv.slice(2);
 appendFileSync(join(home, "calls.jsonl"), JSON.stringify(argv) + "\n");
 
-const die = (message) => { process.stderr.write(message + "\n"); process.exit(2); };
+const die = (message) => { process.stdout.write(JSON.stringify({ code: "UNKNOWN", message })); process.exit(1); };
 const card = {
   brand: "visa", number: "4000009990001984", cvc: "737", exp_month: 6, exp_year: 2031,
   billing_address: { name: "Jenny Rosen", line1: "123 Main St", city: "San Francisco", state: "CA", postal_code: "94015", country: "US" },
@@ -52,18 +54,19 @@ const valued = {
   cancel: ["--format"],
 }[action] ?? die("unknown action");
 for (let i = 0; i < rest.length; i++) {
-  if (rest[i] === "--test") flags["--test"] = true;
+  if (rest[i] === "--test" && action === "create") flags["--test"] = true;
   else if (rest[i].startsWith("--")) {
-    if (!valued.includes(rest[i])) die("unknown option " + rest[i]);
+    if (!valued.includes(rest[i]) || (behavior.noBufferFlag && rest[i] === "--buffer-amount")) die("Unknown flag: " + rest[i]);
     (flags[rest[i]] ??= []).push(rest[++i]);
   } else positional.push(rest[i]);
 }
-if (!flags["--test"]) die("this fake only does test mode");
+if (action === "create" && !flags["--test"]) die("this fake only does test mode");
 
 const print = (spend) => {
   const shown = { ...spend, ...(behavior.status ? { status: behavior.status } : {}), ...behavior.override };
   for (const key of Object.keys(shown)) if (shown[key] === null) delete shown[key];
-  process.stdout.write(JSON.stringify(shown));
+  // The real CLI prints a list for create and retrieve, but a bare object for cancel.
+  process.stdout.write(JSON.stringify(action === "cancel" ? shown : [shown]));
 };
 const save = () => writeFileSync(join(home, "spends.json"), JSON.stringify(spends));
 
@@ -80,7 +83,9 @@ if (behavior.flood) {
     spend = {
       id, status: "pending_approval", amount: Number(flags["--amount"][0]), currency: flags["--currency"][0],
       merchant_name: flags["--merchant-name"][0], merchant_url: flags["--merchant-url"][0], credential_type: "card",
-      buffer_amount: Number(flags["--buffer-amount"][0]), approval_url: "https://app.link.com/activity/approve/" + id,
+      ...(flags["--buffer-amount"]
+        ? { buffer_amount: Number(flags["--buffer-amount"][0]), buffer_source: "manually_set" }
+        : { buffer_amount: Math.round(Number(flags["--amount"][0]) / 5), buffer_source: "automatic" }), approval_url: "https://app.link.com/activity/approve/" + id,
       created_at: "2026-06-12T15:40:10Z", _next: { command: "spend-request retrieve " + id, until: "status changes" },
     };
     spends[id] = { key, spend };

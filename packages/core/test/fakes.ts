@@ -162,6 +162,7 @@ export class FakeWallet implements WalletAdapter {
       status: this.initial,
       approvalUrl: this.initial === "pending" ? "https://wallet.example.com/approve/abc" : null,
       amount: spend.totals.total,
+      maxCharge: spend.totals.total,
       currency: spend.currency,
       expiresAt: null,
     };
@@ -210,6 +211,7 @@ export const fastTiming: Partial<Timing> = {
   reconcileMaxMs: 10,
   reconcileDeadlineMs: 5_000,
   orderWatchIntervalMs: 10,
+  orderWatchMaxIntervalMs: 20,
   orderWatchForMs: 60_000,
 };
 

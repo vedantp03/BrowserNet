@@ -126,15 +126,46 @@ export const FulfillmentSchema = z.object({ methods: z.array(MethodSchema).nulli
 
 export const TokenSchema = z.object({ token: z.string().regex(/^[\x21-\x7e]{1,512}$/) });
 
-const AdjustmentSchema = z.object({ type: z.string(), status: z.string().optional(), totals: TotalEntriesSchema.nullish() });
+const AdjustmentSchema = z.object({
+  type: z.string(),
+  status: z.string().optional(),
+  totals: TotalEntriesSchema.nullish(),
+  /** "Human-readable reason or description", says the schema. */
+  description: z.string().optional().catch(undefined),
+});
 
-/** The published order schema plus the sandbox's `status`. `totals` keeps the original amounts after a refund. */
+const FulfillmentEventSchema = z.object({
+  type: z.string(),
+  occurred_at: z.iso.datetime({ offset: true }),
+  tracking_number: z.string().optional().catch(undefined),
+  tracking_url: z.string().optional().catch(undefined),
+  carrier: z.string().optional().catch(undefined),
+});
+export type FulfillmentEvent = z.infer<typeof FulfillmentEventSchema>;
+
+/** Skips what cannot be read, because one odd entry must not hide the order. */
+const readable = <T extends z.ZodType>(item: T) =>
+  z
+    .array(z.unknown())
+    .catch([])
+    .transform((entries) => entries.flatMap((entry) => {
+      const parsed = item.safeParse(entry);
+      return parsed.success ? [parsed.data] : [];
+    }));
+
+/**
+ * The published order schema, in which an order has no status of its own, plus the `status` that some
+ * merchants add. `totals` keeps the original amounts after a refund.
+ */
 export const OrderResponseSchema = z.object({
   id: z.string(),
   checkout_id: z.string().optional(),
   permalink_url: z.string().optional().catch(undefined),
-  status: z.enum(["placed", "cancelled"]),
+  status: z.enum(["placed", "cancelled"]).optional(),
   currency: z.unknown().optional(),
   totals: z.unknown().optional(),
+  line_items: readable(z.object({ status: z.string() })),
+  fulfillment: z.object({ events: readable(FulfillmentEventSchema) }).optional().catch(undefined),
   adjustments: z.array(AdjustmentSchema).nullish().transform((adjustments) => adjustments ?? []),
 });
+export type OrderResponse = z.infer<typeof OrderResponseSchema>;

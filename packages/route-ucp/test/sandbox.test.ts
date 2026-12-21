@@ -21,6 +21,8 @@ afterAll(async () => {
   await sandbox.close();
 });
 
+const CANCELLED_LATER = new Set(["BN-CANCEL-LATER", "BN-CANCEL-SILENT"]);
+
 interface Outcome {
   state: "confirmed" | "cancelled" | "failed" | "handed_off";
   failure?: FailureCode;
@@ -46,16 +48,18 @@ async function buy(sku: string): Promise<Outcome> {
   });
   if (result.kind === "failed") return { ...known, state: "failed", failure: result.failure.code };
   if (result.kind === "handoff") return { ...known, state: "handed_off", handoff: result.handoff.reason };
-  if (result.kind === "confirmed" && sku !== "BN-CANCEL-LATER") return { ...known, state: "confirmed", order: result.order };
+  if (result.kind === "confirmed" && !CANCELLED_LATER.has(sku)) return { ...known, state: "confirmed", order: result.order };
 
+  // Like core, which asks about the order it has on record.
+  const order = result.kind === "confirmed" ? result.order : null;
   const routeState: RouteState = hooks.committed[0]?.routeState ?? {};
-  const deadline = Date.now() + (sku === "BN-CANCEL-LATER" ? 10_000 : 500);
+  const deadline = Date.now() + (CANCELLED_LATER.has(sku) ? 10_000 : 500);
   while (Date.now() < deadline) {
-    const seen = await route.inspect(context, routeState);
+    const seen = await route.inspect({ ...context, order }, routeState);
     if (seen.kind === "handoff") return { ...known, state: "handed_off", handoff: seen.handoff.reason };
     if (seen.kind === "none" && seen.conclusive) return { ...known, state: "failed", failure: seen.failure?.code ?? "NO_ORDER_FOUND" };
     if (seen.kind === "order" && seen.order.status === "cancelled") return { ...known, state: "cancelled", order: seen.order };
-    if (seen.kind === "order" && sku !== "BN-CANCEL-LATER") return { ...known, state: "confirmed", order: seen.order };
+    if (seen.kind === "order" && !CANCELLED_LATER.has(sku)) return { ...known, state: "confirmed", order: seen.order };
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   return { ...known, state: "handed_off", handoff: "OUTCOME_UNKNOWN" };

@@ -63,6 +63,7 @@ export function createSandboxWallet(options: SandboxWalletOptions = {}): Sandbox
       // `.invalid` never resolves: nothing serves this page, but callers see the same shape as with Link.
       approvalUrl: status === "pending" ? `https://sandbox-wallet.invalid/spends/${entry.id}` : null,
       amount: entry.amount,
+      maxCharge: entry.amount,
       currency: entry.currency,
       expiresAt: entry.expiresAt.toISOString(),
     };

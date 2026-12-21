@@ -99,7 +99,20 @@ export const OrderSchema = z.looseObject({
   status: z.enum(["placed", "cancelled"]),
   currency: z.literal("USD"),
   line_items: z.array(z.looseObject({ quantity: z.object({ original: z.number(), total: z.number(), fulfilled: z.number() }), status: z.string() })),
-  adjustments: z.array(z.looseObject({ id: z.string(), type: z.string(), status: z.string(), occurred_at: z.iso.datetime(), totals: z.array(TotalEntry).optional() })),
+  fulfillment: z.looseObject({
+    events: z.array(
+      z.looseObject({
+        id: z.string(),
+        occurred_at: z.iso.datetime(),
+        type: z.string(),
+        line_items: z.array(z.object({ id: z.string(), quantity: z.number().int().min(1) })),
+        tracking_number: z.string(),
+        tracking_url: z.url(),
+        carrier: z.string(),
+      }),
+    ),
+  }),
+  adjustments: z.array(z.looseObject({ id: z.string(), type: z.string(), description: z.string().optional(), status: z.string(), occurred_at: z.iso.datetime(), totals: z.array(TotalEntry).optional() })),
   totals: TotalList,
 });
 

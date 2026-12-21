@@ -231,6 +231,12 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     return row;
   }
 
+  /** The purchase without what it says about other agents' purchases, unless the owner asks. */
+  function shownTo(actor: Actor, purchase: Purchase): Purchase {
+    if (actor.kind === "owner") return purchase;
+    return { ...purchase, cautions: purchase.cautions.filter((caution) => caution.code !== "SIMILAR_PURCHASE" || caution.agentId === actor.id) };
+  }
+
   function requireOwner(actor: Actor): void {
     if (actor.kind !== "owner") throw new ServiceError("FORBIDDEN", "Only the owner can do this.");
   }
@@ -244,7 +250,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     if (!changed) throw wrongState(action, row.purchase.state);
     active.get(id)?.interrupt.abort();
     wake(id);
-    return row.purchase;
+    return shownTo(actor, row.purchase);
   }
 
   return {
@@ -299,8 +305,11 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         quoteHash: null,
         approval: null,
         walletApprovalUrl: null,
+        walletMaxCharge: null,
         card: null,
         order: null,
+        orderCheckedAt: null,
+        cautions: [],
         failure: null,
         handoff: null,
         createdAt: at,
@@ -312,11 +321,11 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       const { row, created } = await store.insert({ purchase, requestHash, idempotencyHash: sha256Canonical(key.data) });
       if (row.requestHash !== requestHash) throw new ServiceError("IDEMPOTENCY_CONFLICT", "This idempotency key was already used for a different request.");
       if (created) wake(row.purchase.id);
-      return row.purchase;
+      return shownTo(actor, row.purchase);
     },
 
     async getPurchase(actor, id) {
-      return (await visible(actor, id)).purchase;
+      return shownTo(actor, (await visible(actor, id)).purchase);
     },
 
     async listPurchases(actor, filter = {}) {
@@ -328,7 +337,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         ...(actor.kind === "owner" ? {} : { agentId: actor.id }),
         ...(states.data === undefined ? {} : { states: [...new Set(states.data)] }),
       });
-      return rows.map((row) => row.purchase);
+      return rows.map((row) => shownTo(actor, row.purchase));
     },
 
     async approve(actor, id, approvedHash) {
@@ -432,7 +441,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         try {
           const { purchase } = await visible(actor, id);
           const remaining = deadline - performance.now();
-          if (!whileIn.includes(purchase.state) || remaining <= 0 || stopSignal.aborted) return purchase;
+          if (!whileIn.includes(purchase.state) || remaining <= 0 || stopSignal.aborted) return shownTo(actor, purchase);
           await sleep(Math.min(remaining, WAIT_DATABASE_CHECK_MS), AbortSignal.any([changed.signal, stopSignal]));
         } finally {
           unsubscribe();

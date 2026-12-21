@@ -1,6 +1,6 @@
 import { PURCHASE_STATES, type Purchase } from "@browsernet/contracts";
 import { describe, expect, it } from "vitest";
-import { FINISHED_STATES, groupOpen, headline, inProgress, OPEN_STATES, paymentFact, versionOf } from "../lib/purchases.ts";
+import { cautionCopy, FINISHED_STATES, groupOpen, headline, inProgress, mayChange, OPEN_STATES, paymentFact, splitCancelled, versionOf } from "../lib/purchases.ts";
 import { toTimeline } from "../lib/timeline.ts";
 import { auditFor, makeFixtures } from "./fixtures.ts";
 
@@ -31,6 +31,35 @@ describe("grouping", () => {
   it("stops refreshing when everything has settled", () => {
     expect(inProgress([find("pur_submitted"), find("pur_confirmed")])).toBe(true);
     expect(inProgress([find("pur_confirmed"), find("pur_unknown"), find("pur_abandoned")])).toBe(false);
+  });
+});
+
+describe("orders after they were confirmed", () => {
+  it("sets recent cancellations apart from the rest of the history", () => {
+    const { cancelled, rest } = splitCancelled(purchases, NOW);
+    expect(cancelled.map(({ id }) => id)).toEqual(["pur_cancelled", "pur_unrefunded"]);
+    expect(cancelled.length + rest.length).toBe(purchases.length);
+    expect(splitCancelled(purchases, NOW + 8 * 24 * 3_600_000).cancelled).toEqual([]);
+  });
+
+  it("keeps an eye on what the merchant can still change", () => {
+    expect(mayChange([find("pur_confirmed")])).toBe(true);
+    expect(mayChange([find("pur_abandoned"), find("pur_failed_OVER_CAP")])).toBe(false);
+  });
+
+  it("does not refresh a list only because an order was looked at", () => {
+    const purchase = find("pur_confirmed");
+    const looked = { ...purchase, orderCheckedAt: "2026-12-21T18:00:00.000Z" };
+    expect(versionOf([looked])).toBe(versionOf([purchase]));
+    expect(versionOf({ purchase: looked, audit: null })).not.toBe(versionOf({ purchase, audit: null }));
+  });
+
+  it("words what the owner should know before paying", () => {
+    const similar = { code: "SIMILAR_PURCHASE", purchaseId: "pur_1", agentId: "a", at: "2026-12-20T17:00:00.000Z" } as const;
+    expect(cautionCopy({ ...similar, state: "confirmed" }, "Shop").text).toMatch(/^You already bought this item here/);
+    expect(cautionCopy({ ...similar, state: "handed_off" }, "Shop")).toMatchObject({ text: expect.stringMatching(/^You may already have paid/), purchaseId: "pur_1" });
+    expect(cautionCopy({ code: "MERCHANT_CANCELS_ORDERS", cancelled: 2, orders: 5 }, "Shop").text).toBe("Shop cancelled 2 of the last 5 orders that BrowserNet placed there, after confirming them.");
+    expect(cautionCopy({ code: "MERCHANT_CANCELS_ORDERS", cancelled: 1, orders: 1 }, "Shop").text).toBe("Shop cancelled the only order that BrowserNet placed there, after confirming it.");
   });
 });
 

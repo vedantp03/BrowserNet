@@ -152,8 +152,11 @@ export function makeFixtures(now = Date.now()): Fixtures {
         quoteHash: hash,
         approval,
         walletApprovalUrl: null,
+        walletMaxCharge: null,
         card: path.includes("paying") ? { brand: "Visa", last4: "1984" } : null,
         order: null,
+        orderCheckedAt: overrides.order ? new Date(now - MINUTE).toISOString() : null,
+        cautions: [],
         failure: null,
         handoff: null,
         createdAt: at("draft"),
@@ -185,6 +188,11 @@ export function makeFixtures(now = Date.now()): Fixtures {
     discount: 720,
     reason: "Three mugs for the cabin, as you asked. A 10% offer applies today.",
     expiresInMs: 14 * MINUTE,
+  }, {
+    cautions: [
+      { code: "SIMILAR_PURCHASE", purchaseId: "pur_shipped", agentId: "claude-desktop", state: "confirmed", at: new Date(now - 60 * MINUTE).toISOString() },
+      { code: "MERCHANT_CANCELS_ORDERS", cancelled: 2, orders: 5 },
+    ],
   });
 
   add("pur_draft", "draft", { sku: "BN-SLOW", title: "Wool throw blanket", price: 6400, reason: "A blanket for the guest room.", ageMs: 6_000 });
@@ -193,7 +201,7 @@ export function makeFixtures(now = Date.now()): Fixtures {
     "pur_wallet",
     "approved",
     { sku: "BN-SHIP-LAST", title: "Walnut desk shelf", price: 8900, reason: "The shelf you saved last week, now in stock." },
-    { walletApprovalUrl: "https://app.link.com/agents/spend/lsrq_1984" },
+    { walletApprovalUrl: "https://app.link.com/agents/spend/lsrq_1984", walletMaxCharge: 12_134 },
   );
   add("pur_paying", "paying", { sku: "BN-POPUP", title: "Linen apron", price: 3800, reason: "A second apron, as you asked." });
   add("pur_submitted", "submitted", { sku: "BN-SLOW", title: "Wool throw blanket", price: 6400, reason: "A blanket for the guest room." });
@@ -212,8 +220,13 @@ export function makeFixtures(now = Date.now()): Fixtures {
 
   add("pur_confirmed", "confirmed", { ...POUR_OVER, ageMs: 50 * MINUTE }, { order: order("SO-20418", 5036) });
   add("pur_mismatch", "confirmed", { sku: "BN-OK", title: "Walnut spoon", price: 2000, reason: "Matches the set you have.", ageMs: 70 * MINUTE }, { order: order("SO-20377", 2860) });
+  add("pur_shipped", "confirmed", { sku: "BN-IFRAME", title: "Enamel camp mug", price: 2400, reason: "A mug for the cabin.", ageMs: 60 * MINUTE }, {
+    order: order("SO-20402", 3092, {
+      shipment: { status: "shipped", carrier: "Sandbox Post", trackingNumber: "TRKQXWMABCDE", trackingUrl: `${SHOP}/orders/SO-20402` },
+    }),
+  });
   add("pur_cancelled", "cancelled", { sku: "BN-CANCEL-LATER", title: "Hand-poured candle", price: 2600, reason: "A housewarming gift.", ageMs: 90 * MINUTE }, {
-    order: order("SO-20391", 3308, { status: "cancelled", refunded: 3308 }),
+    order: order("SO-20391", 3308, { status: "cancelled", refunded: 3308, cancelReason: "We could not verify the payment details for this order." }),
   });
   add("pur_unrefunded", "cancelled", { sku: "BN-CANCEL-LATER", title: "Beeswax candle", price: 2600, reason: "A housewarming gift.", ageMs: 95 * MINUTE }, {
     order: order("SO-20380", 3308, { status: "cancelled" }),

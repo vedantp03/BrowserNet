@@ -3,12 +3,14 @@ import {
   HandoffSchema,
   LineSchema,
   OrderSchema,
+  ShipmentSchema,
   type Failure,
   type FailureCode,
   type Handoff,
   type Merchant,
   type Order,
   type Purchase,
+  type Shipment,
 } from "@browsernet/contracts";
 import { z } from "zod";
 import type { NewEvent } from "./audit.ts";
@@ -80,7 +82,26 @@ export function handedOff(handoff: Handoff, extra: Omit<Change, "to" | "fields" 
  */
 export const PlausibleMoneySchema = z.number().int().min(0).max(999_999_999_999);
 
-const LooseOrderSchema = OrderSchema.extend({ id: z.string(), permalinkUrl: z.string(), total: PlausibleMoneySchema, refunded: PlausibleMoneySchema });
+const LooseOrderSchema = OrderSchema.extend({
+  id: z.string(),
+  permalinkUrl: z.string(),
+  total: PlausibleMoneySchema,
+  refunded: PlausibleMoneySchema,
+  // Details that cannot be read must not hide the order, and above all not its cancellation.
+  cancelReason: z.string().optional().catch(undefined),
+  shipment: ShipmentSchema.extend({ carrier: z.string().optional(), trackingNumber: z.string().optional(), trackingUrl: z.string().optional() })
+    .optional()
+    .catch(undefined),
+});
+
+function cleanShipment({ status, carrier, trackingNumber, trackingUrl }: z.infer<typeof LooseOrderSchema>["shipment"] & object, last4: string | null): Shipment {
+  const name = carrier === undefined ? "" : cleanText(carrier, 80);
+  // Like an order number, a tracking number can pass the Luhn check by chance.
+  const text = plainText(trackingNumber ?? "").slice(0, 80);
+  const number = hasThisCard(text, last4) ? "" : text;
+  const url = trackingUrl === undefined ? null : cleanUrl(trackingUrl, last4);
+  return { status, ...(name === "" ? {} : { carrier: name }), ...(number === "" ? {} : { trackingNumber: number }), ...(url === null ? {} : { trackingUrl: url }) };
+}
 
 /**
  * An order as it will be stored, or null when it cannot be one. A long order number can pass the Luhn
@@ -93,7 +114,15 @@ export function cleanOrder(order: Order, purchase: Purchase, merchant: Merchant)
   const text = plainText(parsed.data.id).slice(0, 120);
   const id = hasThisCard(text, last4) ? maskCardNumbers(text) : text;
   if (id === "") return null;
-  return { ...parsed.data, id, permalinkUrl: cleanUrl(parsed.data.permalinkUrl, last4) ?? merchant.origin };
+  const { cancelReason, shipment, ...rest } = parsed.data;
+  const reason = cancelReason === undefined ? "" : cleanText(cancelReason, 300);
+  return {
+    ...rest,
+    id,
+    permalinkUrl: cleanUrl(rest.permalinkUrl, last4) ?? merchant.origin,
+    ...(rest.status !== "cancelled" || reason === "" ? {} : { cancelReason: reason }),
+    ...(shipment === undefined ? {} : { shipment: cleanShipment(shipment, last4) }),
+  };
 }
 
 /** Records a cleaned order. An order that differs from the approval is still an order, and is flagged. */
@@ -113,7 +142,7 @@ export function ordered(order: Order, purchase: Purchase, source: "execute" | "i
     to: order.status === "cancelled" ? "cancelled" : "confirmed",
     actor: "merchant",
     fields: { order },
-    data: { orderId: maskCardNumbers(order.id), total: order.total, currency: order.currency, refunded: order.refunded, source },
+    data: { orderId: maskCardNumbers(order.id), total: order.total, currency: order.currency, refunded: order.refunded, reason: order.cancelReason, source },
     events: mismatch,
   };
 }

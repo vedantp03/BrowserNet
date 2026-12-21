@@ -33,7 +33,7 @@ export const STATE_COPY: Readonly<Record<PurchaseState, StateCopy>> = {
   },
   approved: {
     label: "Approved",
-    sentence: "You approved this total. BrowserNet is getting a card limited to it. No payment has been submitted yet.",
+    sentence: "You approved this total. BrowserNet is getting a card for it. No payment has been submitted yet.",
     tone: "working",
   },
   paying: {
@@ -48,7 +48,7 @@ export const STATE_COPY: Readonly<Record<PurchaseState, StateCopy>> = {
   },
   confirmed: {
     label: "Order confirmed",
-    sentence: "The merchant confirmed the order.",
+    sentence: "The merchant confirmed the order. BrowserNet keeps asking about it for 30 days, because merchants sometimes cancel later.",
     tone: "done",
   },
   cancelled: {

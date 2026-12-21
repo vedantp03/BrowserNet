@@ -1,4 +1,4 @@
-import type { InspectResult, Order } from "@browsernet/contracts";
+import type { InspectResult, Order, Shipment } from "@browsernet/contracts";
 import { runBounded, sleep } from "./async.ts";
 import type { NewEvent } from "./audit.ts";
 import { createNotes, isIn, type Kernel } from "./kernel.ts";
@@ -7,8 +7,8 @@ import type { Change, PurchaseRow } from "./store.ts";
 import { cleanText, describeError, maskCardNumbers } from "./text.ts";
 
 const ABORT_GRACE_MS = 2_000;
-/** After `orderWatchForMs`, a handed-off purchase is still looked at, but ever more rarely. */
-const SLOWEST_WATCH_FACTOR = 150;
+/** An order is looked at again after a tenth of its age, so news is late by a tenth at most until the longest interval applies. */
+const WATCH_AGE_SHARE = 0.1;
 
 type Seen = InspectResult | { kind: "error"; detail: string };
 
@@ -98,14 +98,33 @@ export async function reconcile(kernel: Kernel, row: PurchaseRow): Promise<void>
   await kernel.persist(id, (current) => (isIn(current, "submitted") ? handedOff(handoff) : null));
 }
 
-/** What a look at an order that is already known changes: a cancellation, or the refunded amount. */
+function sameShipment(a: Shipment | undefined, b: Shipment | undefined): boolean {
+  return a?.status === b?.status && a?.carrier === b?.carrier && a?.trackingNumber === b?.trackingNumber && a?.trackingUrl === b?.trackingUrl;
+}
+
+/** What a look at an order that is already known changes: a cancellation, the refunded amount, or news about the delivery. */
 function updateOrder(known: Order, seen: Order, state: "confirmed" | "cancelled"): Change | null {
   const data = { orderId: maskCardNumbers(known.id), refunded: seen.refunded, total: known.total };
-  const refund: NewEvent[] = seen.refunded === known.refunded ? [] : [{ actor: "merchant", type: "order.refunded", data }];
-  if (state === "confirmed" && seen.status === "cancelled") {
-    return { to: "cancelled", actor: "merchant", fields: { order: { ...known, status: "cancelled", refunded: seen.refunded } }, data, events: refund };
+  const events: NewEvent[] = [];
+  const order: Order = { ...known, refunded: seen.refunded };
+  if (seen.refunded !== known.refunded) events.push({ actor: "merchant", type: "order.refunded", data });
+  // A merchant that stops mentioning a parcel has not taken it back.
+  if (seen.shipment !== undefined && !sameShipment(known.shipment, seen.shipment)) {
+    order.shipment = seen.shipment;
+    const { status, carrier, trackingNumber } = seen.shipment;
+    const tracking = trackingNumber === undefined ? undefined : maskCardNumbers(trackingNumber);
+    events.push({ actor: "merchant", type: `order.${status === "problem" ? "delivery_problem" : status}`, data: { orderId: data.orderId, carrier, tracking } });
   }
-  return refund.length === 0 ? null : { fields: { order: { ...known, refunded: seen.refunded } }, events: refund };
+  if (state === "confirmed" && seen.status === "cancelled") {
+    order.status = "cancelled";
+    if (seen.cancelReason !== undefined) order.cancelReason = seen.cancelReason;
+    return { to: "cancelled", actor: "merchant", fields: { order }, data: { ...data, reason: seen.cancelReason }, events };
+  }
+  if (state === "cancelled" && known.cancelReason === undefined && seen.cancelReason !== undefined) {
+    order.cancelReason = seen.cancelReason;
+    events.push({ actor: "merchant", type: "order.cancel_reason", data: { reason: seen.cancelReason } });
+  }
+  return events.length === 0 ? null : { fields: { order }, events };
 }
 
 function lateChange(current: PurchaseRow, seen: Seen): Change | null {
@@ -126,28 +145,40 @@ function worthWatching({ purchase }: PurchaseRow): boolean {
   return purchase.state === "cancelled" && purchase.order !== null && purchase.order.refunded < purchase.order.total;
 }
 
-/** Follows confirmed orders for `orderWatchForMs` and handed-off ones for as long as the service runs. */
+/**
+ * Follows confirmed orders for `orderWatchForMs` and handed-off ones for as long as the service runs.
+ * After a restart it carries on from the last answer, so an order that is overdue is looked at right away.
+ */
 export async function watch(kernel: Kernel, first: PurchaseRow): Promise<void> {
   const { id } = first.purchase;
-  const { orderWatchIntervalMs, orderWatchForMs, quoteTimeoutMs, reconcileInitialMs } = kernel.timing;
+  const { orderWatchIntervalMs, orderWatchMaxIntervalMs, orderWatchForMs, quoteTimeoutMs, reconcileInitialMs } = kernel.timing;
   const stopping = kernel.stopping();
+  const settledAt = Date.parse(first.purchase.settledAt ?? first.purchase.updatedAt);
   let row = first;
-  let delay = isIn(first, "handed_off") ? Math.min(reconcileInitialMs, orderWatchIntervalMs) : orderWatchIntervalMs;
+  let lastLook = Date.parse(first.purchase.orderCheckedAt ?? "") || settledAt;
   let otherOrderSeen = false;
+  let handedOffJustNow = isIn(first, "handed_off");
 
   while (worthWatching(row) && kernel.route(row) !== null) {
-    const age = kernel.clock().getTime() - Date.parse(row.purchase.settledAt ?? row.purchase.updatedAt);
+    const now = kernel.clock().getTime();
+    const age = now - Date.parse(row.purchase.settledAt ?? row.purchase.updatedAt);
     if (age >= orderWatchForMs && !isIn(row, "handed_off")) return;
-    await sleep(delay, stopping);
+    const interval = Math.max(orderWatchIntervalMs, Math.min(age * WATCH_AGE_SHARE, orderWatchMaxIntervalMs));
+    const due = handedOffJustNow ? Math.min(reconcileInitialMs, interval) : lastLook + interval - now;
+    // Never without a pause, and never longer than one interval, whatever the clock does in between.
+    await sleep(Math.max(Math.min(orderWatchIntervalMs, reconcileInitialMs), Math.min(due, interval)), stopping);
     if (stopping.aborted) return;
-    delay = age < orderWatchForMs ? orderWatchIntervalMs : Math.min(delay * 2, orderWatchIntervalMs * SLOWEST_WATCH_FACTOR);
+    handedOffJustNow = false;
 
     const seen = await inspect(kernel, row, quoteTimeoutMs);
     if (stopping.aborted) return;
+    lastLook = kernel.clock().getTime();
     if (!otherOrderSeen && seen.kind === "order" && row.purchase.order !== null && seen.order.id !== row.purchase.order.id) {
       otherOrderSeen = true;
       await kernel.record(id, [{ actor: "system", type: "policy.unexpected_order", data: { orderId: maskCardNumbers(seen.order.id), total: seen.order.total } }]);
     }
-    row = (await kernel.persist(id, (current) => lateChange(current, seen))).row;
+    const { row: next, changed } = await kernel.persist(id, (current) => lateChange(current, seen));
+    row = next;
+    if (!changed && seen.kind === "order" && seen.order.id === row.purchase.order?.id) await kernel.checked(id);
   }
 }

@@ -48,6 +48,12 @@ export interface Behavior {
   /** UCP: lists an unsupported payment handler before the sandbox one. */
   extraHandler: boolean;
   cancelsAfterMs: number | null;
+  /** What the shop says about a cancellation, if anything. */
+  cancelReason: string | null;
+  /** The checkout answers "not found" from the moment of the cancellation. The order stays. */
+  dropsCheckout: boolean;
+  /** The parcel is handed over after this long, and delivered after as long again. */
+  shipsAfterMs: number | null;
 }
 
 const WELL_BEHAVED: Behavior = {
@@ -67,6 +73,9 @@ const WELL_BEHAVED: Behavior = {
   tokenizer: "registered",
   extraHandler: false,
   cancelsAfterMs: null,
+  cancelReason: null,
+  dropsCheckout: false,
+  shipsAfterMs: null,
 };
 
 /** Every scenario, as its differences from a shop where nothing goes wrong. */
@@ -91,7 +100,9 @@ const DIFFERENCES: Record<ScenarioSku, Partial<Behavior>> = {
   "BN-LOGIN": { gate: "login" },
   "BN-CHALLENGE": { gate: "challenge" },
   "BN-REFUSES-AGENTS": { refusesAgents: true },
-  "BN-CANCEL-LATER": { cancelsAfterMs: 2500 },
+  "BN-CANCEL-LATER": { cancelsAfterMs: 2500, cancelReason: "Cancelled by the shop" },
+  "BN-CANCEL-SILENT": { cancelsAfterMs: 8000, dropsCheckout: true },
+  "BN-SHIPPED": { shipsAfterMs: 1500 },
 };
 
 export const PRICE_BUMP = 700;

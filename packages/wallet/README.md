@@ -19,12 +19,19 @@ Issues `4000 0099 9000 1984` with a random CVC. Spends expire 30 minutes after t
 
 ## Link in test mode
 
-Drives `@stripe/link-cli`. It is off by default and needs the owner's own login. It has been tested **only against a fake executable** in `test/fake-link-cli.ts`, never against the real CLI.
+Drives `@stripe/link-cli`. It is off by default and needs the owner's own login. The automated tests use a fake executable, `test/fake-link-cli.ts`.
+
+Link adds an overcharge buffer to every request, and link-cli 1.7.1 has no option to turn it off.
+In a real test request for $50.36 the buffer was $10.07, so the store could have charged $60.43.
+The wallet asks for a buffer of 0 first.
+When the CLI answers that it does not know the option, the wallet accepts Link's buffer and reports the most that can be charged as `maxCharge`.
+It may do that only because nothing is charged in test mode.
+**A wallet for real money must refuse instead**, until Link can turn the buffer off.
 
 What it does to stay safe:
 
-- One function builds every command line, and it throws without `--test`. Commands are argument arrays and never go through a shell. Values that start with a dash are refused.
-- After creating a request, and on every later read, it checks that the buffer is exactly 0 and that the amount, currency and merchant are the approved ones. A missing `buffer_amount` counts as a buffer. A request that fails the check is cancelled and refused.
+- One function builds every command line, and it throws when test mode is not requested. `--test` goes to `create`, where the mode is fixed. `retrieve` rejects the option. Commands are argument arrays and never go through a shell. Values that start with a dash are refused.
+- After creating a request, and on every later read, it checks the buffer, and that the amount, currency and merchant are the approved ones. The buffer must be 0, or the one that Link reported when the CLI could not turn it off, at most as large as the amount. A missing or changed `buffer_amount` is refused. A request that fails the check is cancelled and refused.
 - The card goes to a 0600 file in a new 0700 directory, which is removed on success, error and timeout. If removal fails, the card is not handed out. Only a kill of the BrowserNet process itself between the write and the removal can leave a `browsernet-link-*` directory behind.
 - A card number that is not one of the test numbers in Stripe's documentation is refused.
 - The CLI's stderr is discarded. Errors carry fixed wording and the exit code, never output.
@@ -41,20 +48,31 @@ What it does to stay safe:
 | `canceled` | `cancelled` |
 | anything else | an error |
 
-### Assumptions to check against the real CLI
+### Checked against the real CLI
 
-The documentation does not settle these. Where a guess is wrong, the wallet should refuse the spend, not overspend.
+Checked by hand on 2026-12-21 with link-cli 1.7.1, the owner's login and test mode requests only.
+A full checkout then ran with this package's own code: an agent asked over MCP, the owner approved in the console and in Link, and Chrome paid at the sandbox shop with Link's test card.
+The approved total was $48.19, Link allowed up to $57.83, and the shop charged $48.19.
 
-1. **`--buffer-amount 0` is the flag for `buffer_amount`.** The docs name the parameter but not the flag.
-2. `buffer_amount` appears in the output of both `create` and `retrieve`. The docs' sample output does not show it.
-3. `--test` is accepted by `retrieve` and `cancel`. The docs show it only for `create`.
-4. `--format json` is accepted by `create` and `cancel`. The docs show it only for `retrieve` and some other commands.
-5. The card file holds either the whole response or the card object alone. Both are accepted.
-6. The card file's `billing_address` has a name and a postal code in test mode.
-7. Test mode returns `4000009990001984` or `4242424242424242`. The docs say "such as" for the first.
-8. `expires_at` is ISO 8601 or Unix seconds, and may be absent.
-9. Commas and colons cannot be escaped in `--line-item`, so they are replaced with spaces.
-10. A discount is a positive amount in `--total type:discount`.
-11. Link accepts the merchant URL. The local sandbox's `http://localhost` origin may well be rejected.
-12. A repeated `create` with the same key exits with 0 and prints the request's current status.
-13. The executable is called `link-cli` and exits with a code other than 0 on every error.
+| Question | Answer |
+| --- | --- |
+| Is `--buffer-amount` the option for the buffer? | It is an unknown flag in `create` and `update`. The wallet still tries it first, so the buffer goes away once Link adds it under that name. |
+| Is `buffer_amount` in the output? | Yes, in `create` and `retrieve`, next to `buffer_source`. |
+| Is `--test` accepted everywhere? | No. `create` accepts it and `retrieve` rejects it. |
+| What does `--format json` print? | `create` and `retrieve` print a list with one request. `cancel` prints a bare object. |
+| What does the card file hold? | An object with some request fields and `card`, which has a billing name and postal code. |
+| Which card does test mode return? | A Visa ending in 1984. Its number passed the test card check. |
+| How are times written? | `expires_at` is ISO 8601, 7 days ahead. The card's `valid_until` is also text in that form. |
+| Is a localhost merchant URL accepted? | Yes, in test mode. |
+| What does a repeated `create` with the same key do? | It exits with 0 and returns the same request. |
+| How are errors reported? | JSON with `code` and `message` on stdout, and exit code 1. |
+
+Nothing in the output says whether a request is in test mode.
+The known test card number is therefore the only confirmation that comes from Link itself.
+
+### Still assumed
+
+1. Commas and colons cannot be escaped in `--line-item`, so they are replaced with spaces.
+2. A discount is a positive amount in `--total type:discount`.
+3. `requires_action`, `denied` and `expired` look as documented. No real request has reached them yet.
+4. `cancel` works on an approved request in live mode as it does in test mode.

@@ -39,6 +39,7 @@ export function createContext(merchant: Merchant, overrides: Partial<RouteContex
     merchant,
     request: { merchantId: merchant.id, sku: "SKU-1", quantity: 1, maxTotal: 10_000, reason: "A gift" },
     buyer,
+    order: null,
     signal: new AbortController().signal,
     note: (type, data) => notes.push({ type, data }),
     ...overrides,

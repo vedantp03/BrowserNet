@@ -44,6 +44,7 @@ export async function runUntilSignal(options: Omit<StackOptions, "credentials" |
     const { apiUrl, sandbox } = await starting;
     console.log(`BrowserNet API: ${apiUrl}`);
     console.log(`Sandbox shop: ${sandbox.sandboxOrigin}`);
+    if (options.wallet === "link-test") console.log("Wallet: Link in test mode. Every purchase also needs your approval in Link.");
     console.log(`Credentials: ${credentialsPath}`);
   } catch (error) {
     console.error(`BrowserNet did not start: ${reasonOf(error)}`);

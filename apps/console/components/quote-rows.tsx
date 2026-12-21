@@ -1,5 +1,7 @@
 import { formatMoney, type Purchase } from "@browsernet/contracts";
+import Link from "next/link";
 import { ROUTE_COPY } from "../lib/copy.ts";
+import { cautionCopy } from "../lib/purchases.ts";
 import { plainText, safeLink } from "../lib/text.ts";
 import { Row } from "./sheet.tsx";
 
@@ -9,8 +11,20 @@ export function QuoteRows({ purchase }: { purchase: Purchase }) {
   const merchant = plainText(purchase.merchantName, 120);
   const money = (amount: number) => (quote ? formatMoney(amount, quote.currency) : "");
 
+  // Advice for a decision. Once that is made, a list of old doubts would only confuse.
+  const cautions = purchase.state === "awaiting_approval" ? purchase.cautions.map((caution) => cautionCopy(caution, purchase.merchantName)) : [];
+
   return (
     <>
+      {cautions.length > 0 && (
+        <Row label="Before you pay">
+          {cautions.map(({ text, purchaseId }) => (
+            <p key={text} className="callout">
+              {text} {purchaseId !== null && <Link href={`/purchases/${purchaseId}`}>See that purchase</Link>}
+            </p>
+          ))}
+        </Row>
+      )}
       <Row label="Merchant">
         <p className="lead">
           <bdi>{merchant}</bdi>
