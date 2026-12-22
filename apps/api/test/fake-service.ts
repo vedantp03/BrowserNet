@@ -37,12 +37,17 @@ export const PURCHASE: Purchase = {
   request: REQUEST,
   merchantName: "Sandbox Store",
   quote: QUOTE,
+  payer: "browsernet",
   quoteHash: QUOTE_HASH,
   approval: null,
   walletApprovalUrl: null,
   walletMaxCharge: null,
   orderCheckedAt: null,
+  candidates: [],
+  payableSince: null,
+  payableUntil: null,
   cautions: [],
+  review: null,
   card: null,
   order: null,
   failure: null,
@@ -92,6 +97,7 @@ const MERCHANT: Merchant = {
   browserProfile: "sandbox-store",
   currency: "USD",
   mode: "test",
+  payer: "browsernet",
 };
 
 export interface Call {
@@ -156,6 +162,14 @@ export function createFakeService(): FakeService {
     },
     async cancel(actor, id) {
       record("cancel", actor, id);
+      return current();
+    },
+    async claimOrder(actor, id, orderId) {
+      record("claimOrder", actor, id, orderId);
+      return current();
+    },
+    async checkNow(actor, id) {
+      record("checkNow", actor, id);
       return current();
     },
     async receipt(actor, id) {

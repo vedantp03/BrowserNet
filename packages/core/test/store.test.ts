@@ -21,12 +21,17 @@ function draft(changes: Partial<NewPurchase> = {}): NewPurchase {
     request,
     merchantName: "Sandbox Shop",
     quote: null,
+    payer: "browsernet",
     quoteHash: null,
     approval: null,
     walletApprovalUrl: null,
     walletMaxCharge: null,
     orderCheckedAt: null,
+    candidates: [],
+    payableSince: null,
+    payableUntil: null,
     cautions: [],
+    review: null,
     card: null,
     order: null,
     failure: null,
@@ -76,7 +81,7 @@ describe.each([
     expect(results.filter((result) => result !== null)).toHaveLength(1);
     const found = await store.events(row.purchase.id);
     expect(found?.events.map((event) => event.type)).toHaveLength(4);
-    expect(found && verifyChain(row.purchase.id, found.events, found.row.auditHead, found.row.purchase.state)).toBe(true);
+    expect(found && verifyChain(found.row.purchase, found.events, found.row.auditHead)).toBe(true);
   });
 
   it("round-trips everything it stores", async () => {
@@ -90,8 +95,10 @@ describe.each([
     expect(await store.get(row.purchase.id)).toEqual(row);
     expect(row).toMatchObject({ route: "ucp", routeState, spendId: "spend_1", spendReleaseDue: false, confirmedAt: AT, version: 7 });
     expect(row.purchase).toMatchObject({ state: "confirmed", submittedAt: AT, settledAt: AT });
-    expect(await store.spentSince(LONG_AGO)).toBe(9_007_199_254_740_991);
-    expect(await store.spentSince(AT)).toBe(0);
+    expect(await store.spentSince("USD", LONG_AGO)).toBe(9_007_199_254_740_991);
+    expect(await store.spentSince("USD", AT)).toBe(0);
+    // Yen and dollars do not add up.
+    expect(await store.spentSince("JPY", LONG_AGO)).toBe(0);
     expect(await store.counts()).toEqual({
       states: [{ state: "confirmed", failureCode: null, handoffReason: null, submitted: true, count: 1 }],
       medianApprovalToConfirmedMs: 0,
@@ -130,12 +137,32 @@ describe.each([
             seen.push(spent);
             return { to: "approved", fields: { approval: approval(100) } };
           },
+          "USD",
           LONG_AGO,
           AT,
         ),
       ),
     );
     expect(seen).toEqual([0, 100, 200]);
+  });
+
+  it("counts what an agent has asked for even when the requests arrive together", async () => {
+    const store = await open();
+    const ask = (limits: Parameters<Store["insert"]>[1]) => Promise.allSettled([1, 2, 3, 4, 5].map(() => store.insert(draft(), limits)));
+    const kept = (results: PromiseSettledResult<unknown>[]) => results.filter(({ status }) => status === "fulfilled").length;
+    expect(kept(await ask({ waiting: 2 }))).toBe(2);
+    expect(kept(await ask({ recent: { count: 3, since: LONG_AGO } }))).toBe(1);
+    // These are not from after that moment, so none of them counts.
+    expect(kept(await ask({ recent: { count: 3, since: AT } }))).toBe(5);
+  });
+
+  it("gives an order to one of two purchases that want it at the same moment", async () => {
+    const store = await open();
+    const rows = await Promise.all([1, 2].map(() => walk(store, "quoted", "awaiting_approval", "approved", "paying", "handed_off")));
+    const claims = await Promise.all(
+      rows.map((row) => store.applyClaim(row, (others) => (others.some(({ purchase }) => purchase.order !== null) ? null : { to: "confirmed", fields: { order: orderFor() } }), AT)),
+    );
+    expect(claims.map((claim) => claim?.changed).toSorted()).toEqual([false, true]);
   });
 
   it("leaves nothing behind when a change is refused", async () => {
@@ -166,24 +193,34 @@ describe("persistence and tampering", () => {
   it("refuses to change audit events, and notices when somebody does it anyway", async () => {
     const dataDir = join(await tempDir(), "db");
     const store = await openPgliteStore({ dataDir });
-    const { purchase } = await walk(store, "quoted", "awaiting_approval", "approved");
+    const row = await walk(store, "quoted", "awaiting_approval");
+    const { id: approvalId, ...approved } = approval(100);
+    const { purchase } = (await store.apply(row, { to: "approved", fields: { approval: { id: approvalId, ...approved } }, data: approved }, AT)) ?? row;
     await store.close();
 
     const intactAfter = async (sql: string): Promise<boolean> => {
       const db = await PGlite.create({ dataDir });
       await expect(db.exec("UPDATE audit_events SET actor = 'owner'")).rejects.toThrow("append-only");
       await expect(db.exec("DELETE FROM audit_events")).rejects.toThrow("append-only");
+      await expect(db.exec("TRUNCATE audit_events")).rejects.toThrow("append-only");
       await db.exec(`BEGIN; ALTER TABLE audit_events DISABLE TRIGGER audit_events_append_only; SAVEPOINT s; ${sql}; ALTER TABLE audit_events ENABLE TRIGGER audit_events_append_only; COMMIT`);
       await db.close();
       const reopened = await openPgliteStore({ dataDir });
       const found = await reopened.events(purchase.id);
       await reopened.close();
-      return found !== null && verifyChain(purchase.id, found.events, found.row.auditHead, found.row.purchase.state);
+      return found !== null && found.complete && verifyChain(found.row.purchase, found.events, found.row.auditHead);
     };
+    const inBody = (from: string, to: string): string => `UPDATE purchases SET body = replace(body, '${from}', '${to}')`;
 
     expect(await intactAfter("SELECT 1")).toBe(true);
     expect(await intactAfter("UPDATE audit_events SET data = '{\"from\":\"draft\",\"x\":1}' WHERE seq = 2")).toBe(false);
     expect(await intactAfter("UPDATE audit_events SET data = '{\"from\":\"draft\"}' WHERE seq = 2")).toBe(true);
+    // What the owner approved is stored next to the log, and must not drift away from it.
+    expect(await intactAfter(inBody('"total":100', '"total":999'))).toBe(false);
+    expect(await intactAfter(inBody('"total":999', '"total":100'))).toBe(true);
+    // Something that is no event any more is reported, and does not keep the owner from seeing the rest.
+    expect(await intactAfter("UPDATE audit_events SET actor = 'nobody' WHERE seq = 3")).toBe(false);
+    expect(await intactAfter("UPDATE audit_events SET actor = 'system', data = 'no json' WHERE seq = 3")).toBe(false);
     expect(await intactAfter("DELETE FROM audit_events WHERE seq = 4")).toBe(false);
   });
 });

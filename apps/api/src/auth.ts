@@ -3,8 +3,10 @@ import type { Actor } from "@browsernet/contracts";
 
 export interface ApiAuth {
   ownerToken: string;
-  /** key -> agentId */
+  /** key -> agentId, for keys that never change while the API runs. */
   agentKeys: Record<string, string>;
+  /** The agent that a key or token from the registry belongs to, or null. */
+  findAgent?: (credential: string) => string | null;
 }
 
 /** There is one owner, so the token stands for this id. */
@@ -16,6 +18,10 @@ const BEARER = /^Bearer ([\x21-\x7e]+)$/i;
 
 function digest(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
+}
+
+export function bearerOf(authorization: string | undefined): string | null {
+  return BEARER.exec(authorization ?? "")?.[1] ?? null;
 }
 
 /** Throws at startup on credentials that are empty, unusable or shared between the owner and an agent. */
@@ -31,16 +37,19 @@ export function createAuthenticator(auth: ApiAuth): (authorization: string | und
     if (key === auth.ownerToken) throw new Error("An agent key equals the owner token, which would let that agent approve");
     credentials.push({ hash: digest(key), actor: { kind: "agent", id: agentId } });
   }
+  if ((auth.findAgent?.(auth.ownerToken) ?? null) !== null) throw new Error("An agent key equals the owner token, which would let that agent approve");
 
   return (authorization) => {
-    const token = BEARER.exec(authorization ?? "")?.[1];
-    if (token === undefined) return null;
+    const token = bearerOf(authorization);
+    if (token === null) return null;
     const presented = digest(token);
     let actor: Actor | null = null;
     // Every credential is compared every time, so timing does not show which one matched.
     for (const credential of credentials) {
       if (timingSafeEqual(credential.hash, presented)) actor = credential.actor;
     }
-    return actor;
+    if (actor !== null) return actor;
+    const agentId = auth.findAgent?.(token) ?? null;
+    return agentId === null ? null : { kind: "agent", id: agentId };
   };
 }

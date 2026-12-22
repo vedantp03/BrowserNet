@@ -1,6 +1,6 @@
 # Sandbox shop
 
-A small shop that misbehaves on purpose, one way per SKU. It is the only merchant BrowserNet talks to. `docs/ARCHITECTURE.md` and `packages/contracts/src/scenarios.ts` are binding; this file fills in what they leave open.
+A small shop that misbehaves on purpose, one way per SKU. It is the shop that BrowserNet practices on; it is never part of a BrowserNet for real stores. `docs/ARCHITECTURE.md` and `packages/contracts/src/scenarios.ts` are binding; this file fills in what they leave open.
 
 ```sh
 npx tsx apps/sandbox/src/main.ts   # shop 4300, payment 4301, rogue 4302

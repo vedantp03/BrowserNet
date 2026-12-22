@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { type ApiProblem, type ApiResult, type OwnerApi, PurchaseIdSchema } from "./api.ts";
+import { type ApiProblem, type ApiResult, OrderIdSchema, type OwnerApi, PurchaseIdSchema } from "./api.ts";
+import type { ActionResult } from "./connections.ts";
 import { DECISION_ERROR_COPY, type Problem } from "./copy.ts";
 import { checkSameOrigin, type HeaderReader } from "./request-guard.ts";
 
@@ -9,13 +10,15 @@ export type DecisionResult =
   | { kind: "quote_changed"; quoteHash: string }
   | { kind: "refused"; message: string };
 
-export type ApiSource = () => Promise<{ ok: true; api: Pick<OwnerApi, "approve" | "decline"> } | { ok: false; problem: Problem }>;
+type DecisionApi = Pick<OwnerApi, "approve" | "decline" | "cancel" | "check" | "claim">;
+export type ApiSource = () => Promise<{ ok: true; api: DecisionApi } | { ok: false; problem: Problem }>;
 
 const ApproveForm = z.object({ purchaseId: PurchaseIdSchema, quoteHash: z.string().regex(/^[0-9a-f]{64}$/) });
 const DeclineForm = z.object({ purchaseId: PurchaseIdSchema });
 
 const NOT_FROM_HERE = "This request did not come from the BrowserNet console, so it was refused. Nothing was approved.";
 const UNREADABLE = "This decision was incomplete, so it was not sent. Reload the page and try again.";
+const INCOMPLETE = "This request was incomplete, so it was not sent. Reload the page and try again.";
 const NOT_SENT = "The console is not connected to BrowserNet, so nothing was sent. Reload the page to see what is wrong.";
 
 function explain(problem: ApiProblem, decision: "approval" | "decline"): string {
@@ -57,4 +60,32 @@ export async function decline(headers: HeaderReader, form: FormData, source: Api
 
   const result: ApiResult<unknown> = await connection.api.decline(input.data.purchaseId);
   return result.ok ? { kind: "done" } : { kind: "refused", message: explain(result.problem, "decline") };
+}
+
+/** For a purchase that the owner was going to pay at the store. */
+async function afterApproval(headers: HeaderReader, form: FormData, source: ApiSource, send: (api: DecisionApi, purchaseId: string) => Promise<ApiResult<unknown>>, tooLate: string): Promise<ActionResult> {
+  const refused = (message: string): ActionResult => ({ kind: "refused", message });
+  if (!checkSameOrigin(headers).ok) return refused("This request did not come from the BrowserNet console, so it was refused.");
+  const input = DeclineForm.safeParse({ purchaseId: form.get("purchaseId") });
+  if (!input.success) return refused(INCOMPLETE);
+  const connection = await source();
+  if (!connection.ok) return refused(NOT_SENT);
+  const result = await send(connection.api, input.data.purchaseId);
+  if (result.ok) return { kind: "done", value: null };
+  if (result.problem.kind === "service" && result.problem.code === "WRONG_STATE") return refused(tooLate);
+  return refused("BrowserNet did not give a clear answer. Reload the page to see where this purchase stands.");
+}
+
+const MOVED_ON = "This purchase has already moved on. Reload the page to see where it stands.";
+
+export const callOff = (headers: HeaderReader, form: FormData, source: ApiSource) =>
+  afterApproval(headers, form, source, (api, id) => api.cancel(id), "This was not called off, because the store has an order for it or it has ended. Reload the page to see which. Only the store can cancel an order.");
+
+export const checkNow = (headers: HeaderReader, form: FormData, source: ApiSource) => afterApproval(headers, form, source, (api, id) => api.check(id), MOVED_ON);
+
+/** The owner says which order belongs to a purchase. */
+export async function claimOrder(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
+  const orderId = OrderIdSchema.safeParse(form.get("orderId"));
+  if (!orderId.success) return { kind: "refused", message: INCOMPLETE };
+  return afterApproval(headers, form, source, (api, id) => api.claim(id, orderId.data), "This order can no longer be chosen for this purchase. Reload the page to see the current ones.");
 }

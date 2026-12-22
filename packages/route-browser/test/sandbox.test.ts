@@ -66,7 +66,7 @@ async function purchase(sku: string, expected: Scenario["expect"]["browser"]): P
     records.push(inspected);
     if (inspected.kind === "order") settled = orderState(inspected.order);
     else if (inspected.kind === "handoff") settled = { state: "handed_off", handoff: inspected.handoff.reason };
-    else if (inspected.conclusive) settled = { state: "failed", ...(inspected.failure ? { failure: inspected.failure.code } : {}) };
+    else if (inspected.kind === "none" && inspected.conclusive) settled = { state: "failed", ...(inspected.failure ? { failure: inspected.failure.code } : {}) };
   }
   return finish(settled ?? { state: "handed_off", handoff: "OUTCOME_UNKNOWN" }, total);
 }

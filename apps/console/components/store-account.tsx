@@ -1,0 +1,75 @@
+import type { StoreAccountStatus } from "@browsernet/contracts";
+import { connectShop, disconnectShop } from "../app/connections/actions.ts";
+import { formatDayTime } from "../lib/format.ts";
+import { plainText } from "../lib/text.ts";
+import { ActionButton } from "./action-button.tsx";
+import { Countdown } from "./countdown.tsx";
+import { ExternalLink } from "./external-link.tsx";
+import { Row, Sheet } from "./sheet.tsx";
+
+function Problem({ text }: { text: string | null }) {
+  return text === null ? null : <p className="callout">{plainText(text, 300)}</p>;
+}
+
+/** The owner's account at Shop, which knows where orders go. The sign-in happens on Shop's own page. */
+export function StoreAccountSheet({ account, now }: { account: StoreAccountStatus; now: number }) {
+  if (account.state === "connecting" && account.signIn) {
+    const { url, code, expiresAt } = account.signIn;
+    return (
+      <Sheet tone="asks">
+        <Row label="Next step">
+          <p className="lead">Allow BrowserNet on Shop’s page.</p>
+          {code !== null && (
+            <p>
+              Shop shows a code. Only continue if it is <strong className="code">{plainText(code, 40)}</strong>
+            </p>
+          )}
+          <ExternalLink url={url} button="primary">
+            Open Shop
+          </ExternalLink>
+          <Countdown expiresAt={expiresAt} now={now} what="This code" />
+          <ActionButton action={disconnectShop} busy="Stopping">
+            Stop connecting
+          </ActionButton>
+        </Row>
+      </Sheet>
+    );
+  }
+  if (account.state === "connected") {
+    return (
+      <Sheet>
+        <Row label="Delivers to">
+          {account.deliverTo === null ? (
+            <p className="lead">{account.problem === null ? "Your Shop account has no address. Add one in Shop before you buy anything." : "Not known right now."}</p>
+          ) : (
+            <p className="lead">
+              <bdi>{plainText(account.deliverTo, 400)}</bdi>
+            </p>
+          )}
+          <Problem text={account.problem} />
+          <p className="note">This is the preferred address in your Shop account. Change it there.</p>
+        </Row>
+        <Row label="Connection">
+          {account.connectedAt !== null && <p>Connected on {formatDayTime(account.connectedAt)}.</p>}
+          {account.expiresAt !== null && <p>Shop ends it on {formatDayTime(account.expiresAt)}. You can then connect it again.</p>}
+          <ExternalLink url={account.manageUrl}>Manage it at Shop</ExternalLink>
+          <ActionButton action={disconnectShop} busy="Disconnecting" label="Disconnect Shop" confirm="Disconnect Shop? Your agents cannot buy anything, and BrowserNet cannot follow your orders, until you connect it again.">
+            Disconnect
+          </ActionButton>
+        </Row>
+      </Sheet>
+    );
+  }
+  return (
+    <Sheet tone="asks">
+      <Row label="Next step">
+        <p className="lead">{account.state === "expired" ? "Your Shop sign-in has ended. Connect it again." : "Connect your Shop account."}</p>
+        <p>BrowserNet uses it to fill in your delivery address and to follow your orders. You sign in on Shop’s own page, and BrowserNet never sees your password or your cards.</p>
+        <Problem text={account.problem} />
+        <ActionButton action={connectShop} busy="Asking Shop" primary>
+          Connect Shop
+        </ActionButton>
+      </Row>
+    </Sheet>
+  );
+}

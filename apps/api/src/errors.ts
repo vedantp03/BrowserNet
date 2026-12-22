@@ -1,4 +1,4 @@
-import { ServiceError, type ServiceErrorCode } from "@browsernet/contracts";
+import { CatalogError, type CatalogErrorCode, ServiceError, type ServiceErrorCode } from "@browsernet/contracts";
 import { z } from "zod";
 
 export class ApiError extends Error {
@@ -20,7 +20,11 @@ const SERVICE_STATUS: Record<ServiceErrorCode, number> = {
   IDEMPOTENCY_CONFLICT: 409,
   QUOTE_CHANGED: 409,
   WRONG_STATE: 409,
+  TOO_MANY_WAITING: 429,
+  TOO_MANY_REQUESTS: 429,
 };
+
+const CATALOG_STATUS: Record<CatalogErrorCode, number> = { NOT_FOUND: 404, UNAVAILABLE: 503, RATE_LIMITED: 429 };
 
 const FrameworkErrorSchema = z.object({ code: z.string().startsWith("FST_ERR_"), statusCode: z.number().int().min(400).max(499) });
 
@@ -34,6 +38,7 @@ const FRAMEWORK_ERRORS: Record<number, { code: string; message: string }> = {
 export function toApiError(error: unknown): ApiError | null {
   if (error instanceof ApiError) return error;
   if (error instanceof ServiceError) return new ApiError(SERVICE_STATUS[error.code], error.code, error.message);
+  if (error instanceof CatalogError) return new ApiError(CATALOG_STATUS[error.code], error.code, error.message);
   const framework = FrameworkErrorSchema.safeParse(error);
   if (framework.success) {
     const { statusCode } = framework.data;

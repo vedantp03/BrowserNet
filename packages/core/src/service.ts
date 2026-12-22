@@ -10,7 +10,10 @@ import {
   type Approval,
   type Buyer,
   type Failure,
+  type FailureCode,
   type Merchant,
+  type Order,
+  type Payer,
   type Purchase,
   type PurchaseService,
   type PurchaseState,
@@ -21,21 +24,24 @@ import {
 import { z } from "zod";
 import { runBounded, sleep } from "./async.ts";
 import { verifyChain } from "./audit.ts";
+import { holderOf } from "./claims.ts";
 import { pay } from "./executor.ts";
 import { newApprovalId, newPurchaseId } from "./ids.ts";
 import { createKernel, isIn } from "./kernel.ts";
 import { summarize } from "./metrics.ts";
-import { failed } from "./outcomes.ts";
-import { DAY_MS, overCap, validatePolicy, type OwnerPolicy } from "./policy.ts";
+import { failed, ordered } from "./outcomes.ts";
+import { allowsMerchant, DAY_MS, overCap, validatePolicy, type OwnerPolicy } from "./policy.ts";
 import { quoteDraft } from "./quoter.ts";
-import { reconcile, watch } from "./reconciler.ts";
-import type { PurchaseRow, Store } from "./store.ts";
+import { lookOnce, reconcile, watch } from "./reconciler.ts";
+import { AgentLimitError, type PurchaseRow, type Store } from "./store.ts";
 import { cleanText, describeError, hasCardNumber } from "./text.ts";
 import { resolveTiming, type Timing } from "./timing.ts";
 
 export interface PurchaseServiceDeps {
   store: Store;
   merchants: Merchant[];
+  /** Merchants that are not registered. Must depend on the ID alone, so that a restart finds the same one. */
+  findMerchant?: (id: string) => Merchant | null;
   routes: Partial<Record<RouteKind, RouteAdapter>>;
   wallet: WalletAdapter;
   owner: { id: string; buyer: Buyer };
@@ -52,6 +58,11 @@ const EXPIRY_CHECK_MS = 1_000;
 const CANCEL_ATTEMPTS = 3;
 const CANCEL_TIMEOUT_MS = 15_000;
 const CANCEL_TIMEOUT_AT_STOP_MS = 3_000;
+/** How long an owner who calls off a purchase waits for the merchant to say whether it was paid. */
+const LAST_LOOK_MS = 10_000;
+const HOUR_MS = 60 * 60_000;
+/** For these, `observed` is BrowserNet's own comparison. Everything else quotes the merchant, who may repeat the owner's address. */
+const COMPARED: ReadonlySet<FailureCode> = new Set(["TOTAL_MISMATCH", "ITEM_MISMATCH", "OVER_CAP", "MERCHANT_NOT_ALLOWED"]);
 const STEP_RETRY_FIRST_MS = 100;
 const STEP_RETRY_MAX_MS = 5_000;
 
@@ -231,10 +242,41 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     return row;
   }
 
-  /** The purchase without what it says about other agents' purchases, unless the owner asks. */
+  /**
+   * What an agent may see: nothing about other agents' purchases or the owner's other orders, and neither
+   * the owner's address nor a link that would open the checkout, the order or the parcel that the owner paid for.
+   * How often a merchant cancels counts everybody's orders, because it says something about the merchant only.
+   */
   function shownTo(actor: Actor, purchase: Purchase): Purchase {
     if (actor.kind === "owner") return purchase;
-    return { ...purchase, cautions: purchase.cautions.filter((caution) => caution.code !== "SIMILAR_PURCHASE" || caution.agentId === actor.id) };
+    const cautions = purchase.cautions.filter((caution) => caution.code !== "SIMILAR_PURCHASE" || caution.agentId === actor.id);
+    if (purchase.payer !== "owner") return { ...purchase, cautions, review: null, candidates: [] };
+    return {
+      ...purchase,
+      cautions,
+      review: null,
+      candidates: [],
+      order: purchase.order === null ? null : orderShownTo(actor, purchase.payer, purchase.order),
+      handoff: purchase.handoff === null ? null : withoutLink(purchase.handoff),
+      failure: purchase.failure === null ? null : failureShown(purchase.failure),
+    };
+  }
+
+  function failureShown(failure: Failure): Failure {
+    if (COMPARED.has(failure.code)) return withoutLink(failure);
+    const { observed: _, ...rest } = withoutLink(failure);
+    return rest;
+  }
+
+  function withoutLink<T extends { continueUrl?: string }>({ continueUrl: _, ...rest }: T): Omit<T, "continueUrl"> {
+    return rest;
+  }
+
+  function orderShownTo(actor: Actor, payer: Payer, order: Order): Order {
+    if (actor.kind === "owner" || payer !== "owner") return order;
+    const { shipment, ...rest } = order;
+    const { trackingUrl: _, ...parcel } = shipment ?? {};
+    return { ...rest, permalinkUrl: new URL(order.permalinkUrl).origin, ...(shipment === undefined ? {} : { shipment: { ...parcel, status: shipment.status } }) };
   }
 
   function requireOwner(actor: Actor): void {
@@ -245,8 +287,8 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     return new ServiceError("WRONG_STATE", `This purchase cannot be ${action} because it is ${state.replaceAll("_", " ")}.`);
   }
 
-  async function abandon(actor: Actor, id: string, action: "declined" | "cancelled", allowed: (state: PurchaseState) => boolean): Promise<Purchase> {
-    const { row, changed } = await kernel.advance(id, (current) => (allowed(current.purchase.state) ? { to: "abandoned", actor: actor.kind, data: { action } } : null));
+  async function abandon(actor: Actor, id: string, action: "declined" | "cancelled", allowed: (purchase: Purchase) => boolean): Promise<Purchase> {
+    const { row, changed } = await kernel.advance(id, (current) => (allowed(current.purchase) ? { to: "abandoned", actor: actor.kind, data: { action } } : null));
     if (!changed) throw wrongState(action, row.purchase.state);
     active.get(id)?.interrupt.abort();
     wake(id);
@@ -285,8 +327,8 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       if (!parsed.success) throw new ServiceError("INVALID_REQUEST", z.prettifyError(parsed.error).slice(0, 500));
       const key = IdempotencyKeySchema.safeParse(idempotencyKey);
       if (!key.success) throw new ServiceError("INVALID_REQUEST", "The idempotency key must have 1 to 255 characters.");
-      const merchant = merchants.find((candidate) => candidate.id === parsed.data.merchantId);
-      if (merchant === undefined) throw new ServiceError("INVALID_REQUEST", "There is no merchant with this ID.");
+      const merchant = kernel.merchant(parsed.data.merchantId);
+      if (merchant === null) throw new ServiceError("INVALID_REQUEST", "There is no merchant with this ID.");
       if (hasCardNumber(parsed.data.sku) || hasCardNumber(parsed.data.reason) || hasCardNumber(String(parsed.data.maxTotal))) {
         throw new ServiceError("INVALID_REQUEST", "The request contains what looks like a card number.");
       }
@@ -301,6 +343,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         state: "draft",
         request: { ...parsed.data, reason },
         merchantName: merchant.name,
+        payer: merchant.payer,
         quote: null,
         quoteHash: null,
         approval: null,
@@ -309,7 +352,11 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         card: null,
         order: null,
         orderCheckedAt: null,
+        candidates: [],
+        payableSince: null,
+        payableUntil: null,
         cautions: [],
+        review: null,
         failure: null,
         handoff: null,
         createdAt: at,
@@ -318,7 +365,13 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         settledAt: null,
       };
       const requestHash = sha256Canonical(parsed.data);
-      const { row, created } = await store.insert({ purchase, requestHash, idempotencyHash: sha256Canonical(key.data) });
+      const { maxWaitingPerAgent: waiting, maxRequestsPerHour: perHour } = policy;
+      const limits = { waiting, recent: perHour === undefined ? undefined : { count: perHour, since: new Date(Date.parse(at) - HOUR_MS).toISOString() } };
+      const { row, created } = await store.insert({ purchase, requestHash, idempotencyHash: sha256Canonical(key.data) }, limits).catch((error: unknown) => {
+        if (!(error instanceof AgentLimitError)) throw error;
+        if (error.limit === "recent") throw new ServiceError("TOO_MANY_REQUESTS", "This agent has requested as many purchases in the last hour as it may.");
+        throw new ServiceError("TOO_MANY_WAITING", "Too many purchases are already waiting for the owner, who has to decide on some of them first.");
+      });
       if (row.requestHash !== requestHash) throw new ServiceError("IDEMPOTENCY_CONFLICT", "This idempotency key was already used for a different request.");
       if (created) wake(row.purchase.id);
       return shownTo(actor, row.purchase);
@@ -363,7 +416,9 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         };
         const blocked = (spent: number): Failure | null => {
           if (now.getTime() >= Date.parse(quote.expiresAt)) return quoteExpiredFailure();
-          if (!policy.allowedMerchants.includes(request.merchantId)) return { code: "MERCHANT_NOT_ALLOWED", message: "The owner no longer allows purchases from this merchant." };
+          const merchant = kernel.merchant(request.merchantId);
+          if (merchant === null || !allowsMerchant(policy, merchant)) return { code: "MERCHANT_NOT_ALLOWED", message: "The owner no longer allows purchases from this merchant." };
+          if (quote.currency !== policy.currency) return { code: "TOTAL_MISMATCH", message: "The owner's limits are in another currency by now.", expected: policy.currency, observed: quote.currency };
           return overCap(approval.total, spent, policy);
         };
         const row = await store.applyApproval(
@@ -374,6 +429,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
             const { total, currency, expiresAt } = approval;
             return { to: "approved", actor: "owner", fields: { approval }, data: { approvalId: approval.id, quoteHash: hash, total, currency, expiresAt } };
           },
+          policy.currency,
           new Date(now.getTime() - DAY_MS).toISOString(),
           now.toISOString(),
         );
@@ -388,12 +444,30 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     async decline(actor, id) {
       requireOwner(actor);
       await visible(actor, id);
-      return abandon(actor, id, "declined", (state) => state === "awaiting_approval");
+      return abandon(actor, id, "declined", ({ state }) => state === "awaiting_approval");
     },
 
     async cancel(actor, id) {
+      const row = await visible(actor, id);
+      const isTheirs = ({ state, payer }: Purchase): boolean => actor.kind === "owner" && state === "handed_off" && payer === "owner";
+      if (isTheirs(row.purchase) && (await lookOnce(kernel, row, LAST_LOOK_MS)).purchase.order !== null) {
+        throw new ServiceError("WRONG_STATE", "The store has an order for this purchase, so it was not called off. To stop it, cancel the order at the store.");
+      }
+      return abandon(actor, id, "cancelled", (purchase) => isCancellable(purchase.state) || isTheirs(purchase));
+    },
+
+    async claimOrder(actor, id, orderId) {
+      requireOwner(actor);
       await visible(actor, id);
-      return abandon(actor, id, "cancelled", isCancellable);
+      const { row, changed } = await kernel.claim(id, ({ purchase }, others) => {
+        const chosen = purchase.candidates.find(({ order }) => order.id === orderId);
+        if (purchase.state !== "handed_off" || chosen === undefined || holderOf(chosen.order, others) !== undefined) return null;
+        return { ...ordered(chosen.order, purchase, "owner"), actor: "owner" };
+      });
+      // The second of two clicks finds what the first one did.
+      if (!changed && row.purchase.order?.id !== orderId) throw new ServiceError("WRONG_STATE", "This order can no longer be chosen for this purchase. Look at the current choices.");
+      wake(id);
+      return row.purchase;
     },
 
     async receipt(actor, id) {
@@ -406,7 +480,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       return {
         purchaseId: purchase.id,
         merchantName: purchase.merchantName,
-        order,
+        order: orderShownTo(actor, purchase.payer, order),
         lines: quote.lines,
         totals: quote.totals,
         currency: quote.currency,
@@ -422,13 +496,20 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       requireOwner(actor);
       const found = await store.events(String(id));
       if (found === null) throw new ServiceError("NOT_FOUND", "There is no such purchase.");
-      return { events: found.events, intact: verifyChain(found.row.purchase.id, found.events, found.row.auditHead, found.row.purchase.state) };
+      return { events: found.events, intact: found.complete && verifyChain(found.row.purchase, found.events, found.row.auditHead) };
     },
 
     async metrics(actor) {
       requireOwner(actor);
       const { states, medianApprovalToConfirmedMs } = await store.counts();
       return summarize(states, medianApprovalToConfirmedMs);
+    },
+
+    async checkNow(actor, id) {
+      requireOwner(actor);
+      const { purchase } = await visible(actor, id);
+      kernel.hurry.get(purchase.id)?.();
+      return purchase;
     },
 
     async waitForChange(actor, id, whileIn, timeoutMs) {

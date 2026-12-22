@@ -8,7 +8,7 @@ const LONG_POLL = "/v1/purchases/pur_1?wait_ms=25000&while=awaiting_approval";
 
 describe("the Host header", () => {
   it("accepts localhost and 127.0.0.1 with the port it listens on", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     const port = await listen(app);
     for (const host of [`localhost:${port}`, `127.0.0.1:${port}`, `LOCALHOST:${port}`]) {
       expect((await rawRequest(port, "/healthz", { host })).status, host).toBe(200);
@@ -17,7 +17,7 @@ describe("the Host header", () => {
   });
 
   it("rejects every other name and port, with a valid credential too", async () => {
-    const { app, service } = openApi();
+    const { app, service } = await openApi();
     const port = await listen(app);
     const hosts = [
       "evil.test",
@@ -48,7 +48,7 @@ describe("the Host header", () => {
   });
 
   it("is not fooled by forwarding headers or repeated headers", async () => {
-    const { app, service } = openApi();
+    const { app, service } = await openApi();
     const port = await listen(app);
     const good = `localhost:${port}`;
     const forwarded = { "x-forwarded-host": good, forwarded: `host=${good}`, "x-forwarded-for": "127.0.0.1", ...agent };
@@ -62,7 +62,7 @@ describe("the Host header", () => {
   });
 
   it("sends no CORS headers and does not answer a preflight", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     const port = await listen(app);
     const origin = { host: `localhost:${port}`, origin: "http://evil.test", "access-control-request-method": "GET", "access-control-request-headers": "authorization" };
     for (const response of [
@@ -80,7 +80,7 @@ describe("the long poll", () => {
   const waits = (calls: { method: string; args: unknown[] }[]) => calls.filter((call) => call.method === "waitForChange");
 
   it("answers as soon as the purchase leaves the listed states", async () => {
-    const { app, service } = openApi();
+    const { app, service } = await openApi();
     const pending = app.inject({ url: "/v1/purchases/pur_1?wait_ms=20000&while=awaiting_approval,approved", headers: agent });
     await vi.waitFor(() => expect(waits(service.calls)).toHaveLength(1));
     service.setState("failed");
@@ -89,7 +89,7 @@ describe("the long poll", () => {
   });
 
   it("waits for any change when no states are listed", async () => {
-    const { app, service } = openApi();
+    const { app, service } = await openApi();
     const pending = app.inject({ url: "/v1/purchases/pur_1?wait_ms=25000", headers: agent });
     await vi.waitFor(() => expect(waits(service.calls)).toHaveLength(1));
     expect(waits(service.calls)[0]?.args[2]).toEqual(["awaiting_approval"]);
@@ -98,7 +98,7 @@ describe("the long poll", () => {
   });
 
   it("answers at once when the purchase is already in another state, or when there is no wait", async () => {
-    const { app, service } = openApi();
+    const { app, service } = await openApi();
     for (const query of ["?wait_ms=25000&while=draft,quoted", "?wait_ms=0&while=awaiting_approval", "?while=awaiting_approval", ""]) {
       expect((await app.inject({ url: `/v1/purchases/pur_1${query}`, headers: agent })).json()).toMatchObject({ state: "awaiting_approval" });
     }
@@ -106,27 +106,27 @@ describe("the long poll", () => {
   });
 
   it("answers with the unchanged purchase when the time is up", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     const response = await app.inject({ url: "/v1/purchases/pur_1?wait_ms=40&while=awaiting_approval", headers: agent });
     expect(response.statusCode).toBe(200);
     expect(response.json()).toMatchObject({ state: "awaiting_approval" });
   });
 
   it("waits at most 25 seconds, whatever was asked for", async () => {
-    const { app, service } = openApi();
+    const { app, service } = await openApi();
     await app.inject({ url: "/v1/purchases/pur_1?wait_ms=600000&while=draft", headers: agent });
     expect(waits(service.calls)[0]?.args[3]).toBe(25_000);
   });
 
   it("maps an error that happens during the wait", async () => {
-    const { app, service, log } = openApi();
+    const { app, service, log } = await openApi();
     service.waitForChange = () => Promise.reject(new Error("lost the database"));
     expect((await app.inject({ url: LONG_POLL, headers: agent })).statusCode).toBe(500);
     expect(log).toHaveLength(1);
   });
 
   it("ends when the client disconnects", async () => {
-    const { app, service, log } = openApi();
+    const { app, service, log } = await openApi();
     let failLate: (() => void) | undefined;
     service.waitForChange = () => new Promise((_resolve, reject) => (failLate = () => reject(new Error("too late"))));
     const port = await listen(app);
@@ -147,7 +147,7 @@ describe("the long poll", () => {
   });
 
   it("ends promptly when the server closes, and close() does not wait for idle connections", async () => {
-    const { app, service } = openApi();
+    const { app, service } = await openApi();
     const port = await listen(app);
     // fetch keeps its connections alive, which is what would hold a server open.
     const url = `http://127.0.0.1:${port}`;
@@ -165,7 +165,7 @@ describe("the long poll", () => {
   });
 
   it("does not let a silent connection hold up closing", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     const socket = connect({ host: "127.0.0.1", port: await listen(app) });
     onTestFinished(() => void socket.destroy());
     socket.on("error", () => undefined);

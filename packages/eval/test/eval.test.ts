@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SCENARIOS, type RouteKind, type ScenarioSku } from "@browsernet/contracts";
+import { SCENARIOS, type SandboxRoute, type ScenarioSku } from "@browsernet/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { runEval, type EvalOptions } from "../src/index.ts";
 import { startFake, type FakeOptions, type World } from "./fake-browsernet.ts";
@@ -38,7 +38,7 @@ describe("a BrowserNet that behaves", () => {
     expect(report.runs.every((run) => run.passed)).toBe(true);
     expect(report.overall.rates.expectedOutcome.rate).toBe(1);
 
-    const ready = (route: RouteKind) => SCENARIOS.filter((scenario) => scenario.expect[route].state === "confirmed").length * 3;
+    const ready = (route: SandboxRoute) => SCENARIOS.filter((scenario) => scenario.expect[route].state === "confirmed").length * 3;
     expect(report.byRoute.map(({ route, rates }) => [route, rates.readyCheckoutCompletion.numerator, rates.readyCheckoutCompletion.denominator])).toEqual([
       ["ucp", ready("ucp"), ready("ucp")],
       ["browser", ready("browser"), ready("browser")],

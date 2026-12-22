@@ -1,6 +1,9 @@
 import {
+  AgentConnectionSchema,
+  AgentNameSchema,
   AuditEventSchema,
-  MerchantSchema,
+  OrderSchema,
+  PublicMerchantSchema,
   PURCHASE_STATES,
   PurchaseSchema,
   PurchaseStateSchema,
@@ -42,11 +45,19 @@ export const ApproveBodySchema = z.strictObject({
   quoteHash: z.string().regex(/^[0-9a-f]{64}$/, "must be the quoteHash of the current quote"),
 });
 
+/** One of the orders in the purchase's `candidates`. */
+export const ClaimBodySchema = z.strictObject({ orderId: OrderSchema.shape.id });
+
 export const IdempotencyKeySchema = z
   .string("the Idempotency-Key header is required")
   .regex(/^[\x21-\x7e]{1,200}$/, "must be 1 to 200 visible ASCII characters, sent once");
 
-export const PublicMerchantsSchema = z.array(MerchantSchema.pick({ id: true, name: true, currency: true, routes: true }));
+export const AgentParamsSchema = z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "is not an agent id") });
+export const ConnectParamsSchema = z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "is not a connect request id") });
+export const NewAgentBodySchema = z.strictObject({ name: AgentNameSchema });
+export const AgentListSchema = z.array(AgentConnectionSchema);
+
+export const PublicMerchantsSchema = z.array(PublicMerchantSchema);
 export const PurchaseListSchema = z.array(PurchaseSchema);
 export const AuditSchema = z.object({ events: z.array(AuditEventSchema), intact: z.boolean() });
 

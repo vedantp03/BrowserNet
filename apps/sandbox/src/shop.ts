@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import type { LedgerEntry, Line, RouteKind } from "@browsernet/contracts";
+import type { LedgerEntry, Line, SandboxRoute } from "@browsernet/contracts";
 import type { Background } from "./background.ts";
 import { PRICE_BUMP, SWAPPED_ITEM, type Behavior, type Product } from "./behaviors.ts";
 import { contactProblems, EMPTY_CONTACT, type Contact, type StoredCard } from "./validation.ts";
@@ -64,7 +64,7 @@ export interface Order {
 
 export interface Session {
   readonly id: string;
-  readonly route: RouteKind;
+  readonly route: SandboxRoute;
   readonly product: Product;
   readonly behavior: Behavior;
   readonly expiresAt: Date;
@@ -168,7 +168,7 @@ export class Shop {
     this.#background = background;
   }
 
-  open(route: RouteKind, product: Product, quantity: number, userAgent: string): Session {
+  open(route: SandboxRoute, product: Product, quantity: number, userAgent: string): Session {
     const session: Session = {
       id: randomId("chk", 26),
       route,

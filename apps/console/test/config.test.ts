@@ -43,6 +43,16 @@ describe("loadConfig", () => {
     expect(loaded.config.ownerToken.reveal()).toBe("from-env");
   });
 
+  it("reads the file it was told to read, and no other", async () => {
+    await writeCredentials(good);
+    const elsewhere = join(root, "other.json");
+    expect(await loadConfig({ BROWSERNET_CREDENTIALS_FILE: elsewhere }, consoleDir)).toEqual({ ok: false, problem: { kind: "token_missing" } });
+    await writeFile(elsewhere, JSON.stringify({ ownerToken: "from-the-other-file" }));
+    const loaded = await loadConfig({ BROWSERNET_CREDENTIALS_FILE: elsewhere }, consoleDir);
+    if (!loaded.ok) throw new Error(loaded.problem.kind);
+    expect(loaded.config.ownerToken.reveal()).toBe("from-the-other-file");
+  });
+
   it("does not print the token or keep the agent key", async () => {
     await writeCredentials(good);
     const loaded = await loadConfig({}, consoleDir);

@@ -1,6 +1,6 @@
 import type { Order, Purchase } from "@browsernet/contracts";
 import Link from "next/link";
-import { STATE_COPY } from "../lib/copy.ts";
+import { stateSentence } from "../lib/copy.ts";
 import { formatDayTime } from "../lib/format.ts";
 import { amountOf, headline, itemSummary } from "../lib/purchases.ts";
 import { plainText } from "../lib/text.ts";
@@ -20,11 +20,12 @@ function cancelRemark(order: Order | null): string {
 
 function remark(purchase: Purchase): string {
   if (purchase.walletApprovalUrl !== null) return "Next step: approve it in your wallet";
+  if (purchase.candidates.length > 0) return "Next step: say whether an order that was found is this one";
   if (purchase.state === "handed_off" || purchase.state === "failed") return headline(purchase);
   if (purchase.state === "abandoned") return headline(purchase);
   if (purchase.state === "confirmed") return SHIPMENT_REMARK[purchase.order?.shipment?.status ?? "none"];
   if (purchase.state === "cancelled") return cancelRemark(purchase.order);
-  return STATE_COPY[purchase.state].sentence;
+  return stateSentence(purchase);
 }
 
 export function PurchaseList({ purchases }: { purchases: readonly Purchase[] }) {

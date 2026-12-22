@@ -2,7 +2,7 @@ import { SERVICE_ERROR_CODES } from "@browsernet/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Secret } from "@browsernet/contracts";
 import { type ApiProblem, createOwnerApi, type OwnerApi } from "../lib/api.ts";
-import { type ApiSource, approve, decline } from "../lib/decide.ts";
+import { type ApiSource, approve, callOff, checkNow, claimOrder, decline } from "../lib/decide.ts";
 import { type FakeApi, startFakeApi } from "./fake-api.ts";
 
 const headers = new Headers({ host: "localhost:4200", origin: "http://localhost:4200" });
@@ -47,6 +47,24 @@ describe("decisions against the API", () => {
     expect(fake.find("pur_waiting").state).toBe("abandoned");
   });
 
+  it("calls off a purchase that the owner was going to pay, and asks the store on request", async () => {
+    expect(await checkNow(headers, form({ purchaseId: "pur_topay" }), source)).toEqual({ kind: "done", value: null });
+    expect(await callOff(headers, form({ purchaseId: "pur_topay" }), source)).toEqual({ kind: "done", value: null });
+    expect(fake.requests.map(({ path }) => path)).toEqual(["/v1/purchases/pur_topay/check", "/v1/purchases/pur_topay/cancel"]);
+    expect(fake.find("pur_topay").state).toBe("abandoned");
+    expect(await callOff(headers, form({ purchaseId: "pur_paid" }), source)).toMatchObject({ kind: "refused", message: expect.stringContaining("was not called off") });
+    expect(await checkNow(headers, form({ purchaseId: "pur_missing" }), source)).toMatchObject({ kind: "refused" });
+  });
+
+  it("passes on which order the owner picked", async () => {
+    const pick = (orderId: string) => claimOrder(headers, form({ purchaseId: "pur_which", orderId }), source);
+    expect(await pick("history-9999")).toMatchObject({ kind: "refused", message: expect.stringContaining("can no longer be chosen") });
+    expect(await pick("")).toMatchObject({ kind: "refused" });
+    expect(await pick("history-1052")).toEqual({ kind: "done", value: null });
+    expect(fake.requests.map(({ body }) => body)).toEqual([JSON.stringify({ orderId: "history-9999" }), JSON.stringify({ orderId: "history-1052" })]);
+    expect(fake.find("pur_which")).toMatchObject({ state: "confirmed", order: { label: "#1052" } });
+  });
+
   it("explains a purchase that has moved on", async () => {
     const result = await approve(headers, form(shown("pur_submitted")), source);
     expect(result).toMatchObject({ kind: "refused", message: expect.stringContaining("already moved on") });
@@ -60,7 +78,7 @@ describe("decisions against the API", () => {
 });
 
 describe("requests that must never reach the API", () => {
-  const good = { purchaseId: "pur_1", quoteHash: "a".repeat(64) };
+  const good = { purchaseId: "pur_1", quoteHash: "a".repeat(64), orderId: "1" };
   const never = () => {
     const source = vi.fn<ApiSource>(async () => {
       throw new Error("the API was contacted");
@@ -75,7 +93,7 @@ describe("requests that must never reach the API", () => {
     ["no origin", { host: "localhost:4200" }],
   ])("from %s", async (_name, values) => {
     const source = never();
-    for (const decide of [approve, decline]) {
+    for (const decide of [approve, decline, callOff, checkNow, claimOrder]) {
       expect(await decide(new Headers(values), form(good), source)).toMatchObject({ kind: "refused", message: expect.stringContaining("did not come from") });
     }
     expect(source).not.toHaveBeenCalled();
@@ -109,9 +127,9 @@ describe("every way the API can turn a decision down", () => {
 
   it.each(problems)("%o is never reported as done", async (problem) => {
     const refuse = async () => ({ ok: false, problem }) as const;
-    const source: ApiSource = async () => ({ ok: true, api: { approve: refuse, decline: refuse } });
-    const values = form({ purchaseId: "pur_1", quoteHash: "a".repeat(64) });
+    const source: ApiSource = async () => ({ ok: true, api: { approve: refuse, decline: refuse, cancel: refuse, check: refuse, claim: refuse } });
+    const values = form({ purchaseId: "pur_1", quoteHash: "a".repeat(64), orderId: "1" });
     expect((await approve(headers, values, source)).kind).not.toBe("done");
-    expect((await decline(headers, values, source)).kind).not.toBe("done");
+    for (const send of [decline, callOff, checkNow, claimOrder]) expect((await send(headers, values, source)).kind).not.toBe("done");
   });
 });

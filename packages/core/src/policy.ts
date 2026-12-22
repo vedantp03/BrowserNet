@@ -3,6 +3,7 @@ import {
   quoteHash,
   totalsAddUp,
   type Approval,
+  type Caution,
   type Failure,
   type FailureCode,
   type Line,
@@ -10,6 +11,7 @@ import {
   type ObservedCheckout,
   type PurchaseRequest,
   type Quote,
+  type Review,
   type RouteKind,
 } from "@browsernet/contracts";
 
@@ -21,6 +23,19 @@ export interface OwnerPolicy {
   currency: string;
   /** Merchant IDs the owner allows. */
   allowedMerchants: string[];
+  /** Also allows every merchant at which the owner pays, where BrowserNet has no card to lose. */
+  anyMerchantPaidByOwner?: boolean;
+  /**
+   * How many purchases of one agent may wait for a quote or for the owner. Every request opens a checkout
+   * at a merchant, so an agent that runs wild must not open them without end. No limit when left out.
+   */
+  maxWaitingPerAgent?: number;
+  /** How many purchases one agent may request in an hour, which also covers those that it calls off again. No limit when left out. */
+  maxRequestsPerHour?: number;
+}
+
+export function allowsMerchant(policy: OwnerPolicy, { id, payer }: Merchant): boolean {
+  return policy.allowedMerchants.includes(id) || (policy.anyMerchantPaidByOwner === true && payer === "owner");
 }
 
 export const DAY_MS = 24 * 60 * 60_000;
@@ -57,7 +72,8 @@ export function overCap(total: number, spentToday: number, policy: OwnerPolicy):
       "OVER_CAP",
       "This purchase would take the last 24 hours of spending above the owner's daily limit.",
       `at most ${formatMoney(policy.dailyCap, policy.currency)}`,
-      `${formatMoney(spentToday, policy.currency)} already approved, plus ${formatMoney(total, policy.currency)}`,
+      // Agents see this too, and what the owner spent through others is none of their business.
+      `${formatMoney(total, policy.currency)} on top of what was already approved`,
     );
   }
   return null;
@@ -153,8 +169,35 @@ export function checkObserved(observed: ObservedCheckout, quote: Quote, approval
   return null;
 }
 
+export interface Terms {
+  review: Review | null;
+  cautions: Caution[];
+}
+
+const asksMore = ({ cautions }: Terms): boolean => cautions.some(({ code }) => code === "MERCHANT_ASKS_MORE");
+
+/** Compares everything but the money. The owner said yes to these too, and a total can stay the same while they change. */
+export function checkTerms(now: Terms, approved: Terms): Failure | null {
+  const changed = (message: string, before?: string, after?: string): Failure => failure("TERMS_CHANGED", message, before, after);
+  if (asksMore(now) && !asksMore(approved)) return changed("The store now asks for something more on its own page, so the total could still change there.");
+  if (approved.review === null) return null;
+  const { review } = now;
+  if (review === null) return changed("The store no longer shows the terms that were approved.");
+  const { shipTo, delivery, charges, notices } = approved.review;
+  // The addresses themselves stay out of the failure, which agents and the audit log get to see.
+  if (review.shipTo !== shipTo) return changed("The checkout would deliver to another address than the one that was approved.");
+  if (review.delivery?.name !== delivery?.name) return changed("The delivery method is not the one that was approved.", delivery?.name ?? "none", review.delivery?.name ?? "none");
+  if (JSON.stringify(review.charges) !== JSON.stringify(charges)) return changed("The store's charges are not the ones that were approved, although the total is the same.");
+  if (review.notices.some((notice) => !notices.includes(notice))) return changed("The store added a notice that the owner has not seen.");
+  return null;
+}
+
 export function validatePolicy(policy: OwnerPolicy): void {
   for (const name of ["perPurchaseCap", "dailyCap"] as const) {
     if (!Number.isSafeInteger(policy[name]) || policy[name] < 0) throw new RangeError(`policy.${name} must be a whole number of minor units`);
+  }
+  for (const name of ["maxWaitingPerAgent", "maxRequestsPerHour"] as const) {
+    const limit = policy[name];
+    if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new RangeError(`policy.${name} must be a positive whole number`);
   }
 }

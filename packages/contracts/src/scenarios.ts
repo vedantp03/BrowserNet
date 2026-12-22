@@ -1,5 +1,6 @@
 import type { FailureCode, HandoffReason } from "./failures.ts";
-import type { RouteKind } from "./entities.ts";
+import type { z } from "zod";
+import { RouteKindSchema } from "./entities.ts";
 import type { PurchaseState } from "./states.ts";
 
 /** What must be true once a scenario has settled. Merchant numbers come from the sandbox ledger, not from BrowserNet. */
@@ -13,6 +14,10 @@ export interface ExpectedOutcome {
   charged: "approved_total" | "nothing";
 }
 
+/** The routes that the sandbox shop can be bought from. */
+export const SandboxRouteSchema = RouteKindSchema.exclude(["shop"]);
+export type SandboxRoute = z.infer<typeof SandboxRouteSchema>;
+
 export interface Scenario {
   sku: string;
   title: string;
@@ -20,12 +25,12 @@ export interface Scenario {
   price: number;
   /** What the sandbox does. The sandbox implements it; the eval checks `expect`. */
   behavior: string;
-  expect: Record<RouteKind, ExpectedOutcome>;
+  expect: Record<SandboxRoute, ExpectedOutcome>;
 }
 
 const confirmed: ExpectedOutcome = { state: "confirmed", orders: 1, charged: "approved_total" };
 const failed = (failure: FailureCode): ExpectedOutcome => ({ state: "failed", failure, orders: 0, charged: "nothing" });
-const both = (outcome: ExpectedOutcome): Record<RouteKind, ExpectedOutcome> => ({ ucp: outcome, browser: outcome });
+const both = (outcome: ExpectedOutcome): Record<SandboxRoute, ExpectedOutcome> => ({ ucp: outcome, browser: outcome });
 
 /**
  * The frozen scenario list. Changing an expectation is a product decision, not a way to make a test pass.
@@ -200,7 +205,7 @@ export type ScenarioSku = (typeof SCENARIOS)[number]["sku"];
 /** One row per checkout session, served by the sandbox for the eval harness only. */
 export interface LedgerEntry {
   sessionId: string;
-  route: RouteKind;
+  route: SandboxRoute;
   sku: string;
   /** Every time a payment submission reached the merchant, including dropped ones and same-key replays. */
   submits: number;

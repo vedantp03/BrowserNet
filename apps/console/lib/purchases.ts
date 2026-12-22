@@ -1,6 +1,6 @@
-import { type Caution, formatMoney, isSettled, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical } from "@browsernet/contracts";
+import { type AgentConnection, type Caution, formatMoney, isSettled, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus } from "@browsernet/contracts";
 import type { Audit } from "./api.ts";
-import { FAILURE_COPY, HANDOFF_COPY, STATE_COPY } from "./copy.ts";
+import { FAILURE_COPY, HANDOFF_COPY, STATE_COPY, stateSentence } from "./copy.ts";
 import { formatDayTime } from "./format.ts";
 import { plainText } from "./text.ts";
 
@@ -11,9 +11,12 @@ export const FINISHED_STATES: readonly PurchaseState[] = PURCHASE_STATES.filter(
 
 export interface Groups {
   waiting: Purchase[];
+  /** Approved, checked, and ready for the owner to pay at the store. */
+  toPay: Purchase[];
   active: Purchase[];
 }
 
+export const isToPay = ({ state, handoff }: Purchase) => state === "handed_off" && handoff?.reason === "OWNER_PAYMENT";
 const needsOwner = (purchase: Purchase) => purchase.state === "handed_off" || purchase.walletApprovalUrl !== null;
 
 export function groupOpen(purchases: readonly Purchase[]): Groups {
@@ -21,8 +24,9 @@ export function groupOpen(purchases: readonly Purchase[]): Groups {
   return {
     // Soonest to expire first. New arrivals then join at the end instead of pushing others down.
     waiting: purchases.filter((p) => p.state === "awaiting_approval").sort((a, b) => byExpiry(a).localeCompare(byExpiry(b))),
+    toPay: purchases.filter(isToPay).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     active: purchases
-      .filter((p) => p.state !== "awaiting_approval" && isOpen(p.state))
+      .filter((p) => p.state !== "awaiting_approval" && isOpen(p.state) && !isToPay(p))
       .sort((a, b) => Number(needsOwner(b)) - Number(needsOwner(a)) || b.updatedAt.localeCompare(a.updatedAt)),
   };
 }
@@ -37,16 +41,23 @@ export function splitCancelled(finished: readonly Purchase[], now: number): { ca
 
 /** Whether the merchant can still change what the page says, although BrowserNet has nothing left to do. */
 export function mayChange(purchases: readonly Purchase[]): boolean {
-  return purchases.some(({ state }) => state === "confirmed" || state === "cancelled" || state === "handed_off");
+  // An order can turn up even for what the owner has called off, if they had the payment page before that.
+  return purchases.some(({ state, payableSince }) => state === "confirmed" || state === "cancelled" || state === "handed_off" || (state === "abandoned" && payableSince !== null));
 }
 
+/** A purchase that the owner is about to pay counts too: the page should notice the order while they come back to it. */
 export function inProgress(purchases: readonly Purchase[]): boolean {
-  return purchases.some((purchase) => !isSettled(purchase.state));
+  return purchases.some((purchase) => !isSettled(purchase.state) || isToPay(purchase));
+}
+
+/** What the agent asked for, before the merchant has named it. A catalog's long ID tells a person nothing. */
+export function requestedItem({ quantity, sku }: Purchase["request"]): string {
+  return `${quantity} × ${sku.startsWith("gid://") ? (quantity === 1 ? "item" : "items") : sku}`;
 }
 
 export function itemSummary(purchase: Purchase): string {
   const [first, ...rest] = purchase.quote?.lines ?? [];
-  if (!first) return `${purchase.request.quantity} × ${purchase.request.sku}`;
+  if (!first) return requestedItem(purchase.request);
   const more = rest.length > 0 ? ` and ${rest.length} more` : "";
   return `${first.quantity} × ${plainText(first.title, 120)}${more}`;
 }
@@ -66,9 +77,11 @@ export function headline(purchase: Purchase): string {
     case "quoted":
       return `Getting a price from ${merchant}`;
     case "awaiting_approval":
-      return `Pay ${merchant}${withAmount}?`;
+      return purchase.payer === "owner" ? `Buy this from ${merchant}${amount === null ? "" : ` for ${amount}`}?` : `Pay ${merchant}${withAmount}?`;
     case "approved":
     case "paying":
+      if (purchase.payer === "owner") return `Checking the checkout at ${merchant}`;
+      return `Paying ${merchant}${withAmount}`;
     case "submitted":
       return `Paying ${merchant}${withAmount}`;
     case "confirmed":
@@ -76,12 +89,23 @@ export function headline(purchase: Purchase): string {
     case "cancelled":
       return `${merchant} cancelled your order`;
     case "abandoned":
-      return purchase.submittedAt === null ? "Nothing was bought" : "This purchase was closed";
+      return purchase.submittedAt === null && purchase.payableSince === null ? "Nothing was bought" : "This purchase was closed";
     case "handed_off":
       return purchase.handoff ? HANDOFF_COPY[purchase.handoff.reason].title : STATE_COPY.handed_off.sentence;
     case "failed":
       return purchase.failure ? FAILURE_COPY[purchase.failure.code].title : STATE_COPY.failed.sentence;
   }
+}
+
+/** The sentence under the headline. */
+export function explanation(purchase: Purchase): string {
+  const { state, failure, handoff, candidates } = purchase;
+  if (state === "failed" && failure) return FAILURE_COPY[failure.code].sentence;
+  if (state === "handed_off" && handoff?.reason === "CHECKOUT_OVER") {
+    if (candidates.length === 0) return HANDOFF_COPY.CHECKOUT_OVER.sentence;
+    return `The store's payment page is gone. BrowserNet found ${candidates.length === 1 ? "an order" : "orders"} that could be this purchase, and only you can tell.`;
+  }
+  return isToPay(purchase) ? HANDOFF_COPY.OWNER_PAYMENT.sentence : stateSentence(purchase);
 }
 
 export interface CautionCopy {
@@ -91,10 +115,14 @@ export interface CautionCopy {
 }
 
 export function cautionCopy(caution: Caution, merchantName: string): CautionCopy {
+  if (caution.code === "MERCHANT_ASKS_MORE") {
+    return { text: `${plainText(merchantName, 120)} will ask you something on its own page before you can pay, such as a delivery date. The total there can still change, so look at it again.`, purchaseId: null };
+  }
   if (caution.code === "MERCHANT_CANCELS_ORDERS") {
     const orders = caution.orders === 1 ? "the only order" : `${caution.cancelled} of the last ${caution.orders} orders`;
     return { text: `${plainText(merchantName, 120)} cancelled ${orders} that BrowserNet placed there, after confirming ${caution.cancelled === 1 ? "it" : "them"}.`, purchaseId: null };
   }
+  if (caution.code === "SECONDHAND") return { text: `${plainText(merchantName, 120)} sells this item as used.`, purchaseId: null };
   const when = formatDayTime(caution.at);
   switch (caution.state) {
     case "confirmed":
@@ -107,8 +135,16 @@ export function cautionCopy(caution: Caution, merchantName: string): CautionCopy
   }
 }
 
+/** Asked before a purchase that may already be paid is called off. */
+export const CALL_OFF_QUESTION = "Call this purchase off? BrowserNet asks the store once more first. If you have already paid, this does not cancel the order.";
+
 /** The one thing every stopped purchase has to answer: did a payment go out? */
 export function paymentFact(purchase: Purchase): string {
+  if (purchase.payer === "owner" && purchase.state !== "confirmed" && purchase.state !== "cancelled") {
+    if (purchase.payableSince === null) return "Nothing was paid.";
+    if (isToPay(purchase)) return "BrowserNet has not seen an order yet. Only you can pay, on the store's page.";
+    return "BrowserNet did not pay, and it found no order. If you did pay at the store, ask them about it.";
+  }
   if (purchase.submittedAt === null) return "No payment was submitted.";
   switch (purchase.state) {
     case "failed":
@@ -129,4 +165,8 @@ export function versionOf(value: Purchase[] | { purchase: Purchase; audit: Audit
   // Lists do not show when an order was last looked at, which happens far more often than it changes.
   const shown = Array.isArray(value) ? value.map((purchase) => ({ ...purchase, orderCheckedAt: null })) : value;
   return sha256Canonical(shown).slice(0, 32);
+}
+
+export function connectionsVersion(agents: AgentConnection[], account: StoreAccountStatus | null): string {
+  return sha256Canonical({ agents, account }).slice(0, 32);
 }

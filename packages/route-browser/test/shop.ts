@@ -150,6 +150,7 @@ ${config.live ? LISTEN : ""}${config.extra ?? ""}`,
     browserProfile: "sandbox-store",
     currency: "USD",
     mode: "test",
+    payer: "browsernet",
   };
   return {
     merchant,

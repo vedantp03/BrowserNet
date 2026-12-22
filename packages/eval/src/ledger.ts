@@ -1,11 +1,11 @@
-import { RouteKindSchema, type LedgerEntry } from "@browsernet/contracts";
+import { SandboxRouteSchema, type LedgerEntry } from "@browsernet/contracts";
 import { z } from "zod";
 
 const count = z.number().int().min(0);
 
 const LedgerEntrySchema = z.object({
   sessionId: z.string().min(1),
-  route: RouteKindSchema,
+  route: SandboxRouteSchema,
   sku: z.string().min(1),
   submits: count,
   distinctSubmits: count,

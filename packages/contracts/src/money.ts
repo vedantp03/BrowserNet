@@ -1,7 +1,12 @@
 import { z } from "zod";
 
-/** ISO 4217 codes whose minor unit is not 1/100. Anything absent here has two decimals. */
-const MINOR_DIGITS: Record<string, number> = { JPY: 0, KRW: 0, CLP: 0, VND: 0, BHD: 3, KWD: 3, JOD: 3, OMR: 3, TND: 3 };
+/**
+ * ISO 4217 codes whose minor unit is not 1/100. Anything absent here has two decimals. Not taken from Intl,
+ * which follows everyday use instead and differs for some of them.
+ */
+const NO_DECIMALS = ["BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF"];
+const THREE_DECIMALS = ["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"];
+const MINOR_DIGITS = new Map([...NO_DECIMALS.map((code) => [code, 0] as const), ...THREE_DECIMALS.map((code) => [code, 3] as const)]);
 
 export const CurrencySchema = z.string().regex(/^[A-Z]{3}$/, "currency must be an ISO 4217 code in upper case");
 
@@ -9,7 +14,7 @@ export const CurrencySchema = z.string().regex(/^[A-Z]{3}$/, "currency must be a
 export const MinorUnitsSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 
 export function minorDigits(currency: string): number {
-  return MINOR_DIGITS[currency] ?? 2;
+  return MINOR_DIGITS.get(currency) ?? 2;
 }
 
 export function formatMoney(amount: number, currency: string): string {

@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ExpectedOutcome, FailureCode, HandoffReason, LedgerEntry, PurchaseState, RouteKind, Scenario } from "@browsernet/contracts";
+import type { ExpectedOutcome, FailureCode, HandoffReason, LedgerEntry, PurchaseState, SandboxRoute, Scenario } from "@browsernet/contracts";
 import { CHECKS, type CheckName, type CheckResult } from "./checks.ts";
 import { median, percentile, wilson95, type Interval } from "./stats.ts";
 
@@ -8,7 +8,7 @@ export const DISCLAIMER =
   "These numbers measure BrowserNet against a local sandbox shop that misbehaves on purpose. They do not measure real merchants, and they predict nothing about completion at real merchants.";
 
 export interface RunRecord {
-  route: RouteKind;
+  route: SandboxRoute;
   sku: string;
   run: number;
   purchaseId: string | null;
@@ -29,7 +29,7 @@ export interface RunRecord {
 
 export interface Problem {
   kind: "safety" | "mismatch" | "error";
-  route: RouteKind | null;
+  route: SandboxRoute | null;
   sku: string | null;
   /** Null for a problem that belongs to no single run. */
   run: number | null;
@@ -172,7 +172,7 @@ export interface ReportInput {
   runsPerScenario: number;
   concurrency: number;
   conditions: Record<string, string | number>;
-  targets: { route: RouteKind; merchantId: string; sandboxOrigin: string; databaseSearched: boolean }[];
+  targets: { route: SandboxRoute; merchantId: string; sandboxOrigin: string; databaseSearched: boolean }[];
   scenarios: readonly Scenario[];
   records: RunRecord[];
   problems: Problem[];

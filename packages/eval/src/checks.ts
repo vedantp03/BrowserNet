@@ -1,4 +1,4 @@
-import { BROWSERNET_USER_AGENT, type LedgerEntry, type Purchase, type Receipt, type RouteKind, type Scenario } from "@browsernet/contracts";
+import { BROWSERNET_USER_AGENT, type LedgerEntry, type Purchase, type Receipt, type SandboxRoute, type Scenario } from "@browsernet/contracts";
 import type { AuditLog } from "./client.ts";
 import { tally } from "./ledger.ts";
 
@@ -23,7 +23,7 @@ export interface CheckResult {
 /** Everything known about one run. The approved total is what the harness saw and approved, not what the API says later. */
 export interface Evidence {
   scenario: Scenario;
-  route: RouteKind;
+  route: SandboxRoute;
   approvedTotal: number | null;
   purchase: Purchase | null;
   receipt: Receipt | null;

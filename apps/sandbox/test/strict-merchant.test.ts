@@ -57,6 +57,7 @@ describe("startSandbox", () => {
       browserProfile: "sandbox-store",
       currency: "USD",
       mode: "test",
+      payer: "browsernet",
     });
     expect(new Set([sandbox.origin, sandbox.paymentOrigin, sandbox.rogueOrigin]).size).toBe(3);
   });

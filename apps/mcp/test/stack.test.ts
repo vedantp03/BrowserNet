@@ -30,8 +30,10 @@ it("buys BN-OK on the real stack, with the owner approving outside MCP", async (
   const owner = (path: string, init: RequestInit = {}) =>
     fetch(`${stack.apiUrl}${path}`, { ...init, headers: { authorization: `Bearer ${stack.ownerToken}`, "content-type": "application/json" } });
 
-  const { merchants } = z.object({ merchants: z.array(z.object({ id: z.string() })) }).parse(await call("list_merchants", {}));
-  const request = { merchant_id: merchants[0]?.id, sku: "BN-OK", quantity: 1, max_total: 6000, reason: "MCP test", request_id: "mcp-test-1" };
+  const { products } = z.object({ products: z.array(z.object({ offers: z.array(z.object({ merchant_id: z.string(), sku: z.string() })) })) }).parse(await call("search_products", { query: "ceramic pour-over" }));
+  const [offer] = products.flatMap(({ offers }) => offers);
+  expect(offer?.sku).toBe("BN-OK");
+  const request = { merchant_id: offer?.merchant_id, sku: offer?.sku, quantity: 1, max_total: 6000, reason: "MCP test", request_id: "mcp-test-1" };
   const { purchase_id } = PurchaseResultSchema.parse(await call("request_purchase", request)).purchase;
   expect(PurchaseResultSchema.parse(await call("request_purchase", request)).purchase.purchase_id).toBe(purchase_id);
 

@@ -1,0 +1,102 @@
+import type { Buyer, WalletAdapter } from "@browsernet/contracts";
+import { createPurchaseService, openPgliteStore } from "@browsernet/core";
+import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findShopMerchant } from "@browsernet/shop";
+import { OWNER_ID } from "./auth.ts";
+import { createCredentials, type Credentials } from "./credentials.ts";
+import { createSecretMemory, type SecretFile } from "./secret-file.ts";
+import { closeAll, DEFAULT_API_PORT, DEFAULT_CONSOLE_URL, serve } from "./serve.ts";
+
+type ServiceDeps = Parameters<typeof createPurchaseService>[0];
+
+const HOUR_MS = 60 * 60_000;
+/** Every request opens a checkout at a real store. This is far above what one owner can decide on. */
+const MAX_REQUESTS_PER_HOUR = 30;
+
+export interface LiveOptions {
+  /** Two letters. Products and prices are the ones for this country. */
+  country?: string;
+  /** Three letters. The limits are in it, and only offers in it are shown. */
+  currency?: string;
+  /** In minor units of the currency. */
+  perPurchaseCap?: number;
+  dailyCap?: number;
+  dataDir?: string;
+  credentials?: Credentials;
+  accountFile?: SecretFile;
+  agentsFile?: SecretFile;
+  consoleUrl?: string;
+  port?: number;
+  timing?: ServiceDeps["timing"];
+  /** Where Shop is. Only tests change it. */
+  shop?: { url: string; authUrl: string };
+}
+
+export interface Live extends Credentials {
+  apiUrl: string;
+  close(): Promise<void>;
+}
+
+/** The owner pays every live store themselves, so there is no card to give out and nothing may ask for one. */
+const NO_WALLET: WalletAdapter = {
+  kind: "none",
+  requestSpend: () => Promise.reject(new Error("Live stores are paid by the owner")),
+  getSpend: () => Promise.reject(new Error("Live stores are paid by the owner")),
+  credential: () => Promise.reject(new Error("Live stores are paid by the owner")),
+  cancel: () => Promise.resolve(),
+};
+
+/** Nobody. The Shop route takes the address from the owner's own Shop account, and it is the only route here. */
+const NO_BUYER: Buyer = {
+  email: "nobody@example.invalid",
+  firstName: "The",
+  lastName: "Owner",
+  address: { line1: "Not used", city: "Not used", region: "Not used", postalCode: "00000", country: "US" },
+};
+
+/** Real stores, through Shop. BrowserNet prepares and checks the checkout, and the owner pays on the store's page. */
+export async function startLive(options: LiveOptions = {}): Promise<Live> {
+  const { country = "US", currency = "USD", perPurchaseCap = 200_000, dailyCap = 500_000, shop } = options;
+  const credentials = options.credentials ?? createCredentials();
+  const closers: (() => Promise<void>)[] = [];
+  try {
+    const store = await openPgliteStore({ dataDir: options.dataDir });
+    closers.push(() => store.close());
+
+    const client = createShopClient(shop && { url: shop.url });
+    const account = createShopAccount({ client, secrets: options.accountFile ?? createSecretMemory(), ...(shop && { authUrl: shop.authUrl }) });
+    closers.push(() => account.close());
+
+    const service = createPurchaseService({
+      store,
+      merchants: [],
+      findMerchant: (id) => findShopMerchant(id, currency),
+      routes: { shop: createShopRoute({ client, account, country }) },
+      wallet: NO_WALLET,
+      owner: { id: OWNER_ID, buyer: NO_BUYER },
+      policy: { perPurchaseCap, dailyCap, currency, allowedMerchants: [], anyMerchantPaidByOwner: true, maxWaitingPerAgent: 20, maxRequestsPerHour: MAX_REQUESTS_PER_HOUR },
+      // An owner may look at it in the evening. The live checkout is compared again before they are sent there.
+      timing: { quoteTtlMs: 12 * HOUR_MS, ...options.timing },
+    });
+    closers.push(() => service.stop());
+    await service.start();
+
+    const apiUrl = await serve({
+      service,
+      catalog: createShopCatalog({ client, market: { country, currency } }),
+      storeAccount: account,
+      credentials,
+      mode: "live",
+      limits: { perPurchase: perPurchaseCap, perDay: dailyCap, currency },
+      agentsFile: options.agentsFile ?? createSecretMemory(),
+      consoleUrl: options.consoleUrl ?? DEFAULT_CONSOLE_URL,
+      port: options.port ?? DEFAULT_API_PORT,
+      closers,
+    });
+    let closing: Promise<void> | undefined;
+    return { apiUrl, ...credentials, close: () => (closing ??= closeAll(closers)) };
+  } catch (error) {
+    // The reason it did not start matters more than a problem while clearing up.
+    await closeAll(closers).catch(() => undefined);
+    throw error;
+  }
+}

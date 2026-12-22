@@ -1,22 +1,31 @@
 import {
+  type AgentConnection,
+  type AppInfo,
   type AuditEvent,
   AuditEventSchema,
+  type ConnectRequest,
   type Failure,
   FAILURE_CODES,
   type FailureCode,
   type Metrics,
   type Order,
+  type OrderCandidate,
   type Purchase,
   PurchaseSchema,
   type PurchaseState,
   type Quote,
   quoteHash,
   type Receipt,
+  type Review,
   sha256Canonical,
+  type StoreAccountStatus,
 } from "@browsernet/contracts";
 
 const MINUTE = 60_000;
 const SHOP = "http://localhost:4300";
+const STORE = "https://quietkiln.example";
+const STORE_ID = "quiet-kiln.myshopify.com";
+export const PAY_URL = `${STORE}/cart/c/only-the-owner-may-see-this`;
 
 export interface Fixtures {
   purchases: Purchase[];
@@ -35,6 +44,9 @@ interface Item {
   /** How long ago the purchase started. */
   ageMs?: number;
   expiresInMs?: number;
+  /** At a real store, where the owner pays. */
+  store?: boolean;
+  imageUrl?: string;
 }
 
 const POUR_OVER: Item = {
@@ -50,10 +62,10 @@ export function makeQuote(item: Item, now: number): Quote {
   const discount = item.discount ?? 0;
   const tax = Math.round(subtotal * 0.08);
   return {
-    merchantId: "sandbox-store",
-    merchantOrigin: SHOP,
-    route: "browser",
-    lines: [{ sku: item.sku, title: item.title, quantity, unitPrice: item.price }],
+    merchantId: item.store ? STORE_ID : "sandbox-store",
+    merchantOrigin: item.store ? STORE : SHOP,
+    route: item.store ? "shop" : "browser",
+    lines: [{ sku: item.sku, title: item.title, quantity, unitPrice: item.price, ...(item.imageUrl !== undefined && { imageUrl: item.imageUrl }) }],
     totals: { subtotal, shipping: 500, tax, discount, total: subtotal + 500 + tax - discount },
     currency: item.currency ?? "USD",
     quotedAt: new Date(now - (item.ageMs ?? 0)).toISOString(),
@@ -141,22 +153,27 @@ export function makeFixtures(now = Date.now()): Fixtures {
         ownerId: "owner",
         state,
         request: {
-          merchantId: "sandbox-store",
+          merchantId: item.store ? STORE_ID : "sandbox-store",
           sku: item.sku,
           quantity: item.quantity ?? 1,
           maxTotal: Math.ceil((item.price * (item.quantity ?? 1) * 1.4) / 1000) * 1000,
           reason: item.reason,
         },
-        merchantName: item.merchantName ?? "Sandbox Store",
+        merchantName: item.merchantName ?? (item.store ? "Quiet Kiln" : "Sandbox Store"),
+        payer: item.store ? "owner" : "browsernet",
         quote,
         quoteHash: hash,
         approval,
         walletApprovalUrl: null,
         walletMaxCharge: null,
-        card: path.includes("paying") ? { brand: "Visa", last4: "1984" } : null,
+        card: path.includes("paying") && !item.store ? { brand: "Visa", last4: "1984" } : null,
         order: null,
+        candidates: [],
+        payableSince: null,
+        payableUntil: null,
         orderCheckedAt: overrides.order ? new Date(now - MINUTE).toISOString() : null,
         cautions: [],
+        review: null,
         failure: null,
         handoff: null,
         createdAt: at("draft"),
@@ -232,6 +249,45 @@ export function makeFixtures(now = Date.now()): Fixtures {
     order: order("SO-20380", 3308, { status: "cancelled" }),
   });
   add("pur_abandoned", "abandoned", { sku: "BN-CHALLENGE", title: "Drop-day sneakers", price: 12000, reason: "Your size is in stock today only.", ageMs: 120 * MINUTE });
+
+  const vase: Item = {
+    sku: "gid://shopify/ProductVariant/45000000000001",
+    title: "Speckled bud vase - Sand / Small",
+    price: 1800,
+    reason: "A small vase under $30 for the hallway table, as you asked.",
+    store: true,
+    imageUrl: "https://cdn.shopify.com/s/files/1/0001/vase.png",
+    expiresInMs: 11 * 60 * MINUTE,
+  };
+  const review: Review = {
+    summary: "**Order summary**\n\n- 1 x Speckled bud vase\n- Ships from Portland\n\n[Contact the store](https://quietkiln.example/contact)",
+    charges: [{ label: "Shipping (Standard)", amount: 500 }, { label: "Estimated taxes", amount: 144 }],
+    shipTo: "Alex Example, 1 Example Way, Springfield, IL 62701, US",
+    delivery: { name: "Standard", detail: "3 to 5 business days" },
+    notices: ["Glazes vary, so each piece looks a little different."],
+    policies: [{ title: "Refund policy", url: `${STORE}/policies/refund-policy` }, { title: "Terms of service", url: `${STORE}/policies/terms-of-service` }],
+    productUrl: `${STORE}/products/bud-vase`,
+  };
+  const ownerPays = { reason: "OWNER_PAYMENT", message: "The live checkout matches the approval. The owner pays on the store's page.", continueUrl: PAY_URL } as const;
+  const toStore: PurchaseState[] = ["draft", "quoted", "awaiting_approval", "approved", "paying", "handed_off"];
+  add("pur_store", "awaiting_approval", vase, { review, cautions: [{ code: "MERCHANT_ASKS_MORE" }] });
+  add("pur_topay", "handed_off", { ...vase, ageMs: 4 * MINUTE }, { review, handoff: ownerPays, path: toStore, submittedAt: null, payableSince: new Date(now - 3 * MINUTE).toISOString(), last: { reason: ownerPays.reason } });
+  const payable = { review, path: toStore, submittedAt: null, payableSince: new Date(now - 3 * MINUTE).toISOString() };
+  const inHistory = (number: string, change: Partial<OrderCandidate> = {}, orderChange: Partial<Order> = {}): OrderCandidate => ({
+    order: { ...order(`history-${number}`, 2444), label: `#${number}`, permalinkUrl: `https://shop.example/orders/${number}`, ...orderChange },
+    placedAt: new Date(now - 2 * MINUTE).toISOString(),
+    items: "1 x Speckled bud vase - Sand / Small",
+    exact: true,
+    ...change,
+  });
+  const checkoutOver = { reason: "CHECKOUT_OVER", message: "The store's payment page is closed, and no order has shown up yet." } as const;
+  const over = { ...payable, handoff: checkoutOver, payableUntil: new Date(now - MINUTE).toISOString(), last: { reason: ownerPays.reason } };
+  add("pur_maybe", "handed_off", { ...vase, ageMs: 5 * MINUTE }, { ...payable, handoff: ownerPays, last: { reason: ownerPays.reason }, candidates: [inHistory("1051", { exact: false, items: "2 x Speckled bud vase - Sand / Small" }, { total: 4388 })] });
+  add("pur_over", "handed_off", { ...vase, ageMs: 300 * MINUTE }, over);
+  add("pur_which", "handed_off", { ...vase, ageMs: 310 * MINUTE }, { ...over, candidates: [inHistory("1052"), inHistory("1053", {}, { status: "cancelled" })] });
+  add("pur_calledoff", "abandoned", { ...vase, ageMs: 130 * MINUTE }, { review, path: [...toStore, "abandoned"], payableSince: new Date(now - 129 * MINUTE).toISOString() });
+  add("pur_used", "awaiting_approval", { ...vase, title: "Record player, 1974", price: 9_000, expiresInMs: 11.5 * 60 * MINUTE }, { review, cautions: [{ code: "SECONDHAND" }] });
+  add("pur_paid", "confirmed", { ...vase, ageMs: 40 * MINUTE }, { review, path: [...toStore, "confirmed"], submittedAt: null, order: { ...order("gid://shopify/Order/6000000000001", 2444), label: "#1042", permalinkUrl: `${STORE}/orders/1042` } });
 
   const special: Partial<Record<FailureCode, Partial<Failure>>> = {
     TOTAL_MISMATCH: { message: "The checkout total differs from the approved total.", expected: "$61.16", observed: "$68.72" },
@@ -316,3 +372,42 @@ export function receiptFor(purchase: Purchase, events: readonly AuditEvent[]): R
     auditHead: events.at(-1)?.hash ?? "",
   };
 }
+
+export const APP_INFO: AppInfo = {
+  mode: "live",
+  mcpUrl: "http://localhost:4100/mcp",
+  stdio: { command: "/usr/local/bin/node", args: ["--import", "tsx", "/Users/alex/BrowserNet/apps/mcp/src/main.ts"], env: { BROWSERNET_API_URL: "http://localhost:4100" }, keyVariable: "BROWSERNET_AGENT_KEY" },
+  hasStoreAccount: true,
+  limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" },
+};
+
+const AT = "2026-01-05T10:00:00.000Z";
+const agent = (id: string, name: string, change: Partial<AgentConnection> = {}): AgentConnection => ({ id, name, via: "sign_in", connectedAt: AT, lastUsedAt: null, disconnectedAt: null, signIns: [], ...change });
+
+export const makeAgents = (): AgentConnection[] => [
+  agent("claude-desktop", "Claude Desktop", { via: "key", lastUsedAt: "2026-01-06T09:30:00.000Z" }),
+  agent("agt_codex", "Codex on the work laptop", { signIns: [{ returnsTo: "127.0.0.1:52001", local: true, at: AT }, { returnsTo: "agents.example", local: false, at: AT }] }),
+  agent("agt_old", "Claude Code", { disconnectedAt: "2026-01-06T12:00:00.000Z", signIns: [{ returnsTo: "localhost:51000", local: true, at: AT }] }),
+];
+
+export const makeConnectRequests = (): ConnectRequest[] => [
+  { id: "cr_new", appName: "Codex", returnsTo: "127.0.0.1:52001", local: true, expiresAt: AT, earlier: [] },
+  { id: "cr_local", appName: "Claude Code", returnsTo: "localhost:52000", local: true, expiresAt: AT, earlier: makeAgents().filter(({ id }) => id === "agt_old") },
+  { id: "cr_site", appName: "Claude Code \u202e<b>official</b>", returnsTo: "agents.example", local: false, expiresAt: AT, earlier: [] },
+  { id: "cr_posing", appName: "Claude Code", returnsTo: `${"a-long-name-that-hides-its-end.".repeat(7)}agents.example`, local: false, expiresAt: AT, earlier: makeAgents().filter(({ id }) => id === "agt_old") },
+];
+
+export const STORE_ACCOUNTS = {
+  disconnected: { state: "disconnected", signIn: null, deliverTo: null, connectedAt: null, expiresAt: null, manageUrl: null, problem: null },
+  connecting: {
+    state: "connecting",
+    signIn: { url: "https://shop.example/activate?user_code=WXYZ-2345", code: "WXYZ-2345", expiresAt: new Date(Date.now() + 9 * MINUTE).toISOString() },
+    deliverTo: null,
+    connectedAt: null,
+    expiresAt: null,
+    manageUrl: null,
+    problem: null,
+  },
+  connected: { state: "connected", signIn: null, deliverTo: "Alex Example, 1 Example Way, Springfield, IL 62701, US", connectedAt: AT, expiresAt: "2026-04-05T10:00:00.000Z", manageUrl: "https://shop.example/account/connections", problem: null },
+  expired: { state: "expired", signIn: null, deliverTo: null, connectedAt: null, expiresAt: null, manageUrl: null, problem: "Shop no longer accepts this sign-in." },
+} satisfies Record<string, StoreAccountStatus>;

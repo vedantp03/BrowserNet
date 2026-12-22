@@ -17,7 +17,7 @@ function requestPurchase({ app }: TestApi, body: unknown, headers: Record<string
 
 describe("input", () => {
   it("passes a valid request on unchanged", async () => {
-    const api = openApi();
+    const api = await openApi();
     const response = await requestPurchase(api, REQUEST, { "idempotency-key": "key-1" });
     expect(response.statusCode).toBe(202);
     expect(api.service.calls).toEqual([{ method: "requestPurchase", args: [{ kind: "agent", id: "agent-a" }, REQUEST, "key-1"] }]);
@@ -43,7 +43,7 @@ describe("input", () => {
     ["prototype pollution", `{"__proto__":{"admin":true},"merchantId":"sandbox-store"}`],
     ["constructor pollution", `{"constructor":{"prototype":{"admin":true}}}`],
   ])("rejects a purchase body with %s", async (_label, body) => {
-    const api = openApi();
+    const api = await openApi();
     const response = await requestPurchase(api, body);
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({ error: { code: "INVALID_REQUEST", message: expect.any(String) } });
@@ -56,7 +56,7 @@ describe("input", () => {
     ["too long", { "idempotency-key": "k".repeat(201) }],
     ["with spaces", { "idempotency-key": "a b" }],
   ])("rejects an Idempotency-Key that is %s", async (_label, headers) => {
-    const api = openApi();
+    const api = await openApi();
     const response = await requestPurchase(api, REQUEST, headers);
     expect(response.statusCode).toBe(400);
     expect(response.json().error.message).toMatch(/idempotency-key/i);
@@ -64,7 +64,7 @@ describe("input", () => {
   });
 
   it("does not repeat the values it rejects", async () => {
-    const api = openApi();
+    const api = await openApi();
     const response = await requestPurchase(api, { ...REQUEST, sku: "4000 0099 9000 1984" });
     expect(response.statusCode).toBe(400);
     expect(response.body).not.toContain("1984");
@@ -72,7 +72,7 @@ describe("input", () => {
   });
 
   it("limits the body size", async () => {
-    const api = openApi();
+    const api = await openApi();
     const response = await requestPurchase(api, { ...REQUEST, reason: "x".repeat(9000) });
     expect(response.statusCode).toBe(413);
     expect(response.json()).toMatchObject({ error: { code: "PAYLOAD_TOO_LARGE" } });
@@ -80,12 +80,12 @@ describe("input", () => {
   });
 
   it("accepts the longest reason, even when every character takes four bytes", async () => {
-    const api = openApi();
+    const api = await openApi();
     expect((await requestPurchase(api, { ...REQUEST, reason: "\u{1F6D2}".repeat(250) })).statusCode).toBe(202);
   });
 
   it.each(["text/plain", "application/x-www-form-urlencoded", "multipart/form-data; boundary=x", "application/xml"])("rejects %s", async (type) => {
-    const api = openApi();
+    const api = await openApi();
     const response = await requestPurchase(api, REQUEST, { "idempotency-key": "key-1", "content-type": type });
     expect(response.statusCode).toBe(415);
     expect(response.json()).toMatchObject({ error: { code: "UNSUPPORTED_MEDIA_TYPE" } });
@@ -116,7 +116,7 @@ describe("input", () => {
     "/v1/purchases/pur_1/receipt?x=1",
     "/v1/purchases/pur_1/audit?x=1",
   ])("rejects GET %s", async (url) => {
-    const api = openApi();
+    const api = await openApi();
     const response = await api.app.inject({ url, headers: owner });
     expect(response.statusCode).toBe(400);
     expect(response.json()).toEqual({ error: { code: "INVALID_REQUEST", message: expect.any(String) } });
@@ -124,7 +124,7 @@ describe("input", () => {
   });
 
   it("parses list filters", async () => {
-    const api = openApi();
+    const api = await openApi();
     await api.app.inject({ url: "/v1/purchases?state=draft,failed&limit=5", headers: owner });
     await api.app.inject({ url: "/v1/purchases", headers: owner });
     expect(api.service.calls.map((call) => call.args[1])).toEqual([{ states: ["draft", "failed"], limit: 5 }, {}]);
@@ -137,20 +137,28 @@ describe("input", () => {
     ["an upper-case hash", { quoteHash: QUOTE_HASH.toUpperCase() }],
     ["an extra total", { quoteHash: QUOTE_HASH, total: 1 }],
   ])("rejects an approval with %s", async (_label, payload) => {
-    const api = openApi();
+    const api = await openApi();
     const response = await api.app.inject({ method: "POST", url: "/v1/purchases/pur_1/approve", headers: owner, ...(payload !== undefined && { payload: payload as object }) });
     expect(response.statusCode).toBe(400);
     expect(api.service.calls).toEqual([]);
   });
 
   it("passes the approved quote hash on", async () => {
-    const api = openApi();
+    const api = await openApi();
     await api.app.inject({ method: "POST", url: "/v1/purchases/pur_1/approve", headers: owner, payload: { quoteHash: QUOTE_HASH } });
     expect(api.service.calls).toEqual([{ method: "approve", args: [{ kind: "owner", id: "owner" }, "pur_1", QUOTE_HASH] }]);
   });
 
+  it("passes the order that the owner picked on, and needs one", async () => {
+    const api = await openApi();
+    const claim = (payload: object) => api.app.inject({ method: "POST", url: "/v1/purchases/pur_1/claim", headers: owner, payload });
+    expect((await claim({ orderId: "gid://shopify/Order/1" })).statusCode).toBe(200);
+    for (const payload of [{}, { orderId: "" }, { orderId: 1 }, { orderId: "1", force: true }]) expect((await claim(payload)).statusCode).toBe(400);
+    expect(api.service.calls).toEqual([{ method: "claimOrder", args: [{ kind: "owner", id: "owner" }, "pur_1", "gid://shopify/Order/1"] }]);
+  });
+
   it.each(["decline", "cancel"])("takes %s with no body, an empty body or an empty object, and nothing else", async (action) => {
-    const api = openApi();
+    const api = await openApi();
     const url = `/v1/purchases/pur_1/${action}`;
     const json = { ...owner, "content-type": "application/json" };
     expect((await api.app.inject({ method: "POST", url, headers: owner })).statusCode).toBe(200);
@@ -163,7 +171,7 @@ describe("input", () => {
 
 describe("output", () => {
   it("never passes on fields that are not in the contract", async () => {
-    const api = openApi();
+    const api = await openApi();
     const responses = await Promise.all([
       requestPurchase(api, REQUEST),
       api.app.inject({ url: "/v1/merchants", headers: agent }),
@@ -187,7 +195,7 @@ describe("output", () => {
   });
 
   it("returns what the service returns, in the contract's shape", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     expect((await app.inject({ url: "/v1/purchases/pur_1", headers: agent })).json()).toEqual(PURCHASE);
     expect((await app.inject({ url: "/v1/purchases", headers: agent })).json()).toEqual([PURCHASE]);
     expect((await app.inject({ url: "/v1/purchases/pur_1/receipt", headers: agent })).json()).toEqual(RECEIPT);
@@ -195,7 +203,7 @@ describe("output", () => {
   });
 
   it("shows only id, name, currency and routes of a merchant", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     expect((await app.inject({ url: "/v1/merchants", headers: agent })).json()).toEqual([
       { id: "sandbox-store", name: "Sandbox Store", currency: "USD", routes: ["ucp", "browser"] },
     ]);
@@ -210,10 +218,12 @@ describe("errors", () => {
     IDEMPOTENCY_CONFLICT: 409,
     QUOTE_CHANGED: 409,
     WRONG_STATE: 409,
+    TOO_MANY_WAITING: 429,
+    TOO_MANY_REQUESTS: 429,
   };
 
   it.each(SERVICE_ERROR_CODES)("maps %s", async (code) => {
-    const api = openApi();
+    const api = await openApi();
     api.service.failWith(new ServiceError(code, "A plain sentence"));
     const response = await api.app.inject({ url: "/v1/purchases/pur_1", headers: owner });
     expect(response.statusCode).toBe(EXPECTED[code]);
@@ -222,7 +232,7 @@ describe("errors", () => {
   });
 
   it("hides an unknown error behind an ID, and logs neither credentials, body nor card digits", async () => {
-    const api = openApi();
+    const api = await openApi();
     api.service.failWith(new Error("insert failed for card 4000 0099 9000 1984\nsecond line"));
     const response = await requestPurchase(api, { ...REQUEST, reason: "a-very-private-reason" });
     expect(response.statusCode).toBe(500);
@@ -243,7 +253,7 @@ describe("errors", () => {
     ["undefined", undefined],
     ["an error that claims a client status", Object.assign(new Error("db password is hunter2"), { statusCode: 400, code: "ECONNREFUSED" })],
   ])("keeps %s generic", async (_label, error) => {
-    const api = openApi();
+    const api = await openApi();
     api.service.failWith(error);
     const response = await api.app.inject({ url: "/v1/purchases/pur_1", headers: owner });
     expect(response.statusCode).toBe(500);
@@ -253,7 +263,7 @@ describe("errors", () => {
   });
 
   it("answers 500 when the service breaks the contract instead of sending it on", async () => {
-    const api = openApi();
+    const api = await openApi();
     api.service.merchants = () => [{ id: "Not A Merchant" } as never];
     const response = await api.app.inject({ url: "/v1/merchants", headers: agent });
     expect(response.statusCode).toBe(500);

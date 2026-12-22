@@ -20,6 +20,7 @@ const MERCHANT = {
   browserProfile: "sandbox-store",
   currency: "USD",
   mode: "test" as const,
+  payer: "browsernet" as const,
 };
 const ctx = contextFor(MERCHANT, "BN-OK");
 

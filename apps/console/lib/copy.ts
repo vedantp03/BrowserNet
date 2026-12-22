@@ -1,4 +1,4 @@
-import type { FailureCode, HandoffReason, PurchaseState, RouteKind, ServiceErrorCode } from "@browsernet/contracts";
+import type { FailureCode, HandoffReason, Purchase, PurchaseState, RouteKind, ServiceErrorCode } from "@browsernet/contracts";
 import type { ApiProblem } from "./api.ts";
 import type { ConfigProblem } from "./config.ts";
 
@@ -73,6 +73,19 @@ export const STATE_COPY: Readonly<Record<PurchaseState, StateCopy>> = {
   },
 };
 
+/** Where the owner pays, BrowserNet never does, so it must not say that it will. */
+const OWNER_PAYS: Partial<Record<PurchaseState, string>> = {
+  awaiting_approval: "Approving does not pay. BrowserNet checks the store's live checkout first, and then you pay on the store's own page.",
+  approved: "You approved this total. BrowserNet is checking the store's live checkout before it sends you there to pay.",
+  paying: "BrowserNet is comparing the store's live checkout with what you approved. Nothing has been paid.",
+  confirmed: "The store has your order. BrowserNet keeps asking about it for 30 days, because stores sometimes cancel later.",
+};
+
+export function stateSentence({ state, payer, payableSince = null }: Pick<Purchase, "state" | "payer"> & Partial<Pick<Purchase, "payableSince">>): string {
+  if (state === "abandoned" && payableSince !== null) return "This purchase was closed, and BrowserNet knows of no order for it.";
+  return (payer === "owner" && OWNER_PAYS[state]) || STATE_COPY[state].sentence;
+}
+
 export interface OutcomeCopy {
   title: string;
   sentence: string;
@@ -84,6 +97,11 @@ export const FAILURE_COPY: Readonly<Record<FailureCode, OutcomeCopy>> = {
     title: "The total changed at the checkout",
     sentence: "The merchant's checkout showed a different total from the one you were quoted, so BrowserNet stopped.",
     next: "If you would accept the new total, have the agent request it again. You will see a new quote first.",
+  },
+  TERMS_CHANGED: {
+    title: "The terms changed at the checkout",
+    sentence: "The total was the same, but the store changed something else that you had approved, such as the delivery, the address or a condition of sale. BrowserNet stopped before anything was paid.",
+    next: "If you still want the item, have the agent request it again. You will see the new terms before you approve.",
   },
   ITEM_MISMATCH: {
     title: "The items changed at the checkout",
@@ -109,6 +127,11 @@ export const FAILURE_COPY: Readonly<Record<FailureCode, OutcomeCopy>> = {
     title: "The merchant does not accept agents",
     sentence: "BrowserNet always says that it is a shopping agent, and this merchant refused it.",
     next: "You can buy the item yourself on the merchant's site.",
+  },
+  ACCOUNT_NOT_READY: {
+    title: "Your Shop account is not ready",
+    sentence: "The store needs to know where to send the item, and BrowserNet takes that from your Shop account.",
+    next: "Open Connections to see what is missing. Then have the agent request the item again.",
   },
   LOGIN_REQUIRED: {
     title: "The merchant wants an account",
@@ -188,6 +211,16 @@ export const FAILURE_COPY: Readonly<Record<FailureCode, OutcomeCopy>> = {
 };
 
 export const HANDOFF_COPY: Readonly<Record<HandoffReason, OutcomeCopy>> = {
+  OWNER_PAYMENT: {
+    title: "Ready for you to pay",
+    sentence: "The store's live checkout matches what you approved. BrowserNet has not seen an order yet.",
+    next: "Pay on the store's own page. BrowserNet notices the order by itself.",
+  },
+  CHECKOUT_OVER: {
+    title: "Did you pay for this?",
+    sentence: "The store's payment page is gone, and BrowserNet has not found an order. It does not know whether you paid before that.",
+    next: "You need to do nothing. An order can take a while to show up, and this page changes when it does. Do not buy the item again.",
+  },
   THREE_DS_REQUIRED: {
     title: "Your bank wants you to confirm the payment",
     sentence: "The card issuer asked for a check that only you can complete. There is no order until you finish it.",
@@ -209,6 +242,7 @@ export const HANDOFF_COPY: Readonly<Record<HandoffReason, OutcomeCopy>> = {
 export const ROUTE_COPY: Readonly<Record<RouteKind, string>> = {
   ucp: "Through the merchant's checkout service (UCP)",
   browser: "Through the merchant's website",
+  shop: "Through Shop",
 };
 
 /** Shown beside the buttons when the API turns a decision down. */
@@ -219,6 +253,8 @@ export const DECISION_ERROR_COPY: Readonly<Record<ServiceErrorCode, string>> = {
   IDEMPOTENCY_CONFLICT: "BrowserNet already has a different request under this name. Nothing was approved.",
   QUOTE_CHANGED: "The quote changed after this page showed it. Nothing was approved.",
   WRONG_STATE: "This purchase has already moved on, so this decision was not applied. Its current state is shown on this page.",
+  TOO_MANY_WAITING: "Too many purchases are waiting for a decision. Nothing was approved.",
+  TOO_MANY_REQUESTS: "Too many purchases were requested in the last hour. Nothing was approved.",
 };
 
 export interface ProblemCopy {
@@ -227,10 +263,16 @@ export interface ProblemCopy {
   steps: readonly string[];
 }
 
-export type Problem = ConfigProblem | ApiProblem;
+export type Problem = ConfigProblem | ApiProblem | { kind: "locked" };
 
 export function describeProblem(problem: Problem): ProblemCopy {
   switch (problem.kind) {
+    case "locked":
+      return {
+        title: "The console needs its password",
+        sentence: "It keeps other programs on this computer from approving purchases in your name.",
+        steps: ["Reload this page, and enter the name and the password from the window where you started BrowserNet."],
+      };
     case "token_missing":
       return {
         title: "The console has no owner token",

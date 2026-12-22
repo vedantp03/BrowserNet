@@ -3,35 +3,32 @@
  * `npm run check:browser`. Screenshots go to /tmp/browsernet-console. Exits non-zero if a check fails.
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
-import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Browser, type BrowserContext, chromium, type Page } from "playwright";
-import { startFakeApi } from "./fake-api.ts";
+import { CONSOLE_USER, consolePassword } from "@browsernet/contracts/console-key";
+import { type Browser, type BrowserContext, type BrowserContextOptions, chromium, type Page } from "playwright";
+import { writeConsoleOpener } from "../../api/src/open-console.ts";
+import { type FakeApi, NEW_KEY, startFakeApi } from "./fake-api.ts";
+import { PAY_URL, STORE_ACCOUNTS } from "./fixtures.ts";
+import { freePort } from "./ports.ts";
 
 const CONSOLE_DIR = fileURLToPath(new URL("..", import.meta.url));
 const NEXT_BIN = fileURLToPath(new URL("../../../node_modules/next/dist/bin/next", import.meta.url));
 const SHOTS = "/tmp/browsernet-console";
 const TOKEN = "owner_7hK2vQ9xT4mZ8pL1_must_never_reach_a_browser";
+const PASSWORD = consolePassword(TOKEN);
+const AUTHORIZATION = `Basic ${Buffer.from(`${CONSOLE_USER}:${PASSWORD}`).toString("base64")}`;
+
+/** A browser whose owner has typed the password. */
+const signedIn = (browser: Browser, options: BrowserContextOptions = {}): Promise<BrowserContext> => browser.newContext({ ...options, httpCredentials: { username: CONSOLE_USER, password: PASSWORD } });
 
 let failures = 0;
 function check(name: string, passed: boolean, detail = ""): void {
   if (!passed) failures += 1;
   process.stdout.write(`${passed ? "ok  " : "FAIL"} ${name}${passed || detail === "" ? "" : `: ${detail}`}\n`);
-}
-
-function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const probe = createServer();
-    probe.once("error", reject);
-    probe.listen(0, "127.0.0.1", () => {
-      const address = probe.address();
-      probe.close(() => (address !== null && typeof address !== "string" ? resolve(address.port) : reject(new Error("no port"))));
-    });
-  });
 }
 
 interface RunningConsole {
@@ -57,7 +54,7 @@ async function startConsole(env: Record<string, string>, cwd = CONSOLE_DIR): Pro
   const deadline = Date.now() + 30_000;
   for (;;) {
     if (child.exitCode !== null || Date.now() > deadline) throw new Error(`console did not start:\n${output}`);
-    const up = await fetch(`${origin}/icon.svg`).then((response) => response.ok, () => false);
+    const up = await fetch(`${origin}/icon.svg`).then(({ status }) => status === 200 || status === 401, () => false);
     if (up) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -89,13 +86,18 @@ const leaks: string[] = [];
 const problems: string[] = [];
 let responsesRead = 0;
 
-/** Reads every response the browser gets, headers included, and looks for the owner token. */
-function watch(context: BrowserContext): void {
+const PICTURE = '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="260"><rect width="200" height="260" fill="#fff"/><path d="M80 40h40v60q50 40 30 110q-10 30-50 30t-50-30q-20-70 30-110z" fill="#c9a37c"/></svg>';
+
+/** Answers for the picture host, so that nothing leaves this computer. Reads every response, headers included, and looks for the owner token. */
+async function watch(context: BrowserContext): Promise<void> {
+  await context.route("https://cdn.shopify.com/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: PICTURE }));
   context.on("response", async (response) => {
+    // The page on the owner's disk that opens the console has to hold the password.
+    if (response.url().startsWith("file:")) return;
     const headers = JSON.stringify(await response.allHeaders().catch(() => ({})));
     const body = await response.text().catch(() => "");
     responsesRead += 1;
-    if (`${headers}${body}`.includes(TOKEN)) leaks.push(response.url());
+    if ([TOKEN, PASSWORD].some((secret) => `${headers}${body}`.includes(secret))) leaks.push(response.url());
   });
   context.on("console", (message) => {
     if (message.type() === "error" || message.text().includes("Content Security Policy")) problems.push(`${message.page()?.url()}: ${message.text()}`);
@@ -155,13 +157,17 @@ async function contactSheet(browser: Browser, name: string): Promise<void> {
   await page.close();
 }
 
-async function capture(browser: Browser, origin: string, pages: Record<string, string>): Promise<void> {
-  for (const view of VIEWS) {
-    const context = await browser.newContext({ viewport: { width: view.width, height: view.height }, colorScheme: view.colorScheme, deviceScaleFactor: view.width < 500 ? 2 : 1 });
-    watch(context);
+async function capture(browser: Browser, origin: string, pages: Record<string, string>, prepare?: (page: Page) => Promise<void>): Promise<void> {
+  const all = Object.entries(pages);
+  const size = Math.ceil(all.length / Math.min(3, all.length));
+  const groups = Array.from({ length: Math.ceil(all.length / size) }, (_, index) => all.slice(index * size, (index + 1) * size));
+  const one = async (view: (typeof VIEWS)[number], group: typeof all) => {
+    const context = await signedIn(browser, { viewport: { width: view.width, height: view.height }, colorScheme: view.colorScheme, deviceScaleFactor: view.width < 500 ? 2 : 1 });
+    await watch(context);
     const page = await context.newPage();
-    for (const [name, path] of Object.entries(pages)) {
+    for (const [name, path] of group) {
       await page.goto(`${origin}${path}`, { waitUntil: "load" });
+      await prepare?.(page);
       await page.screenshot({ path: join(SHOTS, `${name}.${view.name}.png`), fullPage: true });
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       if (overflow > 0) check(`${name} fits in ${view.name}`, false, `${overflow}px too wide`);
@@ -169,8 +175,9 @@ async function capture(browser: Browser, origin: string, pages: Record<string, s
       if (contrast.length > 0) check(`${name} contrast in ${view.name}`, false, contrast.join("; "));
     }
     await context.close();
-  }
-  for (const name of Object.keys(pages)) await contactSheet(browser, name);
+  };
+  await Promise.all(VIEWS.flatMap((view) => groups.map((group) => one(view, group))));
+  await Promise.all(Object.keys(pages).map((name) => contactSheet(browser, name)));
   check(`captured ${Object.keys(pages).join(", ")}`, true);
 }
 
@@ -179,37 +186,52 @@ async function filesUnder(directory: string): Promise<string[]> {
   return entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
 }
 
-await mkdir(SHOTS, { recursive: true });
-const api = await startFakeApi({ token: TOKEN });
 const elsewhere = await mkdtemp(join(tmpdir(), "browsernet-console-"));
+const apis: FakeApi[] = [];
 const consoles: RunningConsole[] = [];
-let browser: Browser | undefined;
 
-try {
+interface World {
+  api: FakeApi;
+  app: RunningConsole;
+}
+
+/** Each part gets an API and a console of its own, so that they can run at the same time. */
+async function openWorld(): Promise<World> {
+  const api = await startFakeApi({ token: TOKEN });
+  apis.push(api);
   const app = await startConsole({ BROWSERNET_API_URL: api.url, BROWSERNET_OWNER_TOKEN: TOKEN });
   consoles.push(app);
-  // Started where no repo root is above it, so there is no credentials file to fall back to.
-  const bare = await startConsole({}, elsewhere);
-  consoles.push(bare);
-  browser = await chromium.launch({ channel: "chrome", headless: true });
+  return { api, app };
+}
 
-  // Request rules, checked without a browser.
-  const home = await rawRequest(app.port, { headers: { host: `localhost:${app.port}` } });
+/** What the console refuses, checked without a browser. */
+async function checkRules({ api, app }: World): Promise<void> {
+  const host = `localhost:${app.port}`;
+  const authorization = AUTHORIZATION;
+  const home = await rawRequest(app.port, { headers: { host, authorization } });
   check("home answers 200", home.status === 200, String(home.status));
   const policy = String(home.headers["content-security-policy"]);
   check("CSP has a nonce and no unsafe source", /'nonce-[^']+'/.test(policy) && !policy.includes("unsafe") && policy.includes("frame-ancestors 'none'"), policy);
   check("X-Frame-Options is DENY", home.headers["x-frame-options"] === "DENY");
   check("Referrer-Policy is no-referrer", home.headers["referrer-policy"] === "no-referrer");
-  const rebound = await rawRequest(app.port, { headers: { host: `evil.example:${app.port}` } });
+  const rebound = await rawRequest(app.port, { headers: { host: `evil.example:${app.port}`, authorization } });
   check("another Host is refused", rebound.status === 421 && !rebound.body.includes("Sandbox"), String(rebound.status));
-  const reboundLive = await rawRequest(app.port, { path: "/live", headers: { host: "evil.example" } });
+  const reboundLive = await rawRequest(app.port, { path: "/live", headers: { host: "evil.example", authorization } });
   check("another Host is refused at /live", reboundLive.status === 421);
   for (const [name, origin] of [["another site", "https://evil.example"], ["another local port", "http://localhost:3000"], ["an opaque origin", "null"], ["no origin", undefined]] as const) {
-    const crossSite = await rawRequest(app.port, { method: "POST", path: "/purchases/pur_waiting", headers: { host: `localhost:${app.port}`, "next-action": "00", ...(origin && { origin }) } });
+    const crossSite = await rawRequest(app.port, { method: "POST", path: "/purchases/pur_waiting", headers: { host, authorization, "next-action": "00", ...(origin && { origin }) } });
     check(`a POST from ${name} is refused`, crossSite.status === 403, String(crossSite.status));
   }
+  // A program can write every header that a browser would send, except for the password.
+  const forged = { host, origin: `http://${host}`, "sec-fetch-site": "same-origin", "next-action": "00" };
+  for (const [method, path] of [["GET", "/"], ["GET", "/live"], ["GET", "/connect/cr_new"], ["GET", "/icon.svg"], ["POST", "/purchases/pur_waiting"], ["POST", "/connect/cr_new"]] as const) {
+    const locked = await rawRequest(app.port, { method, path, headers: forged });
+    check(`${method} ${path} needs the password`, locked.status === 401 && locked.body.includes("The console needs its password") && !locked.body.includes("Sandbox"), String(locked.status));
+  }
   check("no decision reached the API", !api.requests.some((request) => request.method === "POST"));
+}
 
+async function takePictures(browser: Browser, { api, app }: World): Promise<void> {
   await capture(browser, app.origin, {
     home: "/",
     waiting: "/purchases/pur_waiting",
@@ -228,12 +250,70 @@ try {
     abandoned: "/purchases/pur_abandoned",
     failed: "/purchases/pur_failed_TOTAL_MISMATCH",
     outofstock: "/purchases/pur_failed_OUT_OF_STOCK",
+    store: "/purchases/pur_store",
+    topay: "/purchases/pur_topay",
+    paid: "/purchases/pur_paid",
+    calledoff: "/purchases/pur_calledoff",
+    maybe: "/purchases/pur_maybe",
+    over: "/purchases/pur_over",
+    which: "/purchases/pur_which",
+    used: "/purchases/pur_used",
+    connections: "/connections",
+    connect: "/connect/cr_new",
+    reconnect: "/connect/cr_local",
+    connectsite: "/connect/cr_site",
+    connectgone: "/connect/cr_gone",
+    connectposing: "/connect/cr_posing",
     metrics: "/metrics",
     notfound: "/purchases/pur_missing",
   });
 
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  watch(context);
+  await capture(browser, app.origin, { setups: "/connections" }, async (page) => {
+    await page.evaluate(() => {
+      for (const setup of document.querySelectorAll("details")) {
+        setup.removeAttribute("name");
+        setup.open = true;
+      }
+    });
+  });
+  api.account = STORE_ACCOUNTS.connecting;
+  await capture(browser, app.origin, { shopcode: "/connections" });
+  api.account = STORE_ACCOUNTS.expired;
+  await capture(browser, app.origin, { shopexpired: "/connections", homeexpired: "/" });
+  api.account = STORE_ACCOUNTS.connected;
+}
+
+async function useIt(browser: Browser, { api, app }: World): Promise<void> {
+  // The first visit, as `npm start` makes it: a page on disk leads into the console, and nothing asks again.
+  const first = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await watch(first);
+  // Playwright gives up at the password prompt, where a person would see it.
+  const prompted = await (await first.newPage()).goto(app.origin).then(
+    () => false,
+    (error: unknown) => String(error).includes("ERR_INVALID_AUTH_CREDENTIALS"),
+  );
+  check("a browser without the password is asked for it", prompted);
+  const visitor = await first.newPage();
+  const opener = join(elsewhere, "open-console.html");
+  await writeConsoleOpener(opener, app.origin, TOKEN);
+  check("the page with the password is for the owner only", ((await stat(opener)).mode & 0o777) === 0o600);
+  await visitor.goto(`file://${opener}`);
+  await visitor.getByRole("heading", { name: /waiting for you$/ }).waitFor();
+  check("the password is out of the address", visitor.url() === `${app.origin}/` && !(await visitor.evaluate(() => document.baseURI)).includes("@"), visitor.url());
+  const asksAgain = visitor.waitForResponse((response) => new URL(response.url()).pathname === "/live");
+  check("the open page can still ask for news", (await asksAgain).status() === 200);
+  await visitor.goto(`${app.origin}/connections`);
+  check("the other pages open without asking", await visitor.getByRole("heading", { name: "Your agents" }).isVisible());
+  await first.close();
+
+  const locked = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const lockedPage = await locked.newPage();
+  await lockedPage.setContent((await rawRequest(app.port, { headers: { host: `localhost:${app.port}` } })).body);
+  await lockedPage.screenshot({ path: join(SHOTS, "locked.desktop-light.png"), fullPage: true });
+  await locked.close();
+
+  const context = await signedIn(browser, { viewport: { width: 1280, height: 900 } });
+  await watch(context);
   const page = await context.newPage();
 
   // Every other fixture renders its own sentence and nothing breaks.
@@ -257,7 +337,7 @@ try {
   check("external links are isolated and show the host", (await external.getAttribute("rel")) === "noopener noreferrer" && (await external.innerText()).includes("app.link.com"));
 
   // Time runs out while the page is open.
-  const later = await browser.newContext();
+  const later = await signedIn(browser);
   const waiting = await later.newPage();
   await waiting.clock.install();
   await waiting.goto(`${app.origin}/purchases/pur_waiting`);
@@ -320,6 +400,108 @@ try {
   await page.getByRole("heading", { name: "Nothing was bought" }).waitFor();
   check("decline works", api.find("pur_hostile").state === "abandoned");
 
+  // A real store, where the owner pays.
+  await page.goto(`${app.origin}/purchases/pur_store`);
+  const picture = page.locator("img.product-image");
+  await picture.scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => (document.querySelector<HTMLImageElement>("img.product-image")?.naturalWidth ?? 0) > 0);
+  check("the product's picture loads under the policy", (await picture.getAttribute("referrerpolicy")) === "no-referrer");
+  check("the store's summary is shown with its formatting", (await page.locator(".merchant-text strong").innerText()) === "Order summary" && (await page.locator(".merchant-text li").count()) === 2);
+  await page.getByRole("button", { name: "Approve $24.44" }).click();
+  await page.getByRole("heading", { name: "Checking the checkout at Quiet Kiln" }).waitFor();
+  check("nothing asks for a wallet where the owner pays", (await page.getByText(/your wallet/i).count()) === 0);
+  api.move("pur_store", "handed_off", { handoff: { reason: "OWNER_PAYMENT", message: "The live checkout matches.", continueUrl: PAY_URL } });
+  const pay = page.getByRole("link", { name: "Pay at Quiet Kiln" });
+  await pay.waitFor();
+  check("the way to pay is the store's own page, in a tab of its own", (await pay.getAttribute("href")) === PAY_URL && (await pay.getAttribute("rel")) === "noopener noreferrer" && (await pay.innerText()).includes("quietkiln.example"));
+  await page.getByRole("button", { name: "I have paid, check now" }).click();
+  await page.waitForFunction(() => [...document.querySelectorAll("button")].some((button) => button.textContent === "I have paid, check now" && !button.disabled));
+  check("checking asks the API once", posts().filter(({ path }) => path === "/v1/purchases/pur_store/check").length === 1);
+  const answers: boolean[] = [];
+  const asked: string[] = [];
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    void (answers.shift() ? dialog.accept() : dialog.dismiss());
+  });
+  await page.getByRole("button", { name: "I am not buying this" }).click();
+  check("calling off asks first, and a no changes nothing", asked.length === 1 && api.find("pur_store").state === "handed_off");
+  answers.push(true);
+  await page.getByRole("button", { name: "I am not buying this" }).click();
+  await page.getByRole("heading", { name: "Nothing was bought" }).waitFor();
+  check("a purchase can be called off before paying", api.find("pur_store").state === "abandoned");
+  await page.goto(`${app.origin}/`);
+  check("the list leads to the purchase, never past it", (await page.getByRole("heading", { name: "Ready for you to pay" }).count()) === 1 && !(await page.content()).includes(PAY_URL));
+
+  // The payment page is gone, and two orders could be the one. Only the owner can say which.
+  await page.goto(`${app.origin}/purchases/pur_which`);
+  await page.getByRole("heading", { name: "Is one of these your order?" }).waitFor();
+  const claims = () => posts().filter(({ path }) => path.endsWith("/claim"));
+  check("nothing is claimed by looking", claims().length === 0);
+  await page.getByRole("button", { name: "Order #1052 is this purchase" }).click();
+  await page.getByRole("heading", { name: "Order placed for $24.44" }).waitFor();
+  check("the owner's choice is sent once, and becomes the order", claims().length === 1 && claims()[0]?.body === JSON.stringify({ orderId: "history-1052" }) && api.find("pur_which").order?.label === "#1052");
+  await page.goto(`${app.origin}/purchases/pur_over`);
+  check("a purchase that may be paid is not called unpaid", !/nothing (?:has been|was) (?:paid|bought)/i.test(await page.locator("main").innerText()));
+
+  // Connecting the Shop account, where the sign-in finishes in another window.
+  await page.goto(`${app.origin}/connections`);
+  answers.push(true);
+  await page.getByRole("button", { name: "Disconnect Shop" }).click();
+  await page.getByRole("button", { name: "Connect Shop" }).click();
+  await page.getByText("WXYZ-2345").waitFor();
+  check("the sign-in is a link to Shop", (await page.getByRole("link", { name: "Open Shop" }).getAttribute("href")) === STORE_ACCOUNTS.connecting.signIn.url);
+  api.account = STORE_ACCOUNTS.connected;
+  await page.getByText("1 Example Way").waitFor();
+  check("the page notices the finished sign-in by itself", true);
+
+  // A key is shown once. An open section stays open while the page refreshes around it.
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByText("Claude Desktop", { exact: true }).last().click();
+  await page.getByRole("button", { name: "Make a key" }).click();
+  await page.getByRole("button", { name: "Copy: Claude Desktop settings" }).click();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  check("the copied settings hold the new key", copied.includes(NEW_KEY) && copied.includes('"mcpServers"'));
+  await page.waitForTimeout(2_500);
+  check("the key stays on screen while the page refreshes", await page.getByText(NEW_KEY).isVisible());
+  await page.screenshot({ path: join(SHOTS, "key.desktop-light.png"), fullPage: true });
+  await page.reload();
+  check("the key is gone after that", !(await page.content()).includes(NEW_KEY));
+  answers.push(true);
+  await page.getByRole("button", { name: "Disconnect Codex on the work laptop" }).click();
+  await page.getByRole("button", { name: "Disconnect Codex on the work laptop" }).waitFor({ state: "detached" });
+  check("an agent can be disconnected", api.agents.find(({ id }) => id === "agt_codex")?.disconnectedAt !== null && asked.length === 4);
+  check("the list says where an agent signed in from", await page.getByText("Signed in from an app on this computer and agents.example.").count().then((count) => count === 1));
+
+  // Saying yes to an app takes the owner back to it.
+  await context.route("http://127.0.0.1:52001/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>App</title>Connected" }));
+  await context.route("http://localhost:52000/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>App</title>Connected" }));
+  await page.goto(`${app.origin}/connect/cr_new`);
+  await page.getByLabel("Name for this agent").fill("Codex at home");
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.waitForURL("http://127.0.0.1:52001/callback?code=one-time&state=xyz");
+  check("a yes carries the chosen name and returns to the app", posts().at(-1)?.body === JSON.stringify({ name: "Codex at home" }));
+  await page.goto(`${app.origin}/connect/cr_local`);
+  await page.getByLabel(/^Yes, it is Claude Code/).check();
+  check("an agent that is already known needs no name", (await page.getByLabel("Name for this agent").count()) === 0);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await page.waitForURL("http://localhost:52000/callback?code=one-time&state=xyz");
+  check("it comes back as the same agent", posts().at(-1)?.body === JSON.stringify({ agentId: "agt_old" }));
+  await page.goto(`${app.origin}/connect/cr_site`);
+  check("a website is called one, and its name stays text", (await page.getByText("This is a website, not an app on your computer.").isVisible()) && (await page.locator("h1 b").count()) === 0 && !(await page.locator("h1").innerText()).includes("\u202e"));
+
+  await page.goto(`${app.origin}/connect/cr_posing`);
+  check("the end of a long address is not cut", (await page.locator("main").innerText()).includes(".agents.example"));
+  await page.getByLabel(/^Yes, it is Claude Code/).check();
+  check("an app that uses a known name from a new place is pointed out", await page.getByText("Claude Code has never connected from here before.").isVisible());
+  await page.screenshot({ path: join(SHOTS, "posing.desktop-light.png"), fullPage: true });
+  await context.close();
+}
+
+async function breakIt(browser: Browser, { api, app }: World, bare: RunningConsole): Promise<void> {
+  const context = await signedIn(browser, { viewport: { width: 1280, height: 900 } });
+  await watch(context);
+  const page = await context.newPage();
+
   // Losing the API while a page is open, then at load.
   await page.goto(`${app.origin}/purchases/pur_submitted`);
   api.mode = "down";
@@ -339,8 +521,18 @@ try {
   api.mode = "normal";
   await capture(browser, bare.origin, { notoken: "/" });
   check("a missing token has its own page", (await rawRequest(bare.port, { headers: { host: `localhost:${bare.port}` } })).body.includes("The console has no owner token"));
-
   await context.close();
+}
+
+await mkdir(SHOTS, { recursive: true });
+let browser: Browser | undefined;
+try {
+  // Started where no repo root is above it, the last one has no credentials file to fall back to.
+  const [first, second, third, bare] = await Promise.all([openWorld(), openWorld(), openWorld(), startConsole({}, elsewhere)]);
+  consoles.push(bare);
+  browser = await chromium.launch({ channel: "chrome", headless: true });
+  await checkRules(first);
+  await Promise.all([takePictures(browser, first), useIt(browser, second), breakIt(browser, third, bare)]);
 
   // The token, everywhere it must not be.
   check(`token absent from all ${responsesRead} responses`, leaks.length === 0, leaks.join(", "));
@@ -350,17 +542,17 @@ try {
   check(`token absent from all ${built.length} built files`, holding.length === 0, holding.join(", "));
   const scripts = built.filter((file) => file.includes("/.next/static/"));
   const naming: string[] = [];
-  for (const file of scripts) if (/BROWSERNET_OWNER_TOKEN|credentials\.json|Bearer /.test(await readFile(file, "utf8"))) naming.push(file);
+  for (const file of scripts) if (/BROWSERNET_OWNER_TOKEN|credentials\.json|Bearer |console password/.test(await readFile(file, "utf8"))) naming.push(file);
   check(`no server code in ${scripts.length} browser files`, scripts.length > 0 && naming.length === 0, naming.join(", "));
-  check("token absent from the console's log", !consoles.some((running) => running.log().includes(TOKEN)));
+  check("token and password absent from the console's log", !consoles.some((running) => running.log().includes(TOKEN) || running.log().includes(PASSWORD)));
 
   // Chrome reports a failed request as a console error. Only the ones this script caused are expected.
-  const unexpected = problems.filter((problem) => !/Failed to load resource: (?:the server responded with a status of (?:503|404)|net::ERR_FAILED)/.test(problem));
+  const unexpected = problems.filter((problem) => !/Failed to load resource: (?:the server responded with a status of (?:503|404|401)|net::ERR_FAILED)/.test(problem));
   check("no script errors and no CSP violations", unexpected.length === 0, unexpected.slice(0, 5).join(" | "));
 } finally {
   await browser?.close();
   await Promise.all(consoles.map((running) => running.stop()));
-  await api.close();
+  await Promise.all(apis.map((api) => api.close()));
   await rm(elsewhere, { recursive: true, force: true });
 }
 

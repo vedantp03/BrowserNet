@@ -23,6 +23,9 @@ export type PurchaseState = z.infer<typeof PurchaseStateSchema>;
  *   therefore proves nothing was sent, and a crash in `submitted` means "look, never resend".
  * - `submitted -> failed` needs a conclusive answer from the merchant. Silence is not an answer;
  *   an unresolved submission goes to `handed_off` with OUTCOME_UNKNOWN.
+ *
+ * `abandoned` can still turn into an order, but only where the owner pays: they may have paid at the
+ * merchant right before they called the purchase off here.
  */
 export const TRANSITIONS: Readonly<Record<PurchaseState, readonly PurchaseState[]>> = {
   draft: ["quoted", "failed", "abandoned"],
@@ -35,21 +38,21 @@ export const TRANSITIONS: Readonly<Record<PurchaseState, readonly PurchaseState[
   confirmed: ["cancelled"],
   cancelled: [],
   failed: [],
-  abandoned: [],
+  abandoned: ["confirmed", "cancelled"],
 };
 
 export function canTransition(from: PurchaseState, to: PurchaseState): boolean {
   return TRANSITIONS[from].includes(to);
 }
 
-/** No transition leaves these states. `confirmed` is settled but not terminal: merchants can still cancel. */
+/** No transition leaves these states. `confirmed` and `abandoned` are settled but not terminal: only the merchant can still change them. */
 export function isTerminal(state: PurchaseState): boolean {
   return TRANSITIONS[state].length === 0;
 }
 
 /** States in which nothing more happens without the owner or a merchant-side change. */
 export function isSettled(state: PurchaseState): boolean {
-  return isTerminal(state) || state === "confirmed" || state === "handed_off";
+  return isTerminal(state) || state === "confirmed" || state === "handed_off" || state === "abandoned";
 }
 
 /** The owner or agent can still call the purchase off with certainty that no payment was sent. */

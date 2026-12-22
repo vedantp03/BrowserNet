@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { startStack } from "@browsernet/api";
-import { RouteKindSchema, SCENARIOS, type RouteKind, type ScenarioSku } from "@browsernet/contracts";
+import { SandboxRouteSchema, SCENARIOS, type SandboxRoute, type ScenarioSku } from "@browsernet/contracts";
 import { z } from "zod";
 import { runEval, type EvalTarget } from "./run.ts";
 
@@ -24,7 +24,7 @@ const list = <T extends z.ZodType>(item: T) =>
 
 const OptionsSchema = z.object({
   runs: z.coerce.number().int().min(1).max(1000).default(3),
-  routes: list(RouteKindSchema).default(["ucp", "browser"]),
+  routes: list(SandboxRouteSchema).default(["ucp", "browser"]),
   scenarios: list(z.enum(SKUS)).optional(),
   concurrency: z.coerce.number().int().min(1).max(32).default(2),
   "time-scale": z.coerce.number().min(0.01).max(10).default(1),
@@ -74,7 +74,7 @@ async function evaluate(options: Options): Promise<void> {
   process.once("SIGINT", () => void closeStacks().finally(() => process.exit(130)));
 
   /** A stack that registers the merchant with one route only, so no purchase can fall back to the other. */
-  async function startTarget(route: RouteKind): Promise<EvalTarget> {
+  async function startTarget(route: SandboxRoute): Promise<EvalTarget> {
     const stack = await startStack({
       routes: [route],
       timeScale,

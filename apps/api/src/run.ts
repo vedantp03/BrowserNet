@@ -1,53 +1,113 @@
+import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
-import { loadOrCreateCredentials } from "./credentials.ts";
-import { startStack, type Stack, type StackOptions } from "./stack.ts";
+import { CONSOLE_USER, consolePassword } from "@browsernet/contracts/console-key";
+import { startConsole } from "./console-process.ts";
+import { type Credentials, loadOrCreateCredentials } from "./credentials.ts";
+import { type Live, type LiveOptions, startLive } from "./live.ts";
+import { openInBrowser, writeConsoleOpener } from "./open-console.ts";
+import { createSecretFile, type SecretFile } from "./secret-file.ts";
+import { type Stack, type StackOptions, startStack } from "./stack.ts";
 
 const SHUTDOWN_LIMIT_MS = 20_000;
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : "unknown reason");
 
-/** Runs the stack in this process until SIGINT or SIGTERM. A second signal stops it without cleaning up. */
-export async function runUntilSignal(options: Omit<StackOptions, "credentials" | "dataDir"> & { dataDir: string }): Promise<void> {
-  const credentialsPath = resolve(options.dataDir, "credentials.json");
-  let starting: Promise<Stack> | undefined;
-  let stopping = false;
+type Kept = "credentials" | "dataDir" | "agentsFile" | "accountFile" | "consoleUrl";
+
+export interface RunOptions {
+  /** Purchases, credentials and connected agents are kept here. Practice purchases and real ones never share a database. */
+  dataDir: string;
+  /** Where the owner's console runs. Null when somebody else starts it. */
+  consolePort: number | null;
+  /** Whether to show the console in the owner's browser once it runs. */
+  openBrowser: boolean;
+  mode: ({ kind: "live" } & Omit<LiveOptions, Kept>) | ({ kind: "practice" } & Omit<StackOptions, Kept>);
+}
+
+/** Runs BrowserNet in this process until SIGINT or SIGTERM. A second signal stops it without cleaning up. */
+export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }: RunOptions): Promise<void> {
+  const file = (name: string): string => resolve(dataDir, name);
+  const stopping = new AbortController();
+  const closers: (() => Promise<void>)[] = [];
+  let starting: Promise<void> = Promise.resolve();
 
   async function shutDown(): Promise<void> {
-    if (stopping) {
+    if (stopping.signal.aborted) {
       console.error("Stopping at once.");
       process.exit(1);
     }
-    stopping = true;
+    stopping.abort(new Error("It was stopped"));
     console.log("Shutting down.");
     // Unreferenced, so it only fires when something keeps the process alive that should not.
     setTimeout(() => {
       console.error("Shutdown took too long.");
       process.exit(1);
     }, SHUTDOWN_LIMIT_MS).unref();
-    try {
-      // A signal during startup waits for the start to finish, because half a stack cannot be closed from here.
-      const stack = await starting?.catch(() => undefined);
-      await stack?.close();
-    } catch (error) {
-      console.error(`Shutdown was not clean: ${reasonOf(error)}`);
-      process.exitCode = 1;
+    // A signal during startup waits for the start to finish, because half a stack cannot be closed from here.
+    await starting.catch(() => undefined);
+    for (const close of closers.splice(0).toReversed()) {
+      try {
+        await close();
+      } catch (error) {
+        console.error(`Shutdown was not clean: ${reasonOf(error)}`);
+        process.exitCode = 1;
+      }
     }
   }
   const onSignal = () => void shutDown();
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
+  function open(credentials: Credentials): Promise<Live | Stack> {
+    const kept: { credentials: Credentials; agentsFile: SecretFile; consoleUrl?: string } = {
+      credentials,
+      agentsFile: createSecretFile(file("agents.json")),
+      ...(consolePort !== null && { consoleUrl: `http://localhost:${consolePort}` }),
+    };
+    if (mode.kind === "practice") return startStack({ ...mode, ...kept, dataDir: file("db") });
+    return startLive({ ...mode, ...kept, dataDir: file("live-db"), accountFile: createSecretFile(file("shop-account.json")) });
+  }
+
+  async function start(): Promise<void> {
+    const credentials = await loadOrCreateCredentials(file("credentials.json"));
+    if (stopping.signal.aborted) return;
+    const stack = await open(credentials);
+    closers.push(() => stack.close());
+    if (stopping.signal.aborted) return;
+    if (consolePort !== null) {
+      const ownersConsole = await startConsole({ port: consolePort, apiUrl: stack.apiUrl, credentialsFile: file("credentials.json"), signal: stopping.signal, say: (line) => console.log(line) });
+      closers.push(() => ownersConsole.stop());
+      void ownersConsole.ended.then(() => {
+        if (stopping.signal.aborted) return;
+        console.error("The console stopped, so BrowserNet stops too.");
+        process.exitCode = 1;
+        void shutDown();
+      });
+    }
+
+    console.log(mode.kind === "live" ? "BrowserNet is ready. It works with real stores, and you pay on the store's own page." : "BrowserNet is ready with the practice shop. No real money moves.");
+    if (consolePort !== null) console.log(`Open your console: http://localhost:${consolePort}`);
+    console.log(`The console asks for a name and a password. Name: ${CONSOLE_USER}  Password: ${consolePassword(credentials.ownerToken)}`);
+    console.log(`Agents connect to: ${stack.apiUrl}/mcp`);
+    console.log(`BrowserNet API: ${stack.apiUrl}`);
+    if ("sandbox" in stack) console.log(`Practice shop: ${stack.sandbox.sandboxOrigin}`);
+    if (mode.kind === "practice" && mode.wallet === "link-test") console.log("Wallet: Link in test mode. Every purchase also needs your approval in Link.");
+    console.log(`Credentials: ${file("credentials.json")}`);
+    if (consolePort !== null && openBrowser) {
+      const opener = file("open-console.html");
+      closers.push(() => rm(opener, { force: true }));
+      await writeConsoleOpener(opener, `http://localhost:${consolePort}`, credentials.ownerToken);
+      openInBrowser(opener);
+    }
+  }
+
+  starting = start();
   try {
-    const credentials = await loadOrCreateCredentials(credentialsPath);
-    if (stopping) return;
-    starting = startStack({ ...options, dataDir: resolve(options.dataDir, "db"), credentials });
-    const { apiUrl, sandbox } = await starting;
-    console.log(`BrowserNet API: ${apiUrl}`);
-    console.log(`Sandbox shop: ${sandbox.sandboxOrigin}`);
-    if (options.wallet === "link-test") console.log("Wallet: Link in test mode. Every purchase also needs your approval in Link.");
-    console.log(`Credentials: ${credentialsPath}`);
+    await starting;
   } catch (error) {
+    if (stopping.signal.aborted) return;
     console.error(`BrowserNet did not start: ${reasonOf(error)}`);
     process.exitCode = 1;
+    await Promise.allSettled(closers.splice(0).toReversed().map((close) => close()));
   }
 }

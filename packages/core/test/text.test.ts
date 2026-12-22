@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { newApprovalId, newPurchaseId } from "../src/ids.ts";
-import { assertNoCardNumbers, CardDataError, cleanText, cleanUrl, hasCardNumber, maskCardNumbers } from "../src/text.ts";
+import { assertNoCardNumbers, CardDataError, cleanMarkdown, cleanText, cleanUrl, hasCardNumber, maskCardNumbers } from "../src/text.ts";
 import { CARD_NUMBER } from "./fakes.ts";
 
 function luhnValid(body: string): string {
@@ -39,6 +39,29 @@ describe("card number detection", () => {
   ])("finds the card in %j", (text) => {
     expect(hasCardNumber(text)).toBe(true);
     expect(hasCardNumber(maskCardNumbers(text))).toBe(false);
+  });
+
+  it("leaves Shopify's own IDs alone, although one in ten passes the Luhn check", () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 10, max: 13 }).chain(digits), (body) => {
+        const id = luhnValid(body);
+        expect(hasCardNumber(`1 x gid://shopify/ProductVariant/${id} at $9.99`)).toBe(false);
+        expect(hasCardNumber(`https://mugs.example/products/mug?variant=${id}&a=1`)).toBe(false);
+      }),
+    );
+  });
+
+  it.each([
+    `gid://shopify/ProductVariant/${CARD_NUMBER}`,
+    "gid://shopify/ProductVariant/4111111111111111",
+    "gid://shopify/ProductVariant/378282246310005",
+    "gid://shopify/ProductVariant/41111111111111 11",
+    "gid://shopify/ProductVariant/41111111111111-11",
+    "https://mugs.example/?variant=4111111111111111",
+    "gid://other/ProductVariant/30569309025904",
+    "variant=30569309025904",
+  ])("still finds the card that %j smuggles in", (text) => {
+    expect(hasCardNumber(text)).toBe(true);
   });
 
   it("knows the sandbox card although it fails the Luhn check", () => {
@@ -132,5 +155,16 @@ describe("cleanUrl", () => {
 
   it("keeps a long numeric order URL that is not the card in use", () => {
     expect(cleanUrl("https://shop.example.com/orders/4111111111111111", "1984")).toBe("https://shop.example.com/orders/4111111111111111");
+  });
+});
+
+describe("markdown from a merchant", () => {
+  it("keeps line breaks and wording, and drops what cannot be seen", () => {
+    expect(cleanMarkdown("**Pay $5?**\r\n\r\n- 1 x\u00a0Mug\u202e\u0007\n", 100)).toBe("**Pay $5?**\n\n- 1 x Mug");
+    expect(cleanMarkdown(`Card ${CARD_NUMBER}`, 100)).toBe("Card [removed]");
+  });
+
+  it.each([["nothing visible", "\u200b \n"], ["more than fits", "a".repeat(101)]])("gives up on %s instead of cutting it", (_name, text) => {
+    expect(cleanMarkdown(text, 100)).toBeNull();
   });
 });

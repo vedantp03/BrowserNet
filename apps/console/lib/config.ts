@@ -47,11 +47,15 @@ export async function findRepoRoot(from: string): Promise<string | null> {
 
 type CredentialsFile = { kind: "found"; value: z.infer<typeof CredentialsFileSchema> } | { kind: "absent" } | { kind: "unreadable" };
 
-async function readCredentials(startDirectory: string): Promise<CredentialsFile> {
+async function defaultCredentialsPath(startDirectory: string): Promise<string | null> {
   const root = await findRepoRoot(startDirectory);
-  if (root === null) return { kind: "absent" };
+  return root && join(root, ".data", "credentials.json");
+}
+
+async function readCredentials(path: string | null): Promise<CredentialsFile> {
+  if (path === null) return { kind: "absent" };
   try {
-    const parsed = CredentialsFileSchema.safeParse(await readJson(join(root, ".data", "credentials.json")));
+    const parsed = CredentialsFileSchema.safeParse(await readJson(path));
     return parsed.success ? { kind: "found", value: parsed.data } : { kind: "unreadable" };
   } catch (error) {
     const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -59,11 +63,14 @@ async function readCredentials(startDirectory: string): Promise<CredentialsFile>
   }
 }
 
-/** Environment first, then the file the API writes when it starts. Read per request, so a new token is picked up. */
+/**
+ * Environment first, then the file the API writes when it starts. `npm start` names that file, because
+ * only the API knows where it keeps its data. Read per request, so a new token is picked up.
+ */
 export async function loadConfig(env: Record<string, string | undefined>, startDirectory: string): Promise<ConfigResult> {
   const envToken = env.BROWSERNET_OWNER_TOKEN || undefined;
 
-  const file: CredentialsFile = envToken ? { kind: "absent" } : await readCredentials(startDirectory);
+  const file: CredentialsFile = envToken ? { kind: "absent" } : await readCredentials(env.BROWSERNET_CREDENTIALS_FILE || (await defaultCredentialsPath(startDirectory)));
 
   const token = TokenSchema.safeParse(envToken ?? (file.kind === "found" ? file.value.ownerToken : undefined));
   if (!token.success) return { ok: false, problem: { kind: file.kind === "unreadable" ? "credentials_unreadable" : "token_missing" } };

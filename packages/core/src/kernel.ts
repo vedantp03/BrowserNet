@@ -1,4 +1,14 @@
-import type { Buyer, Merchant, Purchase, PurchaseState, RouteAdapter, RouteContext, RouteKind, WalletAdapter } from "@browsernet/contracts";
+import {
+  MerchantSchema,
+  type Buyer,
+  type Merchant,
+  type Purchase,
+  type PurchaseState,
+  type RouteAdapter,
+  type RouteContext,
+  type RouteKind,
+  type WalletAdapter,
+} from "@browsernet/contracts";
 import { sleep } from "./async.ts";
 import { plainJson, type NewEvent } from "./audit.ts";
 import type { OwnerPolicy } from "./policy.ts";
@@ -9,6 +19,8 @@ import type { Timing } from "./timing.ts";
 export interface KernelDeps {
   store: Store;
   merchants: Merchant[];
+  /** Merchants that are not registered. Must depend on the ID alone, so that a restart finds the same one. */
+  findMerchant?: (id: string) => Merchant | null;
   routes: Partial<Record<RouteKind, RouteAdapter>>;
   wallet: WalletAdapter;
   owner: { id: string; buyer: Buyer };
@@ -30,20 +42,27 @@ export interface Advanced {
   changed: boolean;
 }
 
+/** Like Decide, but it also gets the merchant's other purchases that have an order or may still get one. */
+export type DecideAmong = (row: PurchaseRow, others: PurchaseRow[]) => Change | null;
+
 /** What the quote, pay and reconcile steps share. */
-export interface Kernel extends Omit<KernelDeps, "merchants"> {
-  merchants: Map<string, Merchant>;
+export interface Kernel extends Omit<KernelDeps, "merchants" | "findMerchant"> {
+  merchant(id: string): Merchant | null;
   /** Adapter calls that core gave up on but that are still running, by purchase. */
   runaways: Set<string>;
   now(): string;
   advance(id: string, decide: Decide): Promise<Advanced>;
   /** `advance`, retried through database outages. For outcomes that must not be lost. */
   persist(id: string, decide: Decide): Promise<Advanced>;
+  /** `persist` for a change that depends on which orders other purchases have. */
+  claim(id: string, decide: DecideAmong): Promise<Advanced>;
   /** Notes that the merchant has just repeated what is on record. Never fails the caller. */
   checked(id: string): Promise<void>;
   /** Appends audit events without ever failing the caller. */
   record(id: string, events: NewEvent[]): Promise<void>;
   report(context: string, error: unknown): void;
+  /** Purchases that are being watched, each with a way to have the next look moved up. */
+  hurry: Map<string, () => void>;
   subscribe(id: string, listener: () => void): () => void;
   /** Wakes everyone who subscribed to the purchase. */
   changed(id: string): void;
@@ -80,24 +99,31 @@ export function createKernel(deps: KernelDeps): Kernel {
     console.error(`[browsernet/core] ${context}: ${name}${detail ? `: ${detail}` : ""}`);
   };
 
-  const advance = async (id: string, decide: Decide): Promise<Advanced> => {
+  /** `write` answers null when the purchase has moved on since it was read. */
+  const onCurrent = async (id: string, write: (row: PurchaseRow) => Promise<Advanced | null>): Promise<Advanced> => {
     for (;;) {
       const row = await store.get(id);
       if (row === null) throw new Error("the purchase does not exist");
-      const change = decide(row);
-      if (change === null) return { row, changed: false };
-      const next = await store.apply(row, change, now());
-      if (next === null) continue;
-      changed(id);
-      return { row: next, changed: true };
+      const advanced = await write(row);
+      if (advanced === null) continue;
+      if (advanced.changed) changed(id);
+      return advanced;
     }
   };
 
-  const persist = async (id: string, decide: Decide): Promise<Advanced> => {
+  const advance = (id: string, decide: Decide): Promise<Advanced> =>
+    onCurrent(id, async (row) => {
+      const change = decide(row);
+      if (change === null) return { row, changed: false };
+      const next = await store.apply(row, change, now());
+      return next === null ? null : { row: next, changed: true };
+    });
+
+  const untilStored = async (work: () => Promise<Advanced>): Promise<Advanced> => {
     let delay = RETRY_FIRST_MS;
     for (let attempt = 1; ; attempt++) {
       try {
-        return await advance(id, decide);
+        return await work();
       } catch (error) {
         const stopping = deps.stopping().aborted;
         if (store.closed || error instanceof CardDataError || (stopping && attempt >= RETRIES_WHILE_STOPPING)) throw error;
@@ -124,14 +150,24 @@ export function createKernel(deps: KernelDeps): Kernel {
     }
   };
 
+  const registered = new Map(deps.merchants.map((merchant) => [merchant.id, merchant]));
+  const merchant = (id: string): Merchant | null => {
+    const known = registered.get(id);
+    if (known !== undefined) return known;
+    const found = MerchantSchema.safeParse(deps.findMerchant?.(id));
+    return found.success && found.data.id === id ? found.data : null;
+  };
+
   return {
     ...deps,
     checked,
-    merchants: new Map(deps.merchants.map((merchant) => [merchant.id, merchant])),
+    merchant,
+    hurry: new Map(),
     runaways: new Set(),
     now,
     advance,
-    persist,
+    persist: (id, decide) => untilStored(() => advance(id, decide)),
+    claim: (id, decide) => untilStored(() => onCurrent(id, (row) => store.applyClaim(row, (others) => decide(row, others), now()))),
     record,
     report,
     changed,
@@ -143,19 +179,21 @@ export function createKernel(deps: KernelDeps): Kernel {
         if (forPurchase.size === 0) listeners.delete(id);
       };
     },
-    context: (purchase, merchant, signal, notes) => ({
+    context: (purchase, at, signal, notes) => ({
       purchaseId: purchase.id,
-      merchant: structuredClone(merchant),
+      merchant: structuredClone(at),
       request: structuredClone(purchase.request),
       buyer: structuredClone(deps.owner.buyer),
       order: structuredClone(purchase.order),
+      // After calling a purchase off, the owner may have bought the same thing by hand. Only the checkout itself can still say otherwise.
+      payableSince: purchase.state === "abandoned" ? null : purchase.payableSince,
       signal,
       note: notes.note,
     }),
     route(row) {
-      const merchant = deps.merchants.find((candidate) => candidate.id === row.purchase.request.merchantId);
+      const found = merchant(row.purchase.request.merchantId);
       const adapter = row.route === null ? undefined : deps.routes[row.route];
-      return merchant && adapter ? { merchant, adapter } : null;
+      return found && adapter ? { merchant: found, adapter } : null;
     },
   };
 }

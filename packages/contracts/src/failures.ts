@@ -3,6 +3,8 @@ import { z } from "zod";
 export const FAILURE_CODES = [
   "TOTAL_MISMATCH",
   "ITEM_MISMATCH",
+  /** The total is the same, but the address, the delivery or what the merchant wants the buyer to know is not. */
+  "TERMS_CHANGED",
   "OVER_CAP",
   "MERCHANT_NOT_ALLOWED",
   "PAYMENT_ORIGIN_NOT_ALLOWED",
@@ -21,6 +23,8 @@ export const FAILURE_CODES = [
   "MERCHANT_ERROR",
   "PROTOCOL_ERROR",
   "NO_ORDER_FOUND",
+  /** The owner's store account is not connected, or has no address to deliver to. */
+  "ACCOUNT_NOT_READY",
   "INTERNAL",
 ] as const;
 export const FailureCodeSchema = z.enum(FAILURE_CODES);
@@ -39,6 +43,10 @@ export const FailureSchema = z.object({
 export type Failure = z.infer<typeof FailureSchema>;
 
 export const HANDOFF_REASONS = [
+  /** Everything is checked, and the owner pays on the merchant's own page. */
+  "OWNER_PAYMENT",
+  /** The page where the owner could pay is gone, and no order is known. Only the owner can say whether they paid. */
+  "CHECKOUT_OVER",
   /** The issuer wants the owner to authenticate. */
   "THREE_DS_REQUIRED",
   /** The merchant wants the buyer to finish in its own UI (UCP requires_escalation). */

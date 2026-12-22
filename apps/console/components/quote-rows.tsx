@@ -1,15 +1,33 @@
-import { formatMoney, type Purchase } from "@browsernet/contracts";
+import { formatMoney, type Purchase, type Totals } from "@browsernet/contracts";
 import Link from "next/link";
 import { ROUTE_COPY } from "../lib/copy.ts";
-import { cautionCopy } from "../lib/purchases.ts";
+import { cautionCopy, requestedItem } from "../lib/purchases.ts";
+import { PRODUCT_IMAGE_HOST } from "../lib/security-headers.ts";
 import { plainText, safeLink } from "../lib/text.ts";
+import { ExternalLink } from "./external-link.tsx";
+import { MerchantMarkdown } from "./merchant-markdown.tsx";
 import { Row } from "./sheet.tsx";
 
+function chargesOf({ shipping, tax, discount }: Totals): { label: string; amount: number }[] {
+  return [{ label: "Shipping", amount: shipping }, { label: "Tax", amount: tax }, ...(discount > 0 ? [{ label: "Discount", amount: -discount }] : [])];
+}
+
+/** Pictures are only loaded from the one place that the content security policy allows. */
+function ProductImage({ url }: { url: string | undefined }) {
+  const link = safeLink(url);
+  if (link?.host !== PRODUCT_IMAGE_HOST) return null;
+  // The title is right beside it, so the picture has nothing to add for a screen reader.
+  return <img className="product-image" src={link.href} alt="" width={72} height={72} loading="lazy" referrerPolicy="no-referrer" />;
+}
+
 /** The quote as the owner approves it: who gets paid, for what, how the total is made up, and why. */
-export function QuoteRows({ purchase }: { purchase: Purchase }) {
-  const { quote, request } = purchase;
+export function QuoteRows({ purchase, agent }: { purchase: Purchase; agent: string }) {
+  const { quote, request, review } = purchase;
   const merchant = plainText(purchase.merchantName, 120);
   const money = (amount: number) => (quote ? formatMoney(amount, quote.currency) : "");
+
+  // The store's own words for its charges, when it gave them.
+  const charges = review?.charges ?? (quote ? chargesOf(quote.totals) : []);
 
   // Advice for a decision. Once that is made, a list of old doubts would only confuse.
   const cautions = purchase.state === "awaiting_approval" ? purchase.cautions.map((caution) => cautionCopy(caution, purchase.merchantName)) : [];
@@ -34,6 +52,7 @@ export function QuoteRows({ purchase }: { purchase: Purchase }) {
             {safeLink(quote.merchantOrigin)?.host}. {ROUTE_COPY[quote.route]}.
           </p>
         )}
+        <ExternalLink url={review?.productUrl}>See it at the store</ExternalLink>
       </Row>
 
       <Row label="Items">
@@ -44,13 +63,15 @@ export function QuoteRows({ purchase }: { purchase: Purchase }) {
               {quote.lines.map((line, index) => (
                 <tr key={`${line.sku}-${index}`}>
                   <th scope="row">
-                    <span className="lead">
-                      {line.quantity} × <bdi>{plainText(line.title, 200)}</bdi>
-                    </span>
-                    <span className="note">
-                      {plainText(line.sku, 64)}
-                      {line.quantity > 1 && `, ${money(line.unitPrice)} each`}
-                    </span>
+                    <div className="item">
+                      <ProductImage url={line.imageUrl} />
+                      <div>
+                        <span className="lead">
+                          {line.quantity} × <bdi>{plainText(line.title, 200)}</bdi>
+                        </span>
+                        <span className="note">{[quote.route === "shop" ? null : plainText(line.sku, 64), line.quantity > 1 ? `${money(line.unitPrice)} each` : null].filter(Boolean).join(", ")}</span>
+                      </div>
+                    </div>
                   </th>
                   <td>{money(line.unitPrice * line.quantity)}</td>
                 </tr>
@@ -60,7 +81,7 @@ export function QuoteRows({ purchase }: { purchase: Purchase }) {
         ) : (
           <>
             <p className="lead">
-              {request.quantity} × {request.sku}
+              {requestedItem(request)}
             </p>
             <p className="note">The agent asked for this item. There is no price from the merchant.</p>
           </>
@@ -76,20 +97,14 @@ export function QuoteRows({ purchase }: { purchase: Purchase }) {
                 <th scope="row">Subtotal</th>
                 <td>{money(quote.totals.subtotal)}</td>
               </tr>
-              <tr>
-                <th scope="row">Shipping</th>
-                <td>{money(quote.totals.shipping)}</td>
-              </tr>
-              <tr>
-                <th scope="row">Tax</th>
-                <td>{money(quote.totals.tax)}</td>
-              </tr>
-              {quote.totals.discount > 0 && (
-                <tr>
-                  <th scope="row">Discount</th>
-                  <td>−{money(quote.totals.discount)}</td>
+              {charges.map(({ label, amount }, index) => (
+                <tr key={`${label}-${index}`}>
+                  <th scope="row">
+                    <bdi>{plainText(label, 120)}</bdi>
+                  </th>
+                  <td>{amount < 0 ? `−${money(-amount)}` : money(amount)}</td>
                 </tr>
-              )}
+              ))}
               <tr className="total">
                 <th scope="row">Total</th>
                 <td>{money(quote.totals.total)}</td>
@@ -99,12 +114,43 @@ export function QuoteRows({ purchase }: { purchase: Purchase }) {
         </Row>
       )}
 
+      {review?.shipTo && (
+        <Row label="Delivery">
+          <p className="lead">
+            <bdi>{plainText(review.shipTo, 400)}</bdi>
+          </p>
+          {review.delivery && (
+            <p>
+              <bdi>{plainText([review.delivery.name, review.delivery.detail].filter(Boolean).join(". "), 500)}</bdi>
+            </p>
+          )}
+        </Row>
+      )}
+
+      {review !== null && (review.summary !== null || review.notices.length > 0 || review.policies.length > 0) && (
+        <Row label="The store says">
+          {review.notices.map((notice, index) => (
+            <MerchantMarkdown key={index}>{notice}</MerchantMarkdown>
+          ))}
+          {review.summary !== null && <MerchantMarkdown>{review.summary}</MerchantMarkdown>}
+          {review.policies.length > 0 && (
+            <ul className="links">
+              {review.policies.map(({ title, url }) => (
+                <li key={url}>
+                  <ExternalLink url={url}>{plainText(title, 120)}</ExternalLink>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Row>
+      )}
+
       <Row label="Agent’s claim">
         <blockquote>
           <bdi>{plainText(request.reason)}</bdi>
         </blockquote>
         <p className="note">
-          Written by the agent <bdi>{plainText(purchase.agentId, 80)}</bdi>. BrowserNet has not checked it.
+          Written by the agent <bdi>{plainText(agent, 80)}</bdi>. BrowserNet has not checked it.
           {quote && ` The agent asked to spend at most ${money(request.maxTotal)}.`}
         </p>
       </Row>

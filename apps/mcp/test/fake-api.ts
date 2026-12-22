@@ -1,6 +1,6 @@
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Purchase, Quote, Receipt } from "@browsernet/contracts";
+import type { Product, Purchase, Quote, Receipt } from "@browsernet/contracts";
 import { onTestFinished } from "vitest";
 
 export const AGENT_KEY = "agent-key-for-tests";
@@ -17,6 +17,15 @@ export const QUOTE: Quote = {
   expiresAt: "2026-12-21T12:15:00.000Z",
 };
 
+export const PRODUCT: Product = {
+  id: "p1",
+  title: "Wool socks",
+  description: "Warm.",
+  rating: { value: 4.5, scale: 5, count: 12 },
+  choices: [{ name: "Size", values: [{ label: "M", available: true }, { label: "L", available: false }] }],
+  offers: [{ merchantId: "socks.myshopify.com", merchantName: "Socks", sku: "gid://shopify/ProductVariant/1", options: [{ name: "Size", label: "M" }], price: 999, currency: "USD", available: true, condition: "new", url: "https://socks.example/p", imageUrl: null }],
+};
+
 export const ORDER = { id: "ord_1", permalinkUrl: "http://localhost:4300/orders/ord_1", status: "placed", total: 5036, currency: "USD", refunded: 0 } as const;
 
 export function purchase(overrides: Partial<Purchase> = {}): Purchase {
@@ -28,12 +37,17 @@ export function purchase(overrides: Partial<Purchase> = {}): Purchase {
     request: { merchantId: "sandbox-store", sku: "BN-OK", quantity: 1, maxTotal: 6000, reason: "The owner asked for it" },
     merchantName: "Sandbox Store",
     quote: QUOTE,
+    payer: "browsernet",
     quoteHash: "c".repeat(64),
     approval: null,
     walletApprovalUrl: null,
     walletMaxCharge: null,
     orderCheckedAt: null,
+    candidates: [],
+    payableSince: null,
+    payableUntil: null,
     cautions: [],
+    review: null,
     card: null,
     order: null,
     failure: null,

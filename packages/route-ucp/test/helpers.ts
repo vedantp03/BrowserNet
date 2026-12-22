@@ -40,6 +40,7 @@ export function createContext(merchant: Merchant, overrides: Partial<RouteContex
     request: { merchantId: merchant.id, sku: "SKU-1", quantity: 1, maxTotal: 10_000, reason: "A gift" },
     buyer,
     order: null,
+    payableSince: null,
     signal: new AbortController().signal,
     note: (type, data) => notes.push({ type, data }),
     ...overrides,
@@ -93,6 +94,9 @@ export function createHooks(quote: Quote, merchant: Merchant, overrides: Partial
       committed.push({ observed, routeState: JSON.parse(JSON.stringify(routeState)) as RouteState });
       if (overrides.commitSubmit) return overrides.commitSubmit(observed, routeState);
       check(observed);
+    },
+    async confirmHandoff() {
+      throw new Error("BrowserNet pays at this merchant");
     },
   };
 }

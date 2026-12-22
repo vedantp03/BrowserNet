@@ -4,15 +4,16 @@ import { notFound } from "next/navigation";
 import { DecisionPanel } from "@/components/decision-panel.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
 import { FailureSheet, HandoffSheet, OrderSheet, WalletStep } from "@/components/outcome.tsx";
+import { CheckoutOver, OrderChoice } from "@/components/order-choice.tsx";
+import { PayStep } from "@/components/pay-step.tsx";
 import { ProblemPage } from "@/components/problem.tsx";
 import { QuoteRows } from "@/components/quote-rows.tsx";
 import { Row, Sheet } from "@/components/sheet.tsx";
 import { StateMark } from "@/components/state-mark.tsx";
 import { Timeline } from "@/components/timeline.tsx";
 import { PurchaseIdSchema } from "@/lib/api.ts";
-import { FAILURE_COPY, STATE_COPY } from "@/lib/copy.ts";
-import { amountOf, headline, inProgress, mayChange, paymentFact, versionOf } from "@/lib/purchases.ts";
-import { connect, loadPurchase } from "@/lib/server.ts";
+import { amountOf, explanation, headline, inProgress, isToPay, mayChange, paymentFact, versionOf } from "@/lib/purchases.ts";
+import { agentName, connect, loadPurchase } from "@/lib/server.ts";
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -49,7 +50,9 @@ export default async function PurchasePage({ params }: Props) {
   const receipt = order ? await loadReceipt(purchase.id) : null;
   const amount = amountOf(purchase);
   const deciding = state === "awaiting_approval" && quote !== null && quoteHash !== null && amount !== null;
-  const sentence = state === "failed" && failure ? FAILURE_COPY[failure.code].sentence : STATE_COPY[state].sentence;
+  const toPay = isToPay(purchase);
+  const checkoutOver = state === "handed_off" && handoff?.reason === "CHECKOUT_OVER";
+  const agent = await agentName(purchase.agentId);
 
   return (
     <>
@@ -60,7 +63,7 @@ export default async function PurchasePage({ params }: Props) {
       <header className="page-head" id={STATUS_ID} tabIndex={-1} aria-live="polite">
         <StateMark state={state} />
         <h1>{headline(purchase)}</h1>
-        <p className="lede">{sentence}</p>
+        <p className="lede">{explanation(purchase)}</p>
       </header>
 
       {audit && !audit.intact && (
@@ -70,7 +73,10 @@ export default async function PurchasePage({ params }: Props) {
         </p>
       )}
       {purchase.walletApprovalUrl !== null && <WalletStep url={purchase.walletApprovalUrl} purchase={purchase} />}
-      {state === "handed_off" && handoff && <HandoffSheet purchase={purchase} handoff={handoff} />}
+      {/* When the payment page is gone, an order that was found is the first thing to look at. */}
+      {checkoutOver && <OrderChoice purchase={purchase} />}
+      {state === "handed_off" && handoff && (toPay ? <PayStep purchase={purchase} handoff={handoff} /> : checkoutOver ? <CheckoutOver purchase={purchase} /> : <HandoffSheet purchase={purchase} handoff={handoff} />)}
+      {toPay && <OrderChoice purchase={purchase} />}
       {state === "failed" && failure && <FailureSheet purchase={purchase} failure={failure} />}
       {state === "abandoned" && (
         <Sheet>
@@ -86,7 +92,7 @@ export default async function PurchasePage({ params }: Props) {
           {quote ? "The quote" : "The request"}
         </h2>
         <Sheet {...(deciding && { tone: "asks" as const })}>
-          <QuoteRows purchase={purchase} />
+          <QuoteRows purchase={purchase} agent={agent} />
           {deciding && (
             <Row label="Your decision">
               <DecisionPanel
@@ -96,6 +102,7 @@ export default async function PurchasePage({ params }: Props) {
                 expiresAt={quote.expiresAt}
                 now={Date.now()}
                 statusId={STATUS_ID}
+                ownerPays={purchase.payer === "owner"}
               />
             </Row>
           )}

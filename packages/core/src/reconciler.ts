@@ -1,14 +1,21 @@
 import type { InspectResult, Order, Shipment } from "@browsernet/contracts";
 import { runBounded, sleep } from "./async.ts";
 import type { NewEvent } from "./audit.ts";
-import { createNotes, isIn, type Kernel } from "./kernel.ts";
-import { cleanFailure, cleanHandoff, cleanOrder, failed, handedOff, ordered } from "./outcomes.ts";
+import { holderOf, weigh } from "./claims.ts";
+import { createNotes, isIn, type Advanced, type Kernel } from "./kernel.ts";
+import { cleanCandidates, cleanFailure, cleanHandoff, cleanOrder, failed, handedOff, ordered } from "./outcomes.ts";
 import type { Change, PurchaseRow } from "./store.ts";
 import { cleanText, describeError, maskCardNumbers } from "./text.ts";
 
 const ABORT_GRACE_MS = 2_000;
 /** An order is looked at again after a tenth of its age, so news is late by a tenth at most until the longest interval applies. */
 const WATCH_AGE_SHARE = 0.1;
+
+/** The least time between two looks at one purchase, however often the owner asks. Order histories do not like to be polled. */
+const ASKED_LOOK_MS = 5_000;
+const ASKED_ORDER_LOOK_MS = 60_000;
+/** How long a purchase that was called off is still watched, in case the owner had paid just before. */
+const ABANDONED_WATCH_MS = 7 * 24 * 60 * 60_000;
 
 type Seen = InspectResult | { kind: "error"; detail: string };
 
@@ -33,6 +40,7 @@ async function inspect(kernel: Kernel, row: PurchaseRow, timeoutMs: number): Pro
   }
 
   const result = run.settled.value;
+  const candidates = "candidates" in result && result.candidates !== undefined ? { candidates: cleanCandidates(result.candidates, purchase, merchant) } : {};
   switch (result.kind) {
     case "order": {
       const order = cleanOrder(result.order, purchase, merchant);
@@ -44,8 +52,10 @@ async function inspect(kernel: Kernel, row: PurchaseRow, timeoutMs: number): Pro
       // An execute call that ignored its abort could still submit, and an aborted look saw too little.
       const conclusive = result.conclusive === true && run.aborted === null && !kernel.runaways.has(purchase.id);
       const failure = result.failure === undefined ? {} : { failure: cleanFailure(result.failure, purchase) };
-      return { kind: "none", conclusive, detail: cleanText(String(result.detail), 300), ...failure };
+      return { kind: "none", conclusive, detail: cleanText(String(result.detail), 300), ...failure, ...candidates };
     }
+    case "closed":
+      return { kind: "closed", detail: cleanText(String(result.detail), 300), unpaid: result.unpaid === true && run.aborted === null, ...candidates };
     default:
       return { kind: "error", detail: "the inspection result could not be read" };
   }
@@ -108,6 +118,10 @@ function updateOrder(known: Order, seen: Order, state: "confirmed" | "cancelled"
   const events: NewEvent[] = [];
   const order: Order = { ...known, refunded: seen.refunded };
   if (seen.refunded !== known.refunded) events.push({ actor: "merchant", type: "order.refunded", data });
+  if (seen.label !== undefined && known.label === undefined) {
+    order.label = seen.label;
+    events.push({ actor: "merchant", type: "order.number", data: { orderId: data.orderId, number: seen.label } });
+  }
   // A merchant that stops mentioning a parcel has not taken it back.
   if (seen.shipment !== undefined && !sameShipment(known.shipment, seen.shipment)) {
     order.shipment = seen.shipment;
@@ -127,6 +141,38 @@ function updateOrder(known: Order, seen: Order, state: "confirmed" | "cancelled"
   return events.length === 0 ? null : { fields: { order }, events };
 }
 
+/** What a look means for a purchase that the owner pays for. */
+function ownerPaidChange(kernel: Kernel, current: PurchaseRow, seen: Seen, others: PurchaseRow[]): Change | null {
+  const { state, order } = current.purchase;
+  if (order !== null) {
+    // An order without a number was found again by comparing, which can end at somebody else's.
+    if (seen.kind === "order" && order.label === undefined && holderOf({ ...seen.order, id: order.id }, others) !== undefined) return null;
+    return lateChange(current, seen);
+  }
+  if (state !== "handed_off" && state !== "abandoned") return null;
+  if (seen.kind === "order") {
+    // The checkout itself names this order, so whoever else has it was given it by mistake.
+    const change = ordered(seen.order, current.purchase, "inspect");
+    const holder = holderOf(seen.order, others);
+    const twice: NewEvent[] = holder === undefined ? [] : [{ actor: "system", type: "policy.order_claimed_twice", data: { orderId: maskCardNumbers(seen.order.id), purchaseId: holder.purchase.id } }];
+    return { ...change, events: [...(change.events ?? []), ...twice] };
+  }
+  if (state === "abandoned" || (seen.kind !== "none" && seen.kind !== "closed")) return null;
+  const closed = seen.kind === "closed" ? { detail: seen.detail, unpaid: seen.unpaid } : null;
+  return weigh(current, { candidates: seen.candidates, closed }, others, { at: kernel.clock(), graceMs: kernel.timing.closedCheckoutGraceMs });
+}
+
+function record(kernel: Kernel, { purchase }: PurchaseRow, seen: Seen): Promise<Advanced> {
+  if (purchase.payer === "owner") return kernel.claim(purchase.id, (current, others) => ownerPaidChange(kernel, current, seen, others));
+  return kernel.persist(purchase.id, (current) => lateChange(current, seen));
+}
+
+/** One look right now, for an owner who is about to call the purchase off. The purchase as it is after that. */
+export async function lookOnce(kernel: Kernel, row: PurchaseRow, timeoutMs: number): Promise<PurchaseRow> {
+  const seen = await inspect(kernel, row, timeoutMs);
+  return (await record(kernel, row, seen)).row;
+}
+
 function lateChange(current: PurchaseRow, seen: Seen): Change | null {
   const { state, order, handoff } = current.purchase;
   if (state === "handed_off") {
@@ -141,6 +187,7 @@ function lateChange(current: PurchaseRow, seen: Seen): Change | null {
 
 /** Whether something can still change at the merchant. A cancelled order is watched until its refund is complete. */
 function worthWatching({ purchase }: PurchaseRow): boolean {
+  if (purchase.state === "abandoned") return purchase.payableSince !== null;
   if (purchase.state === "handed_off" || purchase.state === "confirmed") return true;
   return purchase.state === "cancelled" && purchase.order !== null && purchase.order.refunded < purchase.order.total;
 }
@@ -150,6 +197,14 @@ function worthWatching({ purchase }: PurchaseRow): boolean {
  * After a restart it carries on from the last answer, so an order that is overdue is looked at right away.
  */
 export async function watch(kernel: Kernel, first: PurchaseRow): Promise<void> {
+  try {
+    await follow(kernel, first);
+  } finally {
+    kernel.hurry.delete(first.purchase.id);
+  }
+}
+
+async function follow(kernel: Kernel, first: PurchaseRow): Promise<void> {
   const { id } = first.purchase;
   const { orderWatchIntervalMs, orderWatchMaxIntervalMs, orderWatchForMs, quoteTimeoutMs, reconcileInitialMs } = kernel.timing;
   const stopping = kernel.stopping();
@@ -157,18 +212,32 @@ export async function watch(kernel: Kernel, first: PurchaseRow): Promise<void> {
   let row = first;
   let lastLook = Date.parse(first.purchase.orderCheckedAt ?? "") || settledAt;
   let otherOrderSeen = false;
-  let handedOffJustNow = isIn(first, "handed_off");
+  /** What makes the next look come before its regular time. */
+  let early: "handed_off" | "asked" | null = isIn(first, "handed_off") ? "handed_off" : null;
+  const { checkoutMs, orderMs } = kernel.route(first)?.adapter.inspectEvery ?? { checkoutMs: 0, orderMs: 0 };
 
   while (worthWatching(row) && kernel.route(row) !== null) {
     const now = kernel.clock().getTime();
     const age = now - Date.parse(row.purchase.settledAt ?? row.purchase.updatedAt);
-    if (age >= orderWatchForMs && !isIn(row, "handed_off")) return;
-    const interval = Math.max(orderWatchIntervalMs, Math.min(age * WATCH_AGE_SHARE, orderWatchMaxIntervalMs));
-    const due = handedOffJustNow ? Math.min(reconcileInitialMs, interval) : lastLook + interval - now;
+    if (age >= (isIn(row, "abandoned") ? Math.min(ABANDONED_WATCH_MS, orderWatchForMs) : orderWatchForMs) && !isIn(row, "handed_off")) return;
+    const least = Math.max(orderWatchIntervalMs, row.purchase.order === null ? checkoutMs : orderMs);
+    const interval = Math.max(least, Math.min(age * WATCH_AGE_SHARE, orderWatchMaxIntervalMs));
+    const due = early === "handed_off" ? Math.min(reconcileInitialMs, interval) : lastLook + (early === "asked" ? Math.min(interval, row.purchase.order === null ? ASKED_LOOK_MS : ASKED_ORDER_LOOK_MS) : interval) - now;
+    const sooner = new AbortController();
+    // Stays in place during the look that follows, so that a request made then moves up the next one.
+    kernel.hurry.set(id, () => {
+      if (early !== null) return;
+      early = "asked";
+      sooner.abort();
+    });
     // Never without a pause, and never longer than one interval, whatever the clock does in between.
-    await sleep(Math.max(Math.min(orderWatchIntervalMs, reconcileInitialMs), Math.min(due, interval)), stopping);
+    await sleep(Math.max(Math.min(orderWatchIntervalMs, reconcileInitialMs), Math.min(due, interval)), AbortSignal.any([stopping, sooner.signal]));
     if (stopping.aborted) return;
-    handedOffJustNow = false;
+    if (sooner.signal.aborted) continue;
+    early = null;
+    // The owner may have decided something during the pause.
+    row = (await kernel.store.get(id)) ?? row;
+    if (!worthWatching(row)) return;
 
     const seen = await inspect(kernel, row, quoteTimeoutMs);
     if (stopping.aborted) return;
@@ -177,8 +246,9 @@ export async function watch(kernel: Kernel, first: PurchaseRow): Promise<void> {
       otherOrderSeen = true;
       await kernel.record(id, [{ actor: "system", type: "policy.unexpected_order", data: { orderId: maskCardNumbers(seen.order.id), total: seen.order.total } }]);
     }
-    const { row: next, changed } = await kernel.persist(id, (current) => lateChange(current, seen));
+    const { row: next, changed } = await record(kernel, row, seen);
     row = next;
+    if (isIn(row, "abandoned") && seen.kind === "closed") return;
     if (!changed && seen.kind === "order" && seen.order.id === row.purchase.order?.id) await kernel.checked(id);
   }
 }

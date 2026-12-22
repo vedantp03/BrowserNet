@@ -1,5 +1,7 @@
 import "server-only";
-import type { Purchase } from "@browsernet/contracts";
+import type { AgentConnection, AppInfo, ConnectRequest, Purchase, StoreAccountStatus } from "@browsernet/contracts";
+import { isConsoleLogin } from "@browsernet/contracts/console-key";
+import { headers } from "next/headers";
 import { cache } from "react";
 import { type Audit, createOwnerApi, type OwnerApi } from "./api.ts";
 import { loadConfig } from "./config.ts";
@@ -11,9 +13,12 @@ export type Loaded<T> = { ok: true; data: T } | { ok: false; problem: Problem };
 export const FINISHED_LIMIT = 50;
 const OPEN_LIMIT = 200;
 
+/** The only way to the API. The proxy has checked the password already, but nothing may depend on the proxy alone. */
 export const connect = cache(async (): Promise<{ ok: true; api: OwnerApi } | { ok: false; problem: Problem }> => {
   const loaded = await loadConfig(process.env, process.cwd());
-  return loaded.ok ? { ok: true, api: createOwnerApi(loaded.config) } : loaded;
+  if (!loaded.ok) return loaded;
+  if (!isConsoleLogin((await headers()).get("authorization"), loaded.config.ownerToken.reveal())) return { ok: false, problem: { kind: "locked" } };
+  return { ok: true, api: createOwnerApi(loaded.config) };
 });
 
 /** Open purchases are asked for on their own, so a long history can never push one out of view. */
@@ -36,3 +41,32 @@ export const loadPurchase = cache(async (id: string): Promise<Loaded<{ purchase:
   if (!purchase.ok) return purchase;
   return { ok: true, data: { purchase: purchase.data, audit: audit.ok ? audit.data : null } };
 });
+
+export const loadInfo = cache(async (): Promise<Loaded<AppInfo>> => {
+  const connection = await connect();
+  return connection.ok ? connection.api.info() : connection;
+});
+
+export const loadAgents = cache(async (): Promise<Loaded<AgentConnection[]>> => {
+  const connection = await connect();
+  return connection.ok ? connection.api.agents() : connection;
+});
+
+/** Null when the stores need no account of the owner's. */
+export const loadStoreAccount = cache(async (): Promise<Loaded<StoreAccountStatus | null>> => {
+  const [connection, info] = await Promise.all([connect(), loadInfo()]);
+  if (!connection.ok) return connection;
+  if (!info.ok) return info;
+  return info.data.hasStoreAccount ? connection.api.storeAccount() : { ok: true, data: null };
+});
+
+export const loadConnectRequest = cache(async (id: string): Promise<Loaded<ConnectRequest>> => {
+  const connection = await connect();
+  return connection.ok ? connection.api.connectRequest(id) : connection;
+});
+
+/** The name that the owner gave an agent. Its ID stands in for one that is not on the list. */
+export async function agentName(id: string): Promise<string> {
+  const agents = await loadAgents();
+  return (agents.ok ? agents.data.find((agent) => agent.id === id)?.name : undefined) ?? id;
+}

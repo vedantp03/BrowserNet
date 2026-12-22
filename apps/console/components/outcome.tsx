@@ -160,7 +160,7 @@ export function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt:
       )}
       <Row label="Order">
         <p className="lead">
-          <bdi>{plainText(order.id, 120)}</bdi>
+          <bdi>{plainText(order.label ?? order.id, 120)}</bdi>
         </p>
         <ExternalLink url={order.permalinkUrl}>Open the order page</ExternalLink>
         {purchase.orderCheckedAt && <p className="note">BrowserNet last checked it with the merchant on {formatDayTime(purchase.orderCheckedAt)}.</p>}

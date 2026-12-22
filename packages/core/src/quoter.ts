@@ -1,18 +1,33 @@
-import { CheckoutHalt, LineSchema, quoteHash, QuoteSchema, TotalsSchema, type Caution, type Failure, type Quote, type RouteKind, type RouteState } from "@browsernet/contracts";
+import {
+  CautionSchema,
+  CheckoutHalt,
+  LineSchema,
+  quoteHash,
+  QuoteSchema,
+  ReviewSchema,
+  TotalsSchema,
+  type Caution,
+  type Failure,
+  type Merchant,
+  type Quote,
+  type QuoteResult,
+  type RouteKind,
+  type RouteState,
+} from "@browsernet/contracts";
 import { z } from "zod";
 import { runBounded } from "./async.ts";
 import { createNotes, isIn, type Kernel } from "./kernel.ts";
-import { cleanFailure, failed, PlausibleMoneySchema } from "./outcomes.ts";
-import { checkQuote, DAY_MS } from "./policy.ts";
+import { cleanFailure, cleanReview, failed, PlausibleMoneySchema } from "./outcomes.ts";
+import { allowsMerchant, checkQuote, DAY_MS } from "./policy.ts";
 import { storableRouteState, type Change, type PurchaseRow } from "./store.ts";
-import { CardDataError, cleanText, describeError } from "./text.ts";
+import { CardDataError, cleanText, cleanUrl, describeError } from "./text.ts";
 
 const ABORT_GRACE_MS = 2_000;
 const SIMILAR_DAYS = 7;
 const MERCHANT_RECORD_DAYS = 90;
 /** Titles are cleaned and shortened by core, so an odd one is no reason to refuse the quote. */
 const LooseQuoteSchema = QuoteSchema.extend({
-  lines: z.array(LineSchema.extend({ title: z.string() })).min(1),
+  lines: z.array(LineSchema.extend({ title: z.string(), imageUrl: z.string().optional() })).min(1),
   totals: TotalsSchema.extend({ total: PlausibleMoneySchema }),
 });
 
@@ -25,8 +40,8 @@ export async function quoteDraft(kernel: Kernel, row: PurchaseRow, stop: AbortSi
 async function findQuote(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): Promise<Change | null> {
   const { purchase } = row;
   const { request } = purchase;
-  const merchant = kernel.merchants.get(request.merchantId);
-  if (merchant === undefined || !kernel.policy.allowedMerchants.includes(merchant.id)) {
+  const merchant = kernel.merchant(request.merchantId);
+  if (merchant === null || !allowsMerchant(kernel.policy, merchant)) {
     return failed({ code: "MERCHANT_NOT_ALLOWED", message: "The owner has not allowed purchases from this merchant." });
   }
 
@@ -57,17 +72,23 @@ async function findQuote(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): P
     }
     const result = run.settled.value;
     if (result.kind === "failed") return failed(cleanFailure(result.failure, purchase));
-    if (result.kind === "quoted") return acceptQuote(kernel, row, route, result.quote, result.routeState);
+    if (result.kind === "quoted") return acceptQuote(kernel, row, merchant, route, result);
     await kernel.record(purchase.id, [{ actor: "system", type: "quote.route_unsupported", data: { route, detail: cleanText(String(result.detail), 300) } }]);
   }
   return failed({ code: "MERCHANT_ERROR", message: "None of the checkout routes BrowserNet has work with this merchant." });
 }
 
-async function acceptQuote(kernel: Kernel, row: PurchaseRow, route: RouteKind, raw: Quote, rawState: RouteState): Promise<Change> {
+type Quoted = Extract<QuoteResult, { kind: "quoted" }>;
+
+async function acceptQuote(kernel: Kernel, row: PurchaseRow, merchant: Merchant, route: RouteKind, result: Quoted): Promise<Change> {
   const { request } = row.purchase;
-  const merchant = kernel.merchants.get(request.merchantId);
-  const parsed = LooseQuoteSchema.safeParse(raw);
-  if (merchant === undefined || !parsed.success) return failed({ code: "PROTOCOL_ERROR", message: "The merchant's quote could not be read." });
+  const parsed = LooseQuoteSchema.safeParse(result.quote);
+  const extras = z.object({ review: ReviewSchema.nullable().default(null), cautions: z.array(CautionSchema).default([]) }).safeParse(result);
+  if (!parsed.success || !extras.success) return failed({ code: "PROTOCOL_ERROR", message: "The merchant's quote could not be read." });
+  const review = extras.data.review === null ? null : cleanReview(extras.data.review);
+  if (review === null && extras.data.review !== null) {
+    return failed({ code: "PROTOCOL_ERROR", message: "The merchant requires a notice that BrowserNet cannot show in full." });
+  }
 
   // The adapter's clock and ours can differ, so only the length of its validity is taken from it.
   const validFor = Math.min(kernel.timing.quoteTtlMs, Date.parse(parsed.data.expiresAt) - Date.parse(parsed.data.quotedAt));
@@ -75,18 +96,21 @@ async function acceptQuote(kernel: Kernel, row: PurchaseRow, route: RouteKind, r
   const quotedAt = kernel.clock();
   const quote: Quote = {
     ...parsed.data,
-    lines: parsed.data.lines.map((line) => ({ ...line, sku: cleanText(line.sku, 64) || "unknown", title: cleanText(line.title, 200) || request.sku })),
+    lines: parsed.data.lines.map(({ imageUrl, ...line }) => {
+      const image = imageUrl === undefined ? null : cleanUrl(imageUrl, null);
+      return { ...line, sku: cleanText(line.sku, 128) || "unknown", title: cleanText(line.title, 200) || request.sku, ...(image === null ? {} : { imageUrl: image }) };
+    }),
     quotedAt: quotedAt.toISOString(),
     expiresAt: new Date(quotedAt.getTime() + validFor).toISOString(),
   };
 
-  const spentToday = await kernel.store.spentSince(new Date(quotedAt.getTime() - DAY_MS).toISOString());
+  const spentToday = await kernel.store.spentSince(kernel.policy.currency, new Date(quotedAt.getTime() - DAY_MS).toISOString());
   const problem = checkQuote({ quote, route, request, merchant, policy: kernel.policy, spentToday });
   if (problem !== null) return failed(safeText(problem));
 
   let routeState: RouteState;
   try {
-    routeState = storableRouteState(rawState);
+    routeState = storableRouteState(result.routeState);
   } catch (error) {
     const type = error instanceof CardDataError ? "security.card_data_rejected" : "adapter.error";
     return failed(
@@ -95,11 +119,12 @@ async function acceptQuote(kernel: Kernel, row: PurchaseRow, route: RouteKind, r
     );
   }
   const hash = quoteHash(quote);
-  const cautions = await findCautions(kernel, row);
+  const cautions = [...(await findCautions(kernel, row)), ...extras.data.cautions];
+  const merchantName = result.merchantName === undefined ? "" : cleanText(result.merchantName, 80);
   return {
     to: "quoted",
     actor: "merchant",
-    fields: { quote, quoteHash: hash, cautions },
+    fields: { quote, quoteHash: hash, cautions, review, ...(merchantName === "" ? {} : { merchantName }) },
     data: { route, quoteHash: hash, total: quote.totals.total, currency: quote.currency, ...(cautions.length > 0 && { cautions: cautions.map(({ code }) => code) }) },
     route,
     routeState,

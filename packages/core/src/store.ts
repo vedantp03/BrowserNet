@@ -69,18 +69,23 @@ END
 $$;
 CREATE OR REPLACE TRIGGER audit_events_append_only BEFORE UPDATE OR DELETE ON audit_events
   FOR EACH ROW EXECUTE FUNCTION browsernet_append_only();
+CREATE OR REPLACE TRIGGER audit_events_keep BEFORE TRUNCATE ON audit_events
+  FOR EACH STATEMENT EXECUTE FUNCTION browsernet_append_only();
 `;
 
 /** First key of every advisory lock core takes, so that other users of the database do not collide with it. */
 const LOCK_SPACE = 4207;
 const LOCK_SCHEMA = 1;
 const LOCK_APPROVALS = 2;
+const LOCK_ORDERS = 3;
+/** Its second key is the agent. */
+const LOCK_SPACE_AGENTS = 4208;
 
 /** Purchases whose approved total counts against the daily cap. */
 const COUNTED_STATES: readonly PurchaseState[] = ["approved", "paying", "submitted", "handed_off", "confirmed"];
 
-/** States in which the owner has the item, may have it, or is about to buy it. */
-const MAYBE_BOUGHT_STATES: readonly PurchaseState[] = ["awaiting_approval", "approved", "paying", "submitted", "handed_off", "confirmed"];
+/** States in which the owner has the item, may have it, or is about to buy it. Requests made at the same moment count too. */
+const MAYBE_BOUGHT_STATES: readonly PurchaseState[] = ["draft", "quoted", "awaiting_approval", "approved", "paying", "submitted", "handed_off", "confirmed"];
 
 type Param = string | number | boolean | null;
 
@@ -106,7 +111,7 @@ export interface PurchaseRow {
   auditHead: ChainHead;
 }
 
-type PurchaseFields = Partial<Pick<Purchase, "quote" | "quoteHash" | "approval" | "walletApprovalUrl" | "walletMaxCharge" | "card" | "order" | "cautions" | "failure" | "handoff">>;
+type PurchaseFields = Partial<Pick<Purchase, "quote" | "quoteHash" | "approval" | "walletApprovalUrl" | "walletMaxCharge" | "card" | "order" | "candidates" | "payableUntil" | "merchantName" | "cautions" | "review" | "failure" | "handoff">>;
 
 /** One atomic step: at most one state transition, the fields that go with it, and its audit events. */
 export interface Change {
@@ -131,6 +136,12 @@ export interface NewPurchase {
   requestHash: string;
 }
 
+/** What one agent may do before the owner has to decide or time has to pass. */
+export interface AgentLimits {
+  waiting?: number | undefined;
+  recent?: { count: number; since: string } | undefined;
+}
+
 export interface HistoryQuery {
   /** The purchase that is being quoted, which does not count. */
   id: string;
@@ -152,23 +163,32 @@ export interface StateCount {
 export interface Store {
   close(): Promise<void>;
   readonly closed: boolean;
-  /** Inserts, or returns the purchase that already holds this agent's idempotency key. */
-  insert(entry: NewPurchase): Promise<{ row: PurchaseRow; created: boolean }>;
+  /**
+   * Inserts, or returns the purchase that already holds this agent's idempotency key. Throws AgentLimitError
+   * when a new one would go beyond `limits`.
+   */
+  insert(entry: NewPurchase, limits?: AgentLimits): Promise<{ row: PurchaseRow; created: boolean }>;
   get(id: string): Promise<PurchaseRow | null>;
   list(filter: { agentId?: string; states?: PurchaseState[]; limit: number }): Promise<PurchaseRow[]>;
   /** Null when the row is no longer at the state and version that `seen` was read at. */
   apply(seen: PurchaseRow, change: Change, at: string): Promise<PurchaseRow | null>;
   /** Like `apply`, but picks the change from what other approvals since `since` add up to, one approval at a time. */
-  applyApproval(seen: PurchaseRow, decide: (spent: number) => Change, since: string, at: string): Promise<PurchaseRow | null>;
-  spentSince(since: string): Promise<number>;
+  applyApproval(seen: PurchaseRow, decide: (spent: number) => Change, currency: string, since: string, at: string): Promise<PurchaseRow | null>;
+  /**
+   * Like `apply`, but picks the change knowing the merchant's other purchases that have an order or may still
+   * get one. One at a time, so that two purchases cannot both take the same order.
+   */
+  applyClaim(seen: PurchaseRow, decide: (others: PurchaseRow[]) => Change | null, at: string): Promise<{ row: PurchaseRow; changed: boolean } | null>;
+  spentSince(currency: string, since: string): Promise<number>;
   /** What the owner should know about earlier purchases before approving this one. */
   history(query: HistoryQuery): Promise<{ similar: PurchaseRow | null; orders: number; cancelled: number }>;
   /** Records that the merchant still says the same about the order. Not a change, so it leaves no audit event. */
   markChecked(id: string, at: string): Promise<void>;
   /** Adds events without touching the purchase or its version. */
   append(id: string, events: NewEvent[], at: string): Promise<void>;
-  events(id: string): Promise<{ row: PurchaseRow; events: AuditEvent[] } | null>;
-  /** Everything that still needs work, including orders confirmed or cancelled after `watchSince`. */
+  /** `complete` is false when something in the log is no longer an event at all, or the row contradicts itself. */
+  events(id: string): Promise<{ row: PurchaseRow; events: AuditEvent[]; complete: boolean } | null>;
+  /** Everything that still needs work, including what was confirmed, cancelled or abandoned after `watchSince`. */
   unfinished(watchSince: string): Promise<{ id: string; state: PurchaseState }[]>;
   expiredQuotes(now: string): Promise<string[]>;
   counts(): Promise<{ states: StateCount[]; medianApprovalToConfirmedMs: number | null }>;
@@ -178,6 +198,16 @@ export class StoreClosedError extends Error {
   constructor() {
     super("The store is closed");
     this.name = "StoreClosedError";
+  }
+}
+
+export class AgentLimitError extends Error {
+  readonly limit: keyof AgentLimits;
+
+  constructor(limit: keyof AgentLimits) {
+    super("The agent has reached its limit");
+    this.name = "AgentLimitError";
+    this.limit = limit;
   }
 }
 
@@ -222,7 +252,14 @@ const EventRowSchema = z
     at: z.string(),
     actor: z.string(),
     type: z.string(),
-    data: z.string().transform((text): unknown => JSON.parse(text)),
+    data: z.string().transform((text, ctx): unknown => {
+      try {
+        return JSON.parse(text);
+      } catch {
+        ctx.addIssue({ code: "custom", message: "not JSON" });
+        return z.NEVER;
+      }
+    }),
     prev_hash: z.string(),
     hash: z.string(),
   })
@@ -255,8 +292,12 @@ function nextPurchase(current: Purchase, change: Change, at: string): Purchase {
   next.state = change.to;
   if (change.to === "submitted") next.submittedAt = at;
   if (isSettled(change.to)) next.settledAt = at;
+  if (next.handoff?.reason === "OWNER_PAYMENT" && change.to === "handed_off") next.payableSince ??= at;
   if (change.to !== "approved") next.walletApprovalUrl = null;
-  if (change.to !== "handed_off") next.handoff = null;
+  if (change.to !== "handed_off") {
+    next.handoff = null;
+    next.candidates = [];
+  }
   return next;
 }
 
@@ -282,9 +323,29 @@ class SqlStore implements Store {
     return this.#driver;
   }
 
-  async insert({ purchase, idempotencyHash, requestHash }: NewPurchase): Promise<{ row: PurchaseRow; created: boolean }> {
+  async insert({ purchase, idempotencyHash, requestHash }: NewPurchase, { waiting, recent }: AgentLimits = {}): Promise<{ row: PurchaseRow; created: boolean }> {
     return this.#open().transaction(async (sql) => {
       const { request } = purchase;
+      const findExisting = async (): Promise<PurchaseRow | null> => {
+        const [row] = await sql.query(`SELECT ${ROW_COLUMNS} FROM purchases WHERE agent_id = $1 AND idempotency_hash = $2`, [purchase.agentId, idempotencyHash]);
+        return row === undefined ? null : RowSchema.parse(row);
+      };
+      if (waiting !== undefined || recent !== undefined) {
+        // Without the lock, requests that arrive together would not count each other.
+        await sql.query("SELECT pg_advisory_xact_lock($1::int, hashtext($2))::text AS locked", [LOCK_SPACE_AGENTS, purchase.agentId]);
+        // An answer that got lost may be asked for again, whatever the limits say.
+        const row = await findExisting();
+        if (row !== null) return { row, created: false };
+        const [counts] = await sql.query(
+          `SELECT (count(*) FILTER (WHERE state IN ('draft', 'quoted', 'awaiting_approval')))::int AS waiting,
+                  (count(*) FILTER (WHERE (body::json->>'createdAt')::timestamptz > $2::timestamptz))::int AS recent
+           FROM purchases WHERE agent_id = $1`,
+          [purchase.agentId, recent?.since ?? purchase.createdAt],
+        );
+        const used = z.object({ waiting: z.number().int(), recent: z.number().int() }).parse(counts);
+        if (waiting !== undefined && used.waiting >= waiting) throw new AgentLimitError("waiting");
+        if (recent !== undefined && used.recent >= recent.count) throw new AgentLimitError("recent");
+      }
       const [event] = chainEvents(purchase.id, { seq: 0, hash: CHAIN_START }, purchase.createdAt, [
         {
           actor: "agent",
@@ -304,11 +365,9 @@ class SqlStore implements Store {
         await writeEvents(sql, [event]);
         return { row: RowSchema.parse(inserted[0]), created: true };
       }
-      const [existing] = await sql.query(`SELECT ${ROW_COLUMNS} FROM purchases WHERE agent_id = $1 AND idempotency_hash = $2`, [
-        purchase.agentId,
-        idempotencyHash,
-      ]);
-      return { row: RowSchema.parse(existing), created: false };
+      const existing = await findExisting();
+      if (existing === null) throw new Error("the conflicting purchase is missing");
+      return { row: existing, created: false };
     });
   }
 
@@ -338,17 +397,32 @@ class SqlStore implements Store {
     });
   }
 
-  async applyApproval(seen: PurchaseRow, decide: (spent: number) => Change, since: string, at: string): Promise<PurchaseRow | null> {
+  async applyApproval(seen: PurchaseRow, decide: (spent: number) => Change, currency: string, since: string, at: string): Promise<PurchaseRow | null> {
     return this.#open().transaction(async (sql) => {
       // Row locks cannot serialize approvals of different purchases, and each must see the others' totals.
       await sql.query("SELECT pg_advisory_xact_lock($1::int, $2::int)::text AS locked", [LOCK_SPACE, LOCK_APPROVALS]);
       const current = await lockIfUnchanged(sql, seen);
-      return current === null ? null : writeChange(sql, current, decide(await sumApproved(sql, since)), at);
+      return current === null ? null : writeChange(sql, current, decide(await sumApproved(sql, currency, since)), at);
     });
   }
 
-  async spentSince(since: string): Promise<number> {
-    return sumApproved(this.#open(), since);
+  async applyClaim(seen: PurchaseRow, decide: (others: PurchaseRow[]) => Change | null, at: string): Promise<{ row: PurchaseRow; changed: boolean } | null> {
+    return this.#open().transaction(async (sql) => {
+      await sql.query("SELECT pg_advisory_xact_lock($1::int, $2::int)::text AS locked", [LOCK_SPACE, LOCK_ORDERS]);
+      const current = await lockIfUnchanged(sql, seen);
+      if (current === null) return null;
+      const others = await sql.query(
+        `SELECT ${ROW_COLUMNS} FROM purchases
+         WHERE id <> $1 AND body::json->'request'->>'merchantId' = $2 AND (state = 'handed_off' OR body::json->>'order' IS NOT NULL)`,
+        [seen.purchase.id, seen.purchase.request.merchantId],
+      );
+      const change = decide(others.map((row) => RowSchema.parse(row)));
+      return change === null ? { row: current, changed: false } : { row: await writeChange(sql, current, change, at), changed: true };
+    });
+  }
+
+  async spentSince(currency: string, since: string): Promise<number> {
+    return sumApproved(this.#open(), currency, since);
   }
 
   async history({ id, merchantId, sku, similarSince, ordersSince }: HistoryQuery): ReturnType<Store["history"]> {
@@ -362,8 +436,10 @@ class SqlStore implements Store {
       [id, merchantId, sku, similarSince, ...MAYBE_BOUGHT_STATES],
     );
     const [counts] = await sql.query(
+      // What the owner paid for has no submission of its own, so its approval stands in for that.
       `SELECT count(*)::int AS orders, (count(*) FILTER (WHERE state = 'cancelled'))::int AS cancelled FROM purchases
-       WHERE state IN ('confirmed', 'cancelled') AND body::json->'request'->>'merchantId' = $1 AND submitted_at >= $2::timestamptz`,
+       WHERE state IN ('confirmed', 'cancelled') AND body::json->'request'->>'merchantId' = $1
+         AND coalesce(submitted_at, approved_at) >= $2::timestamptz`,
       [merchantId, ordersSince],
     );
     return {
@@ -393,13 +469,16 @@ class SqlStore implements Store {
     });
   }
 
-  async events(id: string): Promise<{ row: PurchaseRow; events: AuditEvent[] } | null> {
+  async events(id: string): ReturnType<Store["events"]> {
     return this.#open().transaction(async (sql) => {
       // The lock keeps the chain and its recorded head from being read on either side of an append.
-      const [row] = await sql.query(`SELECT ${ROW_COLUMNS} FROM purchases WHERE id = $1 FOR UPDATE`, [id]);
-      if (row === undefined) return null;
-      const events = await sql.query("SELECT purchase_id, seq, at, actor, type, data, prev_hash, hash FROM audit_events WHERE purchase_id = $1 ORDER BY seq", [id]);
-      return { row: RowSchema.parse(row), events: events.map((event) => EventRowSchema.parse(event)) };
+      const [found] = await sql.query(`SELECT ${ROW_COLUMNS}, state FROM purchases WHERE id = $1 FOR UPDATE`, [id]);
+      if (found === undefined) return null;
+      const row = RowSchema.parse(found);
+      const { state } = z.object({ state: z.string() }).parse(found);
+      const rows = await sql.query("SELECT purchase_id, seq, at, actor, type, data, prev_hash, hash FROM audit_events WHERE purchase_id = $1 ORDER BY seq", [id]);
+      const events = rows.flatMap((event) => EventRowSchema.safeParse(event).data ?? []);
+      return { row, events, complete: events.length === rows.length && state === row.purchase.state };
     });
   }
 
@@ -409,6 +488,7 @@ class SqlStore implements Store {
        WHERE state IN ('draft', 'quoted', 'approved', 'paying', 'submitted', 'handed_off')
           OR spend_release_due
           OR (state IN ('confirmed', 'cancelled') AND settled_at >= $1::timestamptz)
+          OR (state = 'abandoned' AND body::json->>'payableSince' IS NOT NULL AND settled_at >= $1::timestamptz)
        ORDER BY row_no`,
       [watchSince],
     );
@@ -423,12 +503,13 @@ class SqlStore implements Store {
   async counts(): Promise<{ states: StateCount[]; medianApprovalToConfirmedMs: number | null }> {
     const sql = this.#open();
     const states = await sql.query(
-      `SELECT state, failure_code, handoff_reason, submitted_at IS NOT NULL AS submitted, count(*)::int AS n
+      // Both of these states come with an order, and an order was paid for by somebody.
+      `SELECT state, failure_code, handoff_reason, submitted_at IS NOT NULL OR state IN ('confirmed', 'cancelled') AS submitted, count(*)::int AS n
        FROM purchases GROUP BY 1, 2, 3, 4`,
     );
     const [median] = await sql.query(
       `SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY (extract(epoch FROM confirmed_at - approved_at) * 1000)::float8) AS ms
-       FROM purchases WHERE confirmed_at IS NOT NULL AND approved_at IS NOT NULL`,
+       FROM purchases WHERE confirmed_at IS NOT NULL AND approved_at IS NOT NULL AND submitted_at IS NOT NULL`,
     );
     const CountSchema = z.object({
       state: PurchaseStateSchema,
@@ -456,11 +537,11 @@ async function lockIfUnchanged(sql: Sql, seen: PurchaseRow): Promise<PurchaseRow
   return row === undefined ? null : RowSchema.parse(row);
 }
 
-async function sumApproved(sql: Sql, since: string): Promise<number> {
+async function sumApproved(sql: Sql, currency: string, since: string): Promise<number> {
   const [row] = await sql.query(
     `SELECT coalesce(sum(approved_total), 0)::text AS spent FROM purchases
-     WHERE approved_at > $1::timestamptz AND state IN (${placeholders(COUNTED_STATES.length, 2)})`,
-    [since, ...COUNTED_STATES],
+     WHERE approved_at > $1::timestamptz AND body::json->'approval'->>'currency' = $2 AND state IN (${placeholders(COUNTED_STATES.length, 3)})`,
+    [since, currency, ...COUNTED_STATES],
   );
   return z.object({ spent: NumericSchema }).parse(row).spent;
 }

@@ -6,6 +6,7 @@ import { createUcpRoute } from "@browsernet/route-ucp";
 import { createSandboxWallet } from "@browsernet/wallet";
 import { z } from "zod";
 import { createApi } from "../src/api.ts";
+import { fakeParts } from "./helpers.ts";
 
 /**
  * BrowserNet without the sandbox, so that a test can kill this process while the merchant lives on.
@@ -36,7 +37,7 @@ const service = createPurchaseService({
   timing: { reconcileInitialMs: 50, reconcileMaxMs: 500, reconcileDeadlineMs: 20_000 },
 });
 await service.start();
-const api = createApi({ service, auth });
+const api = createApi({ service, auth, ...(await fakeParts()) });
 await api.listen({ host: "127.0.0.1", port: 0 });
 // listen() resolved on a TCP port, so the address is never a pipe name or null.
 console.log(`ready ${(api.server.address() as AddressInfo).port}`);

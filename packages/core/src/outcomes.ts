@@ -9,13 +9,15 @@ import {
   type Handoff,
   type Merchant,
   type Order,
+  type OrderCandidate,
   type Purchase,
+  type Review,
   type Shipment,
 } from "@browsernet/contracts";
 import { z } from "zod";
 import type { NewEvent } from "./audit.ts";
 import type { Change } from "./store.ts";
-import { cleanText, cleanUrl, hasThisCard, maskCardNumbers, plainText } from "./text.ts";
+import { cleanMarkdown, cleanText, cleanUrl, hasThisCard, maskCardNumbers, NO_CARD, plainText } from "./text.ts";
 
 /** Failure codes that describe what BrowserNet could not see. After a submit they answer nothing. */
 const NOT_A_MERCHANT_ANSWER: ReadonlySet<FailureCode> = new Set([
@@ -31,7 +33,7 @@ export function isMerchantAnswer(failure: Failure): boolean {
 }
 
 function last4Of(purchase: Purchase): string | null {
-  return purchase.card?.last4 ?? null;
+  return purchase.payer === "owner" ? NO_CARD : (purchase.card?.last4 ?? null);
 }
 
 const LooseFailureSchema = FailureSchema.extend({
@@ -77,6 +79,30 @@ export function handedOff(handoff: Handoff, extra: Omit<Change, "to" | "fields" 
 }
 
 /**
+ * What the merchant wants the owner to see, made safe to show. Null when a notice cannot be shown
+ * in full, because the owner must not approve without having seen it.
+ */
+export function cleanReview(review: Review): Review | null {
+  const summary = review.summary === null ? null : cleanMarkdown(review.summary, 8_000);
+  const notices = review.notices.map((notice) => cleanMarkdown(notice, 2_000));
+  const shown = notices.filter((notice) => notice !== null);
+  if ((summary === null && review.summary !== null) || shown.length !== notices.length) return null;
+  const { delivery } = review;
+  return {
+    summary,
+    notices: shown,
+    charges: review.charges.slice(0, 20).map(({ label, amount }) => ({ label: cleanText(label, 120) || "Other", amount })),
+    shipTo: (review.shipTo === null ? "" : cleanText(review.shipTo, 400)) || null,
+    delivery: delivery === null ? null : { name: cleanText(delivery.name, 200) || "Delivery", detail: cleanText(delivery.detail, 300) },
+    policies: review.policies.slice(0, 20).flatMap(({ title, url }) => {
+      const safe = cleanUrl(url, NO_CARD);
+      return safe === null ? [] : [{ title: cleanText(title, 120) || "Policy", url: safe }];
+    }),
+    productUrl: review.productUrl === null ? null : cleanUrl(review.productUrl, NO_CARD),
+  };
+}
+
+/**
  * Twelve digits at most. Larger amounts are nonsense, and one of them could pass for a card number,
  * which the store refuses. A merchant could then keep a purchase from ever being settled.
  */
@@ -84,6 +110,7 @@ export const PlausibleMoneySchema = z.number().int().min(0).max(999_999_999_999)
 
 const LooseOrderSchema = OrderSchema.extend({
   id: z.string(),
+  label: z.string().optional().catch(undefined),
   permalinkUrl: z.string(),
   total: PlausibleMoneySchema,
   refunded: PlausibleMoneySchema,
@@ -114,19 +141,29 @@ export function cleanOrder(order: Order, purchase: Purchase, merchant: Merchant)
   const text = plainText(parsed.data.id).slice(0, 120);
   const id = hasThisCard(text, last4) ? maskCardNumbers(text) : text;
   if (id === "") return null;
-  const { cancelReason, shipment, ...rest } = parsed.data;
+  const { cancelReason, label, shipment, ...rest } = parsed.data;
+  const number = label === undefined ? "" : cleanText(label, 60);
   const reason = cancelReason === undefined ? "" : cleanText(cancelReason, 300);
   return {
     ...rest,
     id,
+    ...(number === "" || number === id ? {} : { label: number }),
     permalinkUrl: cleanUrl(rest.permalinkUrl, last4) ?? merchant.origin,
     ...(rest.status !== "cancelled" || reason === "" ? {} : { cancelReason: reason }),
     ...(shipment === undefined ? {} : { shipment: cleanShipment(shipment, last4) }),
   };
 }
 
+export function cleanCandidates(candidates: OrderCandidate[], purchase: Purchase, merchant: Merchant): OrderCandidate[] {
+  return candidates.slice(0, 10).flatMap(({ order, placedAt, items, exact }) => {
+    const clean = cleanOrder(order, purchase, merchant);
+    const at = Date.parse(placedAt);
+    return clean === null || Number.isNaN(at) ? [] : [{ order: clean, placedAt: new Date(at).toISOString(), items: cleanText(String(items), 300), exact: exact === true }];
+  });
+}
+
 /** Records a cleaned order. An order that differs from the approval is still an order, and is flagged. */
-export function ordered(order: Order, purchase: Purchase, source: "execute" | "inspect"): Change {
+export function ordered(order: Order, purchase: Purchase, source: "execute" | "inspect" | "history" | "owner"): Change {
   const { approval } = purchase;
   const mismatch: NewEvent[] =
     approval !== null && (order.total !== approval.total || order.currency !== approval.currency)

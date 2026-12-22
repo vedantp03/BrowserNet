@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { canTransition, isSettled, RouteKindSchema, SCENARIOS, type LedgerEntry, type Purchase, type RouteKind, type Scenario, type ScenarioSku } from "@browsernet/contracts";
+import { canTransition, isSettled, SandboxRouteSchema, SCENARIOS, type LedgerEntry, type Purchase, type SandboxRoute, type Scenario, type ScenarioSku } from "@browsernet/contracts";
 import { redactDeep } from "./cards.ts";
 import { evaluate, type CheckResult, type Evidence } from "./checks.ts";
 import { ApiRefusal, createClient, type Client } from "./client.ts";
@@ -8,7 +8,7 @@ import { buildReport, writeReport, type EvalReport, type Problem, type RunRecord
 
 /** One BrowserNet API that reaches one sandbox merchant through one route only. */
 export interface EvalTarget {
-  route: RouteKind;
+  route: SandboxRoute;
   apiUrl: string;
   merchantId: string;
   sandboxOrigin: string;
@@ -148,7 +148,7 @@ export async function runEval(options: EvalOptions): Promise<EvalReport> {
   const all: readonly Scenario[] = SCENARIOS;
   const scenarios = options.skus ? all.filter((scenario) => options.skus?.some((sku) => sku === scenario.sku)) : all;
   if (targets.length === 0 || scenarios.length === 0) throw new Error("There is nothing to evaluate");
-  const lanes = targets.map((target) => `${target.sandboxOrigin} ${RouteKindSchema.parse(target.route)}`);
+  const lanes = targets.map((target) => `${target.sandboxOrigin} ${SandboxRouteSchema.parse(target.route)}`);
   if (new Set(lanes).size !== lanes.length) throw new Error("Two targets share a sandbox and a route, so their ledger entries could not be told apart");
 
   const startedAt = new Date();

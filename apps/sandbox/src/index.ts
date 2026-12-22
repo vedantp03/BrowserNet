@@ -97,6 +97,7 @@ export async function startSandbox(options: SandboxOptions = {}): Promise<Sandbo
       browserProfile: "sandbox-store",
       currency: CURRENCY,
       mode: "test",
+      payer: "browsernet",
     }),
     origin: origins.shop,
     paymentOrigin: origins.payment,

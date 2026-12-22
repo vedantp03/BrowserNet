@@ -1,5 +1,5 @@
-import { sha256Canonical, type AuditEvent, type PurchaseState } from "@browsernet/contracts";
-import { assertNoCardNumbers } from "./text.ts";
+import { quoteHash, sha256Canonical, type AuditEvent, type Purchase } from "@browsernet/contracts";
+import { assertNoCardNumbers, maskCardNumbers } from "./text.ts";
 
 /** `prevHash` of the first event of every purchase. */
 export const CHAIN_START = "start";
@@ -43,16 +43,28 @@ export function chainEvents(purchaseId: string, head: ChainHead, at: string, eve
 
 /**
  * Recomputes the chain and compares it with the purchase row, so that edited, removed, reordered and
- * cut-off events show up, and so does a state that was changed without an event.
+ * cut-off events show up, and so does a state, a quote, an approval or an order that was changed without one.
  */
-export function verifyChain(purchaseId: string, events: AuditEvent[], head: ChainHead, state: PurchaseState): boolean {
+export function verifyChain(purchase: Purchase, events: AuditEvent[], head: ChainHead): boolean {
   let previous: ChainHead = { seq: 0, hash: CHAIN_START };
   let lastState: string | null = null;
   for (const event of events) {
-    if (event.purchaseId !== purchaseId || event.seq !== previous.seq + 1 || event.prevHash !== previous.hash) return false;
+    if (event.purchaseId !== purchase.id || event.seq !== previous.seq + 1 || event.prevHash !== previous.hash) return false;
     if (hashEvent(event) !== event.hash) return false;
     if (event.type.startsWith("state.")) lastState = event.type.slice("state.".length);
     previous = { seq: event.seq, hash: event.hash };
   }
-  return previous.seq === head.seq && previous.hash === head.hash && lastState === state;
+  return previous.seq === head.seq && previous.hash === head.hash && lastState === purchase.state && matchesEvents(purchase, events);
+}
+
+function matchesEvents({ quote, approval, order }: Purchase, events: AuditEvent[]): boolean {
+  const last = (...types: string[]): Record<string, unknown> => events.findLast(({ type }) => types.includes(type))?.data ?? {};
+  if (quote !== null && last("state.quoted")["quoteHash"] !== quoteHash(quote)) return false;
+  if (approval !== null) {
+    const { quoteHash: hash, total, currency } = last("state.approved");
+    if (approval.quoteHash !== hash || approval.total !== total || approval.currency !== currency) return false;
+  }
+  if (order === null) return true;
+  const { orderId, total } = last("state.confirmed", "state.cancelled");
+  return maskCardNumbers(order.id) === orderId && order.total === total;
 }

@@ -9,6 +9,7 @@ import {
   type FailureCode,
   type Merchant,
   type ObservedCheckout,
+  type Purchase,
   type Quote,
   type RouteAdapter,
   type RouteState,
@@ -18,8 +19,8 @@ import {
 import { runBounded, sleep, type BoundedRun } from "./async.ts";
 import type { NewEvent } from "./audit.ts";
 import { createNotes, isIn, type Advanced, type Kernel, type Notes } from "./kernel.ts";
-import { cleanFailure, cleanHandoff, cleanOrder, failed, handedOff, isMerchantAnswer, ObservedCheckoutSchema, ordered } from "./outcomes.ts";
-import { checkObserved } from "./policy.ts";
+import { cleanFailure, cleanHandoff, cleanOrder, cleanReview, failed, handedOff, isMerchantAnswer, ObservedCheckoutSchema, ordered } from "./outcomes.ts";
+import { checkObserved, checkTerms, type Terms } from "./policy.ts";
 import { storableRouteState, type Change, type PurchaseRow } from "./store.ts";
 import { CardDataError, cleanText, cleanUrl, describeError } from "./text.ts";
 
@@ -38,7 +39,7 @@ interface Checkout {
   routeState: RouteState;
 }
 
-/** Takes an approved purchase through the wallet and the one execution it will ever get. */
+/** Takes an approved purchase through the wallet, unless the owner pays, and the one execution it will ever get. */
 export async function pay(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): Promise<void> {
   const { id, approval, quote } = row.purchase;
   const target = kernel.route(row);
@@ -49,15 +50,20 @@ export async function pay(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): 
   }
   const checkout: Checkout = { approval, quote, ...target, routeState: row.routeState };
 
-  const spend = await obtainSpend(kernel, id, checkout, stop);
+  let spendId: string | null = null;
+  if (checkout.merchant.payer === "browsernet") {
+    const spend = await obtainSpend(kernel, id, checkout, stop);
+    if (spend === null) return;
+    spendId = spend.id;
+  }
   // Not started while stopping: an approved purchase survives a restart, one in `paying` does not.
-  if (spend === null || stop.aborted) return;
+  if (stop.aborted) return;
 
   let claim: Advanced;
   try {
     claim = await kernel.advance(id, (current) => {
       if (!isIn(current, "approved")) return null;
-      return expired(kernel, approval) ? failed(approvalExpired()) : { to: "paying", data: { spendId: cleanText(spend.id, 200) } };
+      return expired(kernel, approval) ? failed(approvalExpired()) : { to: "paying", data: spendId === null ? { payer: "owner" } : { spendId: cleanText(spendId, 200) } };
     });
   } catch (error) {
     // The commit may have gone through. Executing now could mean executing twice, so give up instead.
@@ -66,7 +72,7 @@ export async function pay(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): 
     return;
   }
   // `paying` is entered once in a purchase's life, so only the call that entered it may execute.
-  if (claim.changed && isIn(claim.row, "paying")) await execute(kernel, claim.row, checkout, spend.id);
+  if (claim.changed && isIn(claim.row, "paying")) await execute(kernel, claim.row, checkout, spendId);
 }
 
 function expired(kernel: Kernel, approval: Approval): boolean {
@@ -212,15 +218,17 @@ interface Gate {
   commitCalled: boolean;
   /** `commitSubmit` told the adapter to go ahead. */
   committed: boolean;
+  /** `confirmHandoff` found the live checkout to be what the owner approved. */
+  handoffConfirmed: boolean;
   halt: Failure | null;
 }
 
-async function execute(kernel: Kernel, row: PurchaseRow, checkout: Checkout, spendId: string): Promise<void> {
+async function execute(kernel: Kernel, row: PurchaseRow, checkout: Checkout, spendId: string | null): Promise<void> {
   const { id } = row.purchase;
   const { adapter, merchant, quote, routeState } = checkout;
   const { executeTimeoutMs } = kernel.timing;
   const notes = createNotes(kernel, id);
-  const gate: Gate = { authorizeCalled: false, authorized: false, commitCalled: false, committed: false, halt: null };
+  const gate: Gate = { authorizeCalled: false, authorized: false, commitCalled: false, committed: false, handoffConfirmed: false, halt: null };
 
   const run = await runBounded(
     (signal) => {
@@ -251,7 +259,7 @@ interface HookOptions {
   kernel: Kernel;
   id: string;
   checkout: Checkout;
-  spendId: string;
+  spendId: string | null;
   gate: Gate;
   notes: Notes;
   signal: AbortSignal;
@@ -278,7 +286,7 @@ function createHooks({ kernel, id, checkout, spendId, gate, notes, signal }: Hoo
     }
   };
 
-  const check = async (step: "authorize" | "commit", observed: ObservedCheckout): Promise<void> => {
+  const check = async (step: "authorize" | "commit" | "handoff", observed: ObservedCheckout, terms?: Terms): Promise<void> => {
     await notes.flush();
     const row = await kernel.store.get(id);
     if (signal.aborted || row === null || !isIn(row, "paying")) throw haltWith(interrupted());
@@ -286,7 +294,7 @@ function createHooks({ kernel, id, checkout, spendId, gate, notes, signal }: Hoo
     const problem: Failure | null = expired(kernel, approval)
       ? approvalExpired()
       : parsed.success
-        ? checkObserved(parsed.data, quote, approval, merchant)
+        ? (checkObserved(parsed.data, quote, approval, merchant) ?? (terms === undefined ? null : checkTerms(terms, row.purchase)))
         : { code: "PROTOCOL_ERROR", message: "The live checkout could not be read." };
     if (problem === null) return;
     const failure = cleanFailure(problem, row.purchase);
@@ -300,6 +308,7 @@ function createHooks({ kernel, id, checkout, spendId, gate, notes, signal }: Hoo
       guarded("authorizePayment", async () => {
         if (gate.authorizeCalled) throw halt("INTERNAL", "The checkout adapter asked for the card twice.");
         gate.authorizeCalled = true;
+        if (spendId === null || merchant.payer !== "browsernet") throw halt("INTERNAL", "The checkout adapter asked for a card although the owner pays.");
         await check("authorize", observed);
         let handle: CredentialHandle;
         try {
@@ -345,6 +354,15 @@ function createHooks({ kernel, id, checkout, spendId, gate, notes, signal }: Hoo
         if (signal.aborted) throw haltWith(interrupted());
         gate.committed = true;
       }),
+
+    confirmHandoff: (observed, { review, cautions }) =>
+      guarded("confirmHandoff", async () => {
+        if (merchant.payer !== "owner") throw halt("INTERNAL", "The checkout adapter tried to have the owner pay where BrowserNet does.");
+        // Cleaned in the same way as the one that was approved, or the two could never be equal.
+        await check("handoff", observed, { review: review === null ? null : cleanReview(review), cautions });
+        await kernel.record(id, [{ actor: "system", type: "policy.handoff_confirmed", data: { total: approval.total, currency: approval.currency } }]);
+        gate.handoffConfirmed = true;
+      }),
   };
 }
 
@@ -359,6 +377,7 @@ function unpermittedSubmit(result: Extract<ExecuteResult, { kind: "confirmed" | 
 function beforeSubmit(row: PurchaseRow, run: Run, gate: Gate): Change {
   const { purchase } = row;
   const result = run.settled?.kind === "value" ? run.settled.value : null;
+  if (purchase.payer === "owner" && result !== null && result.kind !== "failed" && gate.halt === null) return ownerPays(purchase, result, gate);
   if (result?.kind === "confirmed" || result?.kind === "uncertain") {
     // The adapter says it submitted without permission. Believe that something may have been sent, not what came of it.
     return { to: "submitted", data: { assumed: true }, events: [unpermittedSubmit(result)] };
@@ -375,6 +394,16 @@ function beforeSubmit(row: PurchaseRow, run: Run, gate: Gate): Change {
     { code: "INTERNAL", message: "The checkout adapter failed before the payment was submitted. Nothing was charged." },
     { events: [{ actor: "system", type: "adapter.error", data: { step: "execute", ...describeError(error, purchase.card !== null) } }] },
   );
+}
+
+/** Without a card, the only way on is the merchant's own page, for a checkout that was compared with the approval. */
+function ownerPays(purchase: Purchase, result: Exclude<ExecuteResult, { kind: "failed" }>, gate: Gate): Change {
+  if (result.kind === "handoff") {
+    const handoff = cleanHandoff(result.handoff, purchase);
+    if (handoff.reason === "OWNER_PAYMENT" && gate.handoffConfirmed && handoff.continueUrl?.startsWith("https://")) return handedOff(handoff);
+  }
+  const failure: Failure = { code: "INTERNAL", message: "The checkout was not handed over in the way it has to be, so BrowserNet stopped. Nothing was charged." };
+  return failed(failure, { events: result.kind === "handoff" ? [] : [unpermittedSubmit(result)] });
 }
 
 /** The row says `submitted`. Only a clear answer settles it here; everything else is left to reconciliation. */

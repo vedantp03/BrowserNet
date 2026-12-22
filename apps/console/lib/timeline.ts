@@ -22,7 +22,7 @@ export const STATE_EVENT_COPY: Readonly<Record<PurchaseState, string>> = {
   quoted: "The merchant gave a quote.",
   awaiting_approval: "BrowserNet asked you to approve the quote.",
   approved: "You approved the exact total.",
-  paying: "BrowserNet went to the checkout to pay.",
+  paying: "BrowserNet went to the checkout.",
   submitted: "BrowserNet submitted the payment. From here it only checks the result, and never pays again.",
   confirmed: "The merchant confirmed the order.",
   cancelled: "The merchant cancelled the order.",
@@ -34,19 +34,24 @@ export const STATE_EVENT_COPY: Readonly<Record<PurchaseState, string>> = {
 const WHO_CALLED_IT_OFF: Partial<Record<AuditEvent["actor"], string>> = {
   owner: "You declined the purchase.",
   agent: "The agent called the purchase off.",
+  merchant: "The store closed the checkout, and no order showed up.",
 };
 
 /** Events other than state changes that core and the checkout routes are known to record. */
 const EVENT_COPY: Readonly<Record<string, string>> = {
+  "policy.handoff_confirmed": "The store's live checkout matched your approval.",
   "policy.halted": "The live checkout did not match your approval, so BrowserNet stopped it.",
   "policy.order_total_mismatch": "The merchant's order has a different total from the one you approved.",
   "policy.unexpected_order": "The merchant now shows a different order number for this purchase. Ask the merchant about it.",
+  "policy.order_claimed_twice": "The store names the same order for two of your purchases. Ask the store about it.",
   "policy.spend_mismatch": "The wallet offered a different amount from the one you approved.",
   "quote.route_missing": "One way to check out is not set up here, so BrowserNet tried the next one.",
   "quote.route_unsupported": "The merchant does not offer one way to check out, so BrowserNet tried the next one.",
   "wallet.error": "The wallet reported a problem.",
   "wallet.spend_cancelled": "The wallet cancelled the unused card.",
   "wallet.cancel_failed": "The wallet did not confirm that the unused card is cancelled.",
+  "order.candidates": "BrowserNet looked for orders that could be this purchase.",
+  "order.number": "The store gave the order its number.",
   "order.refunded": "The merchant recorded a refund.",
   "order.shipped": "The merchant says the order was sent.",
   "order.delivered": "The merchant says the order was delivered.",
@@ -60,6 +65,9 @@ const EVENT_COPY: Readonly<Record<string, string>> = {
   "adapter.contract_violation": "A checkout step reported something it was not allowed to do, so BrowserNet did not trust it.",
   "security.card_data_rejected": "Something that looked like a card number was kept out of this record.",
   "route.notes_truncated": "There were too many checkout steps to record them all.",
+  "route.shop.checkout_opened": "BrowserNet opened a checkout at the store.",
+  "route.shop.checkout_updated": "BrowserNet filled in the delivery.",
+  "route.shop.store_unknown": "Shop did not say what the store calls itself, so its technical name is shown.",
   "route.ucp.card_tokenized": "The payment site exchanged the card for a single-use token.",
   "route.ucp.merchant_warnings": "The merchant sent a notice with the checkout.",
   "route.ucp.recovering": "The merchant's answer was lost, so BrowserNet checked what had happened.",
@@ -88,21 +96,23 @@ export function humanizeEventType(type: string): string {
   return rest.length === 0 ? title : `${title}: ${rest.map(words).join(", ")}`;
 }
 
-function describe(event: AuditEvent): string | null {
+function describe(event: AuditEvent, approved: boolean): string | null {
   if (event.type === "wallet.spend_requested") return SPEND_COPY[String(event.data.status)] ?? "The wallet answered BrowserNet's request for a card.";
   if (!event.type.startsWith("state.")) return Object.hasOwn(EVENT_COPY, event.type) ? (EVENT_COPY[event.type] ?? null) : null;
   const state = PurchaseStateSchema.safeParse(event.type.slice("state.".length));
   if (!state.success) return null;
+  if (state.data === "confirmed" && event.actor === "owner") return "You said which order this is.";
+  if (state.data === "abandoned" && event.actor === "owner" && approved) return "You called the purchase off.";
   return (state.data === "abandoned" && WHO_CALLED_IT_OFF[event.actor]) || STATE_EVENT_COPY[state.data];
 }
 
-/** Why it stopped, for the two states that carry a reason. */
+/** Why it stopped, for the events that carry a reason. */
 function detail({ type, data }: AuditEvent): string | null {
   if (type === "state.failed") {
     const code = FailureCodeSchema.safeParse(data.code);
     return code.success ? FAILURE_COPY[code.data].title : null;
   }
-  if (type === "state.handed_off") {
+  if (type === "state.handed_off" || type === "handoff.updated") {
     const reason = HandoffReasonSchema.safeParse(data.reason);
     return reason.success ? HANDOFF_COPY[reason.data].title : null;
   }
@@ -110,10 +120,11 @@ function detail({ type, data }: AuditEvent): string | null {
 }
 
 export function toTimeline(events: readonly AuditEvent[]): TimelineEntry[] {
+  const approved = events.some(({ type }) => type === "state.approved");
   return [...events]
     .sort((a, b) => a.seq - b.seq)
     .map((event) => {
-      const known = describe(event);
+      const known = describe(event, approved);
       return {
         seq: event.seq,
         at: event.at,

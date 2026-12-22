@@ -1,0 +1,118 @@
+import type { AgentConnection } from "@browsernet/contracts";
+import type { Metadata } from "next";
+import { ActionButton } from "@/components/action-button.tsx";
+import { CopyText } from "@/components/copy-text.tsx";
+import { KeyMaker } from "@/components/key-maker.tsx";
+import { LiveRefresh } from "@/components/live-refresh.tsx";
+import { ProblemPage } from "@/components/problem.tsx";
+import { StoreAccountSheet } from "@/components/store-account.tsx";
+import { agentApps } from "@/lib/agent-apps.ts";
+import { formatDayTime } from "@/lib/format.ts";
+import { connectionsVersion } from "@/lib/purchases.ts";
+import { loadAgents, loadInfo, loadStoreAccount } from "@/lib/server.ts";
+import { signInPlaces } from "@/lib/sign-ins.ts";
+import { plainText } from "@/lib/text.ts";
+import { removeAgent } from "./actions.ts";
+
+export const metadata: Metadata = { title: "Connections" };
+
+const listOf = (items: string[]) => new Intl.ListFormat("en-US").format(items);
+
+function AgentList({ agents }: { agents: AgentConnection[] }) {
+  return (
+    <ul className="ledger ledger-plain">
+      {agents.map((agent) => {
+        const { id, name, via, connectedAt, lastUsedAt, disconnectedAt } = agent;
+        const shown = plainText(name, 60);
+        const places = signInPlaces(agent);
+        return (
+          <li key={id}>
+            <div className="ledger-what">
+              <p className="lead">
+                <bdi>{shown}</bdi>
+              </p>
+              <p className="note">
+                {disconnectedAt === null
+                  ? `Connected on ${formatDayTime(connectedAt)}. ${lastUsedAt === null ? "Not used yet" : `Last used on ${formatDayTime(lastUsedAt)}`}.`
+                  : `Disconnected on ${formatDayTime(disconnectedAt)}.`}
+              </p>
+              {(via === "key" || places.length > 0) && <p className="note">{via === "key" ? "Uses a key that you made." : `Signed in from ${listOf(places)}.`}</p>}
+            </div>
+            {disconnectedAt === null && (
+              <ActionButton action={removeAgent} busy="Disconnecting" fields={{ agentId: id }} label={`Disconnect ${shown}`} confirm={`Disconnect ${shown}? It has to ask you again before it can use BrowserNet.`}>
+                Disconnect
+              </ActionButton>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+export default async function ConnectionsPage() {
+  const [info, agents, account] = await Promise.all([loadInfo(), loadAgents(), loadStoreAccount()]);
+  if (!info.ok) return <ProblemPage problem={info.problem} />;
+  if (!agents.ok) return <ProblemPage problem={agents.problem} />;
+  if (!account.ok) return <ProblemPage problem={account.problem} />;
+
+  const connected = agents.data.filter(({ disconnectedAt }) => disconnectedAt === null);
+  const past = agents.data.filter(({ disconnectedAt }) => disconnectedAt !== null);
+  return (
+    <>
+      {/* Both an agent that signs in and the owner's own sign-in at Shop finish in another window. */}
+      <LiveRefresh version={connectionsVersion(agents.data, account.data)} active watching source="/live?connections" />
+      <header className="page-head">
+        <h1>Connections</h1>
+        <p className="lede">{account.data === null ? "Your agents ask for purchases here. Only you can approve them." : "Your Shop account says where things go. Your agents ask for purchases. Only you can approve them."}</p>
+      </header>
+
+      {account.data !== null && (
+        <section className="block" aria-labelledby="shop-heading">
+          <h2 id="shop-heading">Your Shop account</h2>
+          <StoreAccountSheet account={account.data} now={Date.now()} />
+        </section>
+      )}
+
+      <section className="block" aria-labelledby="agents-heading">
+        <h2 id="agents-heading">Your agents</h2>
+        {connected.length > 0 ? <AgentList agents={connected} /> : <p>No agent is connected yet. Choose your app below.</p>}
+        {past.length > 0 && (
+          <details className="past">
+            <summary>Disconnected agents</summary>
+            <AgentList agents={past} />
+          </details>
+        )}
+      </section>
+
+      <section className="block" aria-labelledby="connect-heading">
+        <h2 id="connect-heading">Connect an agent</h2>
+        <div className="setups">
+          {agentApps(info.data).map(({ id, name, hint, steps, key }) => (
+            // Only one is open at a time, because they share a name.
+            <details key={id} name="agent-app">
+              <summary>
+                <span className="lead">{name}</span> <span className="note">{hint}</span>
+              </summary>
+              <ol className="steps">
+                {steps.map(({ text, copy, link }) => (
+                  <li key={text}>
+                    <p>{text}</p>
+                    {copy !== undefined && <CopyText text={copy} label={`${name}: ${text.replace(/:$/, "")}`} />}
+                    {link !== undefined && (
+                      <a className="button" href={link.href}>
+                        {link.label}
+                      </a>
+                    )}
+                  </li>
+                ))}
+              </ol>
+              {key !== undefined && <KeyMaker kind={key} appName={key === "desktop" ? name : "My agent"} />}
+            </details>
+          ))}
+        </div>
+        <p className="note">Apps that run on somebody else’s servers, such as ChatGPT or claude.ai in a browser, cannot reach a BrowserNet on your computer.</p>
+      </section>
+    </>
+  );
+}

@@ -8,6 +8,10 @@
     "build": "next build",
     "start": "next start -H 127.0.0.1 -p 4200",
     "typecheck": "next typegen && tsc --noEmit",
-    "check:browser": "tsx test/browser-check.ts"
+    "check:browser": "tsx test/browser-check.ts",
+    "check:e2e": "tsx test/e2e-check.ts"
+  },
+  "dependencies": {
+    "react-markdown": "^10.1.0"
   }
 }

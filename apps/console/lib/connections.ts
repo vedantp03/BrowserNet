@@ -1,0 +1,78 @@
+import { AgentNameSchema, type ConnectApproval } from "@browsernet/contracts";
+import { z } from "zod";
+import { desktopConfig } from "./agent-apps.ts";
+import { AgentIdSchema, type ApiProblem, type ApiResult, ConnectIdSchema, type OwnerApi } from "./api.ts";
+import type { Problem } from "./copy.ts";
+import { checkSameOrigin, type HeaderReader } from "./request-guard.ts";
+
+export type ActionResult<T = null> = { kind: "done"; value: T } | { kind: "refused"; message: string };
+export type ApiSource = () => Promise<{ ok: true; api: OwnerApi } | { ok: false; problem: Problem }>;
+
+const NOT_FROM_HERE = "This request did not come from the BrowserNet console, so it was refused.";
+const NOT_SENT = "The console is not connected to BrowserNet, so nothing was sent. Reload the page to see what is wrong.";
+const NAME_NEEDED = "Give it a name of up to 60 characters, on one line.";
+
+const refused = (message: string): ActionResult<never> => ({ kind: "refused", message });
+
+function explain(problem: ApiProblem, gone: string): string {
+  if (problem.kind === "service" && problem.code === "NOT_FOUND") return gone;
+  if (problem.kind === "unreachable" || problem.kind === "unexpected") return "BrowserNet did not give a clear answer. Reload the page to see where things stand.";
+  return "BrowserNet turned this down. Reload the page and try again.";
+}
+
+async function run<T, V>(headers: HeaderReader, source: ApiSource, work: (api: OwnerApi) => Promise<ApiResult<T>>, value: (data: T) => V, gone = "This is no longer there. Reload the page."): Promise<ActionResult<V>> {
+  if (!checkSameOrigin(headers).ok) return refused(NOT_FROM_HERE);
+  const connection = await source();
+  if (!connection.ok) return refused(NOT_SENT);
+  const result = await work(connection.api);
+  return result.ok ? { kind: "done", value: value(result.data) } : refused(explain(result.problem, gone));
+}
+
+export const connectStore = (headers: HeaderReader, source: ApiSource) => run(headers, source, (api) => api.connectStore(), () => null);
+export const disconnectStore = (headers: HeaderReader, source: ApiSource) => run(headers, source, (api) => api.disconnectStore(), () => null);
+
+export async function disconnectAgent(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
+  const id = AgentIdSchema.safeParse(form.get("agentId"));
+  if (!id.success) return refused("This request was incomplete, so it was not sent.");
+  return run(headers, source, (api) => api.disconnectAgent(id.data), () => null);
+}
+
+/** Gives the text to paste into the app, with the key in it. It is in no other answer, so the page has to show it now. */
+export async function createKey(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult<string>> {
+  const name = AgentNameSchema.safeParse(form.get("name"));
+  if (!name.success) return refused(NAME_NEEDED);
+  const make = async (api: OwnerApi): Promise<ApiResult<string>> => {
+    // Asked first, so that no key is made that the page could not then explain.
+    const info = await api.info();
+    if (!info.ok) return info;
+    const created = await api.createAgentKey(name.data);
+    if (!created.ok) return created;
+    const { key } = created.data;
+    return { ok: true, data: form.get("kind") === "desktop" ? desktopConfig(info.data, key) : `Authorization: Bearer ${key}` };
+  };
+  return run(headers, source, make, (text) => text);
+}
+
+const REQUEST_GONE = "This request has expired or was already answered. Start again from the app.";
+const NEW_AGENT = "new";
+
+function readApproval(form: FormData): ConnectApproval | null {
+  const choice = z.string().safeParse(form.get("agent") ?? NEW_AGENT);
+  if (!choice.success) return null;
+  if (choice.data !== NEW_AGENT) {
+    const agentId = AgentIdSchema.safeParse(choice.data);
+    return agentId.success ? { agentId: agentId.data } : null;
+  }
+  const name = AgentNameSchema.safeParse(form.get("name"));
+  return name.success ? { name: name.data } : null;
+}
+
+/** Gives the address that takes the owner back to the app, which then finishes the connection. */
+export async function answerConnect(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult<{ returnTo: string; connected: boolean }>> {
+  const id = ConnectIdSchema.safeParse(form.get("requestId"));
+  if (!id.success) return refused(REQUEST_GONE);
+  if (form.get("answer") !== "connect") return run(headers, source, (api) => api.declineConnect(id.data), ({ returnTo }) => ({ returnTo, connected: false }), REQUEST_GONE);
+  const approval = readApproval(form);
+  if (approval === null) return refused(NAME_NEEDED);
+  return run(headers, source, (api) => api.approveConnect(id.data, approval), ({ returnTo }) => ({ returnTo, connected: true }), REQUEST_GONE);
+}

@@ -9,6 +9,9 @@ import {
   MinorUnitsSchema,
   type Order,
   OrderSchema,
+  type Offer,
+  type Product,
+  type ProductPage,
   type Purchase,
   PurchaseStateSchema,
   ShipmentSchema,
@@ -26,12 +29,14 @@ const UntrustedItemSchema = z.object({ sku: z.string(), title: z.string(), quant
 const UntrustedSchema = z
   .object({
     notice: z.string(),
+    store: z.string(),
     items: z.array(UntrustedItemSchema),
     message: z.string().optional(),
     expected: z.string().optional(),
     observed: z.string().optional(),
     continue_url: z.string().optional(),
     order_id: z.string().optional(),
+    order_number: z.string().optional().describe("The number that the merchant shows to its buyers, when it differs from order_id. Give the owner this one"),
     order_url: z.string().optional(),
     cancel_reason: z.string().optional(),
     carrier: z.string().optional(),
@@ -110,6 +115,7 @@ function untrustedFrom(purchase: Purchase): Untrusted | null {
   const message = failure?.message ?? handoff?.message;
   return {
     notice: UNTRUSTED_NOTICE,
+    store: cleanText(purchase.merchantName),
     items: items(quote?.lines ?? []),
     message: message === undefined ? undefined : cleanText(message),
     expected: failure?.expected === undefined ? undefined : cleanText(failure.expected),
@@ -129,6 +135,7 @@ function orderTexts(order: Order | null) {
   const text = (value: string | undefined) => (value === undefined ? undefined : cleanText(value));
   return {
     order_id: cleanText(order.id),
+    order_number: text(order.label),
     order_url: webUrl(order.permalinkUrl),
     cancel_reason: text(order.cancelReason),
     carrier: text(order.shipment?.carrier),
@@ -143,6 +150,10 @@ function cautionText(caution: Caution): string {
       return `You already requested this item from this merchant: purchase ${caution.purchaseId} of ${caution.at}, state "${caution.state}" when this quote was made. Ask the owner whether they really want another one.`;
     case "MERCHANT_CANCELS_ORDERS":
       return `This merchant later cancelled ${caution.cancelled} of the last ${caution.orders} orders that BrowserNet placed there. Tell the owner before they approve.`;
+    case "MERCHANT_ASKS_MORE":
+      return "The store will ask the owner something on its own page before they can pay, so the final total there can differ from this quote. Tell the owner to check it.";
+    case "SECONDHAND":
+      return "The store sells this item as used. Tell the owner before they approve.";
   }
 }
 
@@ -193,6 +204,7 @@ export function receiptView(receipt: Receipt): ReceiptView {
     audit_head: receipt.auditHead,
     untrusted_merchant_data: {
       notice: UNTRUSTED_NOTICE,
+      store: cleanText(receipt.merchantName),
       items: items(receipt.lines),
       ...orderTexts(receipt.order),
     },
@@ -263,4 +275,66 @@ export function receiptText(view: ReceiptView): string {
   if (view.card !== null) lines.push(`Paid with ${view.card.brand} ending in ${view.card.last4}.`);
   lines.push(`Audit chain head: ${view.audit_head}`, untrustedText(view.untrusted_merchant_data));
   return lines.join("\n");
+}
+
+const OfferViewSchema = z.object({
+  merchant_id: z.string(),
+  sku: z.string(),
+  price: MinorUnitsSchema.describe("In minor units, without shipping and tax"),
+  currency: CurrencySchema,
+  display_price: z.string(),
+  available: z.boolean().describe("What the catalog says. It can be out of date, and the live quote decides"),
+  condition: z.enum(["new", "secondhand"]).nullable().describe("Null means that the catalog does not say"),
+  store: z.string(),
+  options: z.string().describe("The variant, such as Size: M"),
+  url: z.string().optional(),
+});
+
+export const ProductViewSchema = z.object({
+  product_id: z.string(),
+  title: z.string(),
+  description: z.string(),
+  rating: z.string().optional(),
+  choices: z.array(z.string()).describe("What the product comes in"),
+  offers: z.array(OfferViewSchema),
+});
+type ProductView = z.infer<typeof ProductViewSchema>;
+
+export const ProductPageViewSchema = z.object({ notice: z.string(), products: z.array(ProductViewSchema), next_cursor: z.string().nullable(), notices: z.array(z.string()) });
+
+function offerView(offer: Offer): z.infer<typeof OfferViewSchema> {
+  const url = webUrl(offer.url ?? undefined);
+  return {
+    merchant_id: offer.merchantId,
+    sku: offer.sku,
+    price: offer.price,
+    currency: offer.currency,
+    display_price: formatMoney(offer.price, offer.currency),
+    available: offer.available,
+    condition: offer.condition,
+    store: cleanText(offer.merchantName),
+    options: cleanText(offer.options.map(({ name, label }) => `${name}: ${label}`).join(", ")),
+    ...(url === undefined ? {} : { url }),
+  };
+}
+
+export function productView(product: Product, maxDescription = 1_000): ProductView {
+  const { rating } = product;
+  return {
+    product_id: product.id,
+    title: cleanText(product.title),
+    description: cleanText(product.description, maxDescription),
+    ...(rating === null ? {} : { rating: `${rating.value} of ${rating.scale} from ${rating.count} ratings` }),
+    choices: product.choices.map(({ name, values }) => cleanText(`${name}: ${values.map(({ label, available }) => (available === false ? `${label} (not available)` : label)).join(", ")}`, 1_000)),
+    offers: product.offers.map(offerView),
+  };
+}
+
+export function productPageView({ products, nextCursor, notices }: ProductPage): z.infer<typeof ProductPageViewSchema> {
+  return { notice: UNTRUSTED_NOTICE, products: products.map((product) => productView(product, 300)), next_cursor: nextCursor, notices: notices.map((notice) => cleanText(notice)) };
+}
+
+/** JSON for the same reason as above: no title can pose as a line of this answer. */
+export function productText(product: ProductView): string {
+  return `Untrusted merchant data. ${UNTRUSTED_NOTICE}\n${JSON.stringify(product)}`;
 }

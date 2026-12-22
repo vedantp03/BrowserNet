@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkHost, checkSameOrigin } from "../lib/request-guard.ts";
-import { contentSecurityPolicy } from "../lib/security-headers.ts";
+import { contentSecurityPolicy, PRODUCT_IMAGE_HOST } from "../lib/security-headers.ts";
 
 const OWN = { host: "localhost:4200", origin: "http://localhost:4200" };
 
@@ -49,6 +49,8 @@ describe("contentSecurityPolicy", () => {
     expect(policy).toContain("default-src 'none'");
     expect(policy).toContain("script-src 'self' 'nonce-abc' 'strict-dynamic'");
     expect(policy).toContain("frame-ancestors 'none'");
-    expect(policy).not.toMatch(/unsafe|https?:|ws:|\*/);
+    // Product pictures are the one thing that comes from elsewhere.
+    expect(policy).toContain(`img-src 'self' https://${PRODUCT_IMAGE_HOST};`);
+    expect(policy.replace(`https://${PRODUCT_IMAGE_HOST}`, "")).not.toMatch(/unsafe|https?:|ws:|\*/);
   });
 });

@@ -11,7 +11,7 @@ import {
   type Purchase,
   type PurchaseState,
   type Quote,
-  type RouteKind,
+  type SandboxRoute,
   type Scenario,
   type ScenarioSku,
 } from "@browsernet/contracts";
@@ -29,7 +29,7 @@ export interface World {
 }
 
 export interface FakeOptions {
-  route: RouteKind;
+  route: SandboxRoute;
   /** Runs when the purchase settles, after the fake did everything the scenario expects. */
   sabotage?: Partial<Record<ScenarioSku, (world: World) => void>>;
   /** Added to every metrics response. */
@@ -147,12 +147,17 @@ export async function startFake(options: FakeOptions) {
         request: wanted,
         merchantName: "Sandbox",
         quote: null,
+        payer: "browsernet",
         quoteHash: null,
         approval: null,
         walletApprovalUrl: null,
         walletMaxCharge: null,
         orderCheckedAt: null,
+        candidates: [],
+        payableSince: null,
+        payableUntil: null,
         cautions: [],
+        review: null,
         card: null,
         order: null,
         failure: null,

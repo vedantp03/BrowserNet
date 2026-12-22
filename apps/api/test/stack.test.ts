@@ -13,7 +13,7 @@ import {
   PurchaseSchema,
   type PurchaseState,
   ReceiptSchema,
-  type RouteKind,
+  type SandboxRoute,
 } from "@browsernet/contracts";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
@@ -85,7 +85,7 @@ async function temporaryDirectory(): Promise<string> {
 }
 
 describe("the real stack", { timeout: 60_000 }, () => {
-  it.each<RouteKind>(["ucp", "browser"])("buys BN-OK over HTTP through the %s route", async (route) => {
+  it.each<SandboxRoute>(["ucp", "browser"])("buys BN-OK over HTTP through the %s route", async (route) => {
     const stack = await open({ routes: [route] });
     const { call, request, leaves } = clientFor(stack);
     const { merchant } = stack.sandbox;
@@ -138,7 +138,7 @@ describe("the real stack", { timeout: 60_000 }, () => {
     }
   });
 
-  it.each<RouteKind>(["ucp", "browser"])("closes while a %s purchase and a long poll are in flight", async (route) => {
+  it.each<SandboxRoute>(["ucp", "browser"])("closes while a %s purchase and a long poll are in flight", async (route) => {
     const stack = await open({ routes: [route], timeScale: 1 });
     const { id } = await clientFor(stack).request(stack.sandbox.merchant.id, "one");
     const port = Number(new URL(stack.apiUrl).port);

@@ -8,6 +8,7 @@ export const merchant: Merchant = {
   routes: ["ucp"],
   currency: "USD",
   mode: "test",
+  payer: "browsernet",
 };
 
 export function spendRequest(overrides: Partial<SpendRequest> = {}): SpendRequest {

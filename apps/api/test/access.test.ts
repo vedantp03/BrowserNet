@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createApi } from "../src/api.ts";
 import { createFakeService, QUOTE_HASH, REQUEST } from "./fake-service.ts";
-import { AGENT_KEY, AUTH, bearer, openApi, OWNER_TOKEN, type TestApi } from "./helpers.ts";
+import { AGENT_KEY, AUTH, bearer, fakeParts, openApi, OWNER_TOKEN, type TestApi } from "./helpers.ts";
 
 type Method = "GET" | "POST";
 interface Route {
@@ -11,6 +11,8 @@ interface Route {
   agent: number;
   owner: number;
   body?: Record<string, unknown>;
+  /** Answered by the API itself, without the service, the catalog or the store account. */
+  ownWork?: true;
 }
 
 const ROUTES: Route[] = [
@@ -24,7 +26,34 @@ const ROUTES: Route[] = [
   { method: "GET", pattern: "/v1/purchases/:id/receipt", path: "/v1/purchases/pur_1/receipt", agent: 200, owner: 200 },
   { method: "GET", pattern: "/v1/purchases/:id/audit", path: "/v1/purchases/pur_1/audit", agent: 403, owner: 200 },
   { method: "GET", pattern: "/v1/metrics", path: "/v1/metrics", agent: 403, owner: 200 },
+  { method: "POST", pattern: "/v1/purchases/:id/check", path: "/v1/purchases/pur_1/check", agent: 403, owner: 200 },
+  { method: "POST", pattern: "/v1/purchases/:id/claim", path: "/v1/purchases/pur_1/claim", agent: 403, owner: 200, body: { orderId: "1" } },
+  { method: "POST", pattern: "/v1/products/search", path: "/v1/products/search", agent: 200, owner: 200, body: { query: "socks" } },
+  { method: "POST", pattern: "/v1/products/lookup", path: "/v1/products/lookup", agent: 200, owner: 200, body: { productId: "p1" } },
+  { method: "GET", pattern: "/v1/store-account", path: "/v1/store-account", agent: 403, owner: 200 },
+  { method: "POST", pattern: "/v1/store-account/connect", path: "/v1/store-account/connect", agent: 403, owner: 200 },
+  { method: "POST", pattern: "/v1/store-account/disconnect", path: "/v1/store-account/disconnect", agent: 403, owner: 200 },
+  { method: "GET", pattern: "/v1/app", path: "/v1/app", agent: 403, owner: 200, ownWork: true },
+  { method: "GET", pattern: "/v1/agents", path: "/v1/agents", agent: 403, owner: 200, ownWork: true },
+  { method: "POST", pattern: "/v1/agents", path: "/v1/agents", agent: 403, owner: 201, body: { name: "New" }, ownWork: true },
+  { method: "POST", pattern: "/v1/agents/:id/disconnect", path: "/v1/agents/agent_x/disconnect", agent: 403, owner: 404, ownWork: true },
+  { method: "GET", pattern: "/v1/connect-requests/:id", path: "/v1/connect-requests/x", agent: 403, owner: 404, ownWork: true },
+  { method: "POST", pattern: "/v1/connect-requests/:id/approve", path: "/v1/connect-requests/x/approve", agent: 403, owner: 404, body: { name: "New" }, ownWork: true },
+  { method: "POST", pattern: "/v1/connect-requests/:id/decline", path: "/v1/connect-requests/x/decline", agent: 403, owner: 404, ownWork: true },
 ];
+
+/** The sign-in for agent apps has no credential yet. connect.test.ts covers what it lets through, and /mcp. */
+const OPEN_ROUTES = [
+  "GET /healthz",
+  "GET /.well-known/oauth-protected-resource",
+  "GET /.well-known/oauth-protected-resource/mcp",
+  "GET /.well-known/oauth-authorization-server",
+  "GET /oauth/authorize",
+  "POST /oauth/register",
+  "POST /oauth/token",
+  "POST /oauth/revoke",
+];
+const MCP_ROUTES = ["POST /mcp", "GET /mcp", "DELETE /mcp"];
 
 const NOT_CREDENTIALS: [string, Record<string, string>][] = [
   ["nothing", {}],
@@ -64,9 +93,9 @@ function registeredRoutes(tree: string): string[] {
 
 describe("who may call what", () => {
   it("covers every registered route in this table", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     await app.ready();
-    const expected = [...ROUTES.map((route) => `${route.method} ${route.pattern}`), "GET /healthz"];
+    const expected = [...ROUTES.map((route) => `${route.method} ${route.pattern}`), ...OPEN_ROUTES, ...MCP_ROUTES];
     expect(registeredRoutes(app.printRoutes({ commonPrefix: false })).toSorted()).toEqual(expected.toSorted());
   });
 
@@ -74,7 +103,7 @@ describe("who may call what", () => {
     const name = `${route.method} ${route.pattern}`;
 
     it.each(NOT_CREDENTIALS)(`${name} is 401 with %s, and the service is not called`, async (_label, headers) => {
-      const api = openApi();
+      const api = await openApi();
       const response = await send(api, route, headers);
       expect(response.statusCode).toBe(401);
       expect(response.json()).toEqual({ error: { code: "UNAUTHORIZED", message: expect.any(String) } });
@@ -84,28 +113,32 @@ describe("who may call what", () => {
 
     it(`${name} is ${route.agent} for an agent and ${route.owner} for the owner`, async () => {
       for (const [token, status] of [[AGENT_KEY, route.agent], [OWNER_TOKEN, route.owner]] as const) {
-        const api = openApi();
+        const api = await openApi();
         const response = await send(api, route, bearer(token));
         expect(response.statusCode).toBe(status);
         if (status === 403) {
           expect(response.json()).toMatchObject({ error: { code: "FORBIDDEN" } });
           expect(api.service.calls).toEqual([]);
+          expect(api.parts.calls).toEqual([]);
+          expect(api.parts.agents.list()).toEqual([]);
         } else {
-          expect(api.service.calls).toHaveLength(1);
+          expect([...api.service.calls, ...api.parts.calls]).toHaveLength(route.ownWork ? 0 : 1);
+          // Whatever the parts attach to their answers stays inside.
+          expect(response.body).not.toContain("internal-");
         }
       }
     });
   }
 
   it("serves /healthz to anyone", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     const response = await app.inject("/healthz");
     expect(response.statusCode).toBe(200);
     expect(response.json()).toEqual({ ok: true });
   });
 
   it("needs a credential even to learn that an address does not exist", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     for (const url of ["/", "/v1", "/v1/purchases/pur_1/approve/", "//v1/metrics", "/V1/metrics", "/healthz/x"]) {
       expect((await app.inject(url)).statusCode, url).toBe(401);
       const known = await app.inject({ url, headers: bearer(OWNER_TOKEN) });
@@ -115,7 +148,7 @@ describe("who may call what", () => {
   });
 
   it("does not answer other methods on known addresses", async () => {
-    const { app, service } = openApi();
+    const { app, service } = await openApi();
     for (const method of ["PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const) {
       expect((await app.inject({ method, url: "/v1/purchases/pur_1" })).statusCode, method).toBe(401);
       expect((await app.inject({ method, url: "/v1/purchases/pur_1", headers: bearer(OWNER_TOKEN) })).statusCode, method).toBe(404);
@@ -124,7 +157,7 @@ describe("who may call what", () => {
   });
 
   it("passes on the identity that belongs to the key and ignores identities in the request", async () => {
-    const api = openApi();
+    const api = await openApi();
     const spoof = { "x-agent-id": "agent-b", "x-forwarded-user": "owner", "x-actor-kind": "owner" };
     await api.app.inject({ url: "/v1/purchases", headers: { ...bearer(AGENT_KEY), ...spoof } });
     await api.app.inject({ url: "/v1/purchases", headers: { authorization: `bearer ${OWNER_TOKEN}` } });
@@ -135,7 +168,7 @@ describe("who may call what", () => {
   });
 
   it("answers a malformed address without calling the service", async () => {
-    const { app, service } = openApi();
+    const { app, service } = await openApi();
     for (const [url, status] of [["/v1/purchases/%zz", 400], [`/v1/purchases/${"a".repeat(101)}`, 414]] as const) {
       const response = await app.inject(url);
       expect(response.statusCode).toBe(status);
@@ -145,7 +178,7 @@ describe("who may call what", () => {
   });
 
   it("checks the credential before it reads the body", async () => {
-    const { app } = openApi();
+    const { app } = await openApi();
     const response = await app.inject({
       method: "POST",
       url: "/v1/purchases",
@@ -156,9 +189,10 @@ describe("who may call what", () => {
   });
 });
 
-describe("startup checks", () => {
+describe("startup checks", async () => {
   const service = createFakeService();
-  const start = (auth: Parameters<typeof createApi>[0]["auth"]) => () => createApi({ service, auth });
+  const parts = await fakeParts();
+  const start = (auth: Parameters<typeof createApi>[0]["auth"]) => () => createApi({ service, ...parts, auth });
 
   it("refuses an agent key that equals the owner token", () => {
     expect(start({ ownerToken: "same", agentKeys: { other: "agent-a", same: "agent-b" } })).toThrow(/equals the owner token/);
@@ -177,7 +211,7 @@ describe("startup checks", () => {
   });
 
   it("refuses a route that does not say who may call it", async () => {
-    const app = createApi({ service, auth: AUTH });
+    const app = createApi({ service, ...parts, auth: AUTH });
     expect(() => app.get("/v1/new", async () => "open")).toThrow(/does not say who may call it/);
     await app.close();
   });

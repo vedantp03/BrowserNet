@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { NavLink } from "@/components/nav-link.tsx";
+import { loadInfo } from "@/lib/server.ts";
 import "./globals.css";
 
 export const metadata: Metadata = { title: { default: "BrowserNet", template: "%s · BrowserNet" } };
@@ -16,7 +17,14 @@ export const viewport: Viewport = {
 /** Every page is live data behind a per-request script nonce, so nothing may be prerendered. */
 export const dynamic = "force-dynamic";
 
-export default function RootLayout({ children }: { children: ReactNode }) {
+const MODE_COPY = {
+  sandbox: { short: "Practice", more: ": no real money moves" },
+  live: { short: "Real stores", more: ": you pay at the store" },
+} as const;
+
+export default async function RootLayout({ children }: { children: ReactNode }) {
+  const info = await loadInfo();
+  const mode = info.ok ? MODE_COPY[info.data.mode] : null;
   return (
     <html lang="en">
       <body>
@@ -30,11 +38,15 @@ export default function RootLayout({ children }: { children: ReactNode }) {
             </Link>
             <nav aria-label="Main">
               <NavLink href="/">Purchases</NavLink>
+              <NavLink href="/connections">Connections</NavLink>
               <NavLink href="/metrics">Metrics</NavLink>
             </nav>
-            <p className="test-mode">
-              Test mode<span className="test-mode-more">: no real money moves</span>
-            </p>
+            {mode && (
+              <p className="mode">
+                {mode.short}
+                <span className="mode-more">{mode.more}</span>
+              </p>
+            )}
           </div>
         </header>
         <main id="content" tabIndex={-1}>

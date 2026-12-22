@@ -4,7 +4,7 @@ import { FailureSchema, HandoffSchema } from "./failures.ts";
 import { CurrencySchema, MinorUnitsSchema } from "./money.ts";
 import { PurchaseStateSchema } from "./states.ts";
 
-export const RouteKindSchema = z.enum(["ucp", "browser"]);
+export const RouteKindSchema = z.enum(["ucp", "browser", "shop"]);
 export type RouteKind = z.infer<typeof RouteKindSchema>;
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
@@ -19,22 +19,38 @@ export const OriginSchema = z.string().refine((value) => {
   return url.protocol === "http:" && LOOPBACK_HOSTS.has(url.hostname);
 }, "must be an exact https origin, or an http loopback origin");
 
-/** Registered by the operator. Nothing here may be derived from page content or agent input. */
-export const MerchantSchema = z.object({
-  id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
+/** Who enters the payment. For "owner", BrowserNet never holds a card: the owner pays on the merchant's own page. */
+export const PayerSchema = z.enum(["browsernet", "owner"]);
+export type Payer = z.infer<typeof PayerSchema>;
+
+/**
+ * Test merchants are registered by the operator, and nothing about them may come from page content or
+ * agent input. Live merchants are found by their domain, so nothing about them is trusted with a card.
+ */
+const MerchantFieldsSchema = z.object({
+  /** A short name, or the store's domain for a merchant that is found through a catalog. */
+  id: z.string().regex(/^[a-z0-9](?:[a-z0-9-]|\.(?=[a-z0-9])){1,126}$/),
   name: z.string().min(1).max(120),
   origin: OriginSchema,
-  /** The only origins allowed to receive card details for this merchant. */
-  paymentOrigins: z.array(OriginSchema).min(1),
+  /** The only origins allowed to receive card details for this merchant. Empty when the owner pays. */
+  paymentOrigins: z.array(OriginSchema),
   /** Tried in this order at quote time. */
   routes: z.array(RouteKindSchema).min(1),
   /** Key of the browser checkout profile, required when `routes` includes "browser". */
   browserProfile: z.string().optional(),
   currency: CurrencySchema,
-  /** Only test merchants exist until sandbox completion has been measured. */
-  mode: z.literal("test"),
+  /** Whether real money moves here. */
+  mode: z.enum(["test", "live"]),
+  payer: PayerSchema,
 });
+/** BrowserNet pays with test cards only, so where real money moves the owner pays, and no origin may receive a card. */
+export const MerchantSchema = MerchantFieldsSchema.refine(
+  ({ mode, payer, paymentOrigins }) => (payer === "owner" ? paymentOrigins.length === 0 : mode === "test" && paymentOrigins.length > 0),
+  "the payer does not fit the merchant's mode and payment origins",
+);
 export type Merchant = z.infer<typeof MerchantSchema>;
+/** What anybody who may shop here gets to know about a merchant. */
+export const PublicMerchantSchema = MerchantFieldsSchema.pick({ id: true, name: true, currency: true, routes: true });
 
 export const BuyerSchema = z.object({
   email: z.email(),
@@ -55,7 +71,11 @@ export type Buyer = z.infer<typeof BuyerSchema>;
 /** What an agent asks for. The agent never supplies prices, URLs, or payment details. */
 export const PurchaseRequestSchema = z.strictObject({
   merchantId: MerchantSchema.shape.id,
-  sku: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
+  /**
+   * The merchant's own ID for the exact variant, copied from the catalog as it was returned. Slashes only
+   * occur in Shopify's kind of ID, because a route may put a SKU into an address.
+   */
+  sku: z.string().regex(/^(?:[A-Za-z0-9._-]{1,64}|gid:\/\/shopify\/[A-Za-z]{1,40}\/\d{1,20})$/),
   quantity: z.number().int().min(1).max(20),
   /** The most the agent believes the owner wants to pay, all in. The owner still approves the exact total. */
   maxTotal: MinorUnitsSchema.positive(),
@@ -65,10 +85,11 @@ export const PurchaseRequestSchema = z.strictObject({
 export type PurchaseRequest = z.infer<typeof PurchaseRequestSchema>;
 
 export const LineSchema = z.object({
-  sku: z.string().min(1).max(64),
+  sku: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   quantity: z.number().int().min(1),
   unitPrice: MinorUnitsSchema,
+  imageUrl: z.url().optional(),
 });
 export type Line = z.infer<typeof LineSchema>;
 
@@ -142,6 +163,8 @@ export type Shipment = z.infer<typeof ShipmentSchema>;
 
 export const OrderSchema = z.object({
   id: z.string().min(1).max(120),
+  /** The number that the merchant shows its customers, such as #2042, when that is not the ID. */
+  label: z.string().min(1).max(60).optional(),
   permalinkUrl: z.url(),
   status: z.enum(["placed", "cancelled"]),
   total: MinorUnitsSchema,
@@ -153,6 +176,17 @@ export const OrderSchema = z.object({
   shipment: ShipmentSchema.optional(),
 });
 export type Order = z.infer<typeof OrderSchema>;
+
+/** An order from the owner's own order history that may belong to a purchase. The merchant did not say that it does. */
+export const OrderCandidateSchema = z.object({
+  order: OrderSchema,
+  placedAt: z.iso.datetime(),
+  /** What was ordered, in the merchant's words. */
+  items: z.string().max(300),
+  /** Whether item, quantity, total and currency are all what the owner approved. */
+  exact: z.boolean(),
+});
+export type OrderCandidate = z.infer<typeof OrderCandidateSchema>;
 
 /** Something the owner should know before approving. It never blocks a purchase by itself. */
 export const CautionSchema = z.discriminatedUnion("code", [
@@ -166,8 +200,31 @@ export const CautionSchema = z.discriminatedUnion("code", [
   }),
   /** How many of BrowserNet's recent orders this merchant cancelled after confirming them. */
   z.object({ code: z.literal("MERCHANT_CANCELS_ORDERS"), cancelled: z.number().int().min(1), orders: z.number().int().min(1) }),
+  /** The merchant asks for something on its own page that BrowserNet cannot answer, so the total can still change there. */
+  z.object({ code: z.literal("MERCHANT_ASKS_MORE") }),
+  /** The merchant sells this item as used. */
+  z.object({ code: z.literal("SECONDHAND") }),
 ]);
 export type Caution = z.infer<typeof CautionSchema>;
+
+/**
+ * What a live merchant wants its buyer to see before paying. It holds the owner's address, so it is for
+ * the owner only: agents never get it, and it never goes into the audit log.
+ */
+export const ReviewSchema = z.object({
+  /** The checkout in the platform's own words, as markdown. It has to be shown unchanged. */
+  summary: z.string().min(1).max(8_000).nullable(),
+  /** The merchant's own lines between the items and the total, with its labels. */
+  charges: z.array(z.object({ label: z.string().min(1).max(120), amount: z.number().int() })).max(20),
+  shipTo: z.string().min(1).max(400).nullable(),
+  delivery: z.object({ name: z.string().min(1).max(200), detail: z.string().max(300) }).nullable(),
+  /** Warnings and disclosures that the merchant requires the buyer to see. */
+  notices: z.array(z.string().min(1).max(2_000)).max(20),
+  /** Refund policy, terms and the like. */
+  policies: z.array(z.object({ title: z.string().min(1).max(120), url: z.url() })).max(20),
+  productUrl: z.url().nullable(),
+});
+export type Review = z.infer<typeof ReviewSchema>;
 
 export const PurchaseSchema = z.object({
   id: z.string(),
@@ -176,6 +233,7 @@ export const PurchaseSchema = z.object({
   state: PurchaseStateSchema,
   request: PurchaseRequestSchema,
   merchantName: z.string(),
+  payer: PayerSchema.default("browsernet"),
   quote: QuoteSchema.nullable(),
   /** Present once quoted. The owner sends it back when approving. */
   quoteHash: z.string().nullable(),
@@ -188,8 +246,16 @@ export const PurchaseSchema = z.object({
   order: OrderSchema.nullable(),
   /** When the merchant last answered about this order. What `order` says is only known to be true at this moment. */
   orderCheckedAt: z.iso.datetime().nullable().default(null),
+  /** Orders that the owner has to say yes to, because nothing proves that one of them is this purchase. Always empty for agents. */
+  candidates: z.array(OrderCandidateSchema).max(10).default([]),
+  /** When the owner first got the merchant's payment page. Before that, they cannot have paid for this purchase. */
+  payableSince: z.iso.datetime().nullable().default(null),
+  /** When that page was first seen to be gone. */
+  payableUntil: z.iso.datetime().nullable().default(null),
   /** Set when quoted. */
   cautions: z.array(CautionSchema).default([]),
+  /** Always null for agents. */
+  review: ReviewSchema.nullable().default(null),
   failure: FailureSchema.nullable(),
   handoff: HandoffSchema.nullable(),
   createdAt: z.iso.datetime(),
@@ -232,11 +298,13 @@ export const MetricsSchema = z.object({
   purchases: z.number().int(),
   byState: z.record(z.string(), z.number().int()),
   byFailure: z.record(z.string(), z.number().int()),
+  /** Payments that BrowserNet submitted, plus the owner's own payments that led to an order. */
   submitted: z.number().int(),
   /** Confirmed, and not later cancelled, over everything that was submitted. Null when nothing was. */
   confirmedCompletionRate: z.number().nullable(),
   cancelRate: z.number().nullable(),
   unknownOutcomeRate: z.number().nullable(),
+  /** Of the payments that BrowserNet submitted. How long owners take to pay says nothing about it. */
   medianApprovalToConfirmedMs: z.number().nullable(),
 });
 export type Metrics = z.infer<typeof MetricsSchema>;

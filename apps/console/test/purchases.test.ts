@@ -1,8 +1,9 @@
 import { PURCHASE_STATES, type Purchase } from "@browsernet/contracts";
 import { describe, expect, it } from "vitest";
-import { cautionCopy, FINISHED_STATES, groupOpen, headline, inProgress, mayChange, OPEN_STATES, paymentFact, splitCancelled, versionOf } from "../lib/purchases.ts";
+import { stateSentence } from "../lib/copy.ts";
+import { cautionCopy, connectionsVersion, explanation, FINISHED_STATES, groupOpen, headline, inProgress, itemSummary, mayChange, OPEN_STATES, paymentFact, splitCancelled, versionOf } from "../lib/purchases.ts";
 import { toTimeline } from "../lib/timeline.ts";
-import { auditFor, makeFixtures } from "./fixtures.ts";
+import { auditFor, makeAgents, makeFixtures, STORE_ACCOUNTS } from "./fixtures.ts";
 
 const NOW = Date.parse("2026-12-21T17:00:00.000Z");
 const { purchases } = makeFixtures(NOW);
@@ -19,13 +20,21 @@ describe("grouping", () => {
   });
 
   it("lists the quote that expires first at the top", () => {
-    expect(groupOpen(purchases).waiting.map((purchase) => purchase.id)).toEqual(["pur_waiting", "pur_multi"]);
+    expect(groupOpen(purchases).waiting.map((purchase) => purchase.id)).toEqual(["pur_waiting", "pur_multi", "pur_store", "pur_used"]);
   });
 
   it("lists what needs the owner before what BrowserNet is doing", () => {
     const active = groupOpen(purchases).active;
     const needsOwner = active.map((purchase) => purchase.state === "handed_off" || purchase.walletApprovalUrl !== null);
-    expect(needsOwner).toEqual([true, true, true, true, false, false, false, false]);
+    expect(needsOwner).toEqual([true, true, true, true, true, true, false, false, false, false]);
+    expect(active.map(({ id }) => id)).toEqual(expect.arrayContaining(["pur_over", "pur_which"]));
+  });
+
+  it("sets apart what is ready to pay, and keeps watching it for the order", () => {
+    const { toPay, active } = groupOpen(purchases);
+    expect(toPay.map(({ id }) => id)).toEqual(["pur_topay", "pur_maybe"]);
+    expect(active.map(({ id }) => id)).not.toContain("pur_topay");
+    expect(inProgress([find("pur_topay")])).toBe(true);
   });
 
   it("stops refreshing when everything has settled", () => {
@@ -45,6 +54,8 @@ describe("orders after they were confirmed", () => {
   it("keeps an eye on what the merchant can still change", () => {
     expect(mayChange([find("pur_confirmed")])).toBe(true);
     expect(mayChange([find("pur_abandoned"), find("pur_failed_OVER_CAP")])).toBe(false);
+    // The owner had the payment page, so an order can still turn up.
+    expect(mayChange([find("pur_calledoff")])).toBe(true);
   });
 
   it("does not refresh a list only because an order was looked at", () => {
@@ -59,6 +70,9 @@ describe("orders after they were confirmed", () => {
     expect(cautionCopy({ ...similar, state: "confirmed" }, "Shop").text).toMatch(/^You already bought this item here/);
     expect(cautionCopy({ ...similar, state: "handed_off" }, "Shop")).toMatchObject({ text: expect.stringMatching(/^You may already have paid/), purchaseId: "pur_1" });
     expect(cautionCopy({ code: "MERCHANT_CANCELS_ORDERS", cancelled: 2, orders: 5 }, "Shop").text).toBe("Shop cancelled 2 of the last 5 orders that BrowserNet placed there, after confirming them.");
+    expect(cautionCopy({ code: "SECONDHAND" }, "Shop").text).toBe("Shop sells this item as used.");
+    expect(cautionCopy({ ...similar, state: "draft" }, "Shop").text).toMatch(/^Another purchase of this item here was already under way/);
+    expect(cautionCopy({ code: "MERCHANT_ASKS_MORE" }, "Shop").text).toMatch(/total there can still change/);
     expect(cautionCopy({ code: "MERCHANT_CANCELS_ORDERS", cancelled: 1, orders: 1 }, "Shop").text).toBe("Shop cancelled the only order that BrowserNet placed there, after confirming it.");
   });
 });
@@ -69,8 +83,38 @@ describe("what the owner is told", () => {
     expect(headline(find("pur_unknown"))).toBe("Payment may have gone through");
   });
 
+  it("never says that BrowserNet pays where the owner does", () => {
+    expect(headline(find("pur_store"))).toBe("Buy this from Quiet Kiln for $24.44?");
+    expect(headline(find("pur_topay"))).toBe("Ready for you to pay");
+    for (const state of ["awaiting_approval", "approved", "paying", "confirmed"] as const) {
+      expect(stateSentence({ state, payer: "owner" })).not.toBe(stateSentence({ state, payer: "browsernet" }));
+      expect(headline({ ...find("pur_store"), state })).not.toMatch(/^Pay/);
+      expect(stateSentence({ state, payer: "owner" })).not.toMatch(/get(?:ting)? a card|BrowserNet pays/);
+    }
+    expect(paymentFact(find("pur_topay"))).toMatch(/has not seen an order yet/);
+    expect(paymentFact(find("pur_store"))).toBe("Nothing was paid.");
+    // Approved, but stopped before the owner got the payment page.
+    expect(paymentFact({ ...find("pur_topay"), state: "failed", handoff: null, payableSince: null })).toBe("Nothing was paid.");
+    expect(paymentFact(find("pur_calledoff"))).toContain("If you did pay at the store, ask them");
+  });
+
+  it("does not say that nothing was bought when the owner may have paid", () => {
+    expect(headline(find("pur_abandoned"))).toBe("Nothing was bought");
+    expect(headline(find("pur_calledoff"))).toBe("This purchase was closed");
+    expect(stateSentence(find("pur_calledoff"))).toMatch(/knows of no order/);
+    expect(headline(find("pur_over"))).toBe("Did you pay for this?");
+    expect(explanation(find("pur_over"))).toMatch(/has not found an order/);
+    expect(explanation(find("pur_which"))).toMatch(/found orders that could be this purchase/);
+    expect(explanation(find("pur_topay"))).toMatch(/has not seen an order yet/);
+  });
+
+  it("does not show a catalog's long ID as the item", () => {
+    expect(itemSummary({ ...find("pur_store"), quote: null })).toBe("1 × item");
+    expect(itemSummary({ ...find("pur_waiting"), quote: null })).toBe("1 × BN-OK");
+  });
+
   it("never claims that nothing was paid once a payment was submitted", () => {
-    for (const purchase of purchases) {
+    for (const purchase of purchases.filter(({ payer }) => payer === "browsernet")) {
       const fact = paymentFact(purchase);
       if (purchase.submittedAt === null) expect(fact).toBe("No payment was submitted.");
       else expect(fact).toMatch(/^A payment was submitted once/);
@@ -90,6 +134,15 @@ describe("versionOf", () => {
   });
 });
 
+describe("connectionsVersion", () => {
+  it("changes with the agents and with the account", () => {
+    const base = connectionsVersion(makeAgents(), STORE_ACCOUNTS.connected);
+    expect(connectionsVersion(makeAgents(), STORE_ACCOUNTS.connected)).toBe(base);
+    expect(connectionsVersion(makeAgents().slice(1), STORE_ACCOUNTS.connected)).not.toBe(base);
+    expect(connectionsVersion(makeAgents(), STORE_ACCOUNTS.expired)).not.toBe(base);
+  });
+});
+
 describe("toTimeline", () => {
   const event = (type: string, data: Record<string, unknown> = {}, actor: "owner" | "agent" | "system" = "system") => {
     const [first] = auditFor("pur_1", ["draft"], NOW);
@@ -106,7 +159,10 @@ describe("toTimeline", () => {
   it("says who called it off", () => {
     expect(one("state.abandoned", {}, "owner")?.text).toBe("You declined the purchase.");
     expect(one("state.abandoned", {}, "agent")?.text).toBe("The agent called the purchase off.");
+    expect(toTimeline([event("state.approved", {}, "owner"), event("state.abandoned", {}, "owner")]).at(-1)?.text).toBe("You called the purchase off.");
     expect(one("state.abandoned")?.text).toBe("The purchase was called off.");
+    expect(one("state.confirmed", { source: "owner" }, "owner")?.text).toBe("You said which order this is.");
+    expect(one("handoff.updated", { reason: "CHECKOUT_OVER" })?.detail).toBe("Did you pay for this?");
   });
 
   it("keeps an unknown event readable and leaves its data out", () => {

@@ -1,5 +1,10 @@
 import {
-  MerchantSchema,
+  type Product,
+  type ProductLookup,
+  type ProductPage,
+  ProductPageSchema,
+  ProductSchema,
+  type ProductSearch,
   type Purchase,
   type PurchaseRequest,
   PurchaseSchema,
@@ -9,12 +14,11 @@ import {
 } from "@browsernet/contracts";
 import { z } from "zod";
 
-export const PublicMerchantSchema = MerchantSchema.pick({ id: true, name: true, currency: true, routes: true });
-export type PublicMerchant = z.infer<typeof PublicMerchantSchema>;
-
 const ErrorBodySchema = z.object({ error: z.object({ code: z.string().max(80), message: z.string().max(1000) }) });
 
 const REQUEST_TIMEOUT_MS = 15_000;
+/** The catalog behind the API can be slow, and MCP clients commonly give up on a call after 60 seconds. */
+const SEARCH_TIMEOUT_MS = 45_000;
 const LOOPBACK = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 /** The API answered with an error, so it is known what happened to the call. */
@@ -39,7 +43,8 @@ export class ApiUnavailable extends Error {
 }
 
 export interface ApiClient {
-  merchants(signal: AbortSignal): Promise<PublicMerchant[]>;
+  search(search: ProductSearch, signal: AbortSignal): Promise<ProductPage>;
+  lookup(lookup: ProductLookup, signal: AbortSignal): Promise<Product>;
   request(request: PurchaseRequest, idempotencyKey: string, signal: AbortSignal): Promise<Purchase>;
   /** The agent's own purchases, newest first. */
   list(limit: number, signal: AbortSignal): Promise<Purchase[]>;
@@ -99,7 +104,8 @@ export function createApiClient(options: { apiUrl: string; agentKey: string }): 
     }
     if (!ok) {
       const parsed = ErrorBodySchema.safeParse(body);
-      // A 5xx says nothing about whether the work was done before it went wrong.
+      // A 5xx says nothing about whether the work was done before it went wrong, except where the catalog itself said so.
+      if (parsed.success && parsed.data.error.code === "UNAVAILABLE") throw new ApiRejection(status, "UNAVAILABLE", parsed.data.error.message);
       if (status >= 500 || !parsed.success) throw new ApiUnavailable(`BrowserNet answered with HTTP status ${status}`);
       throw new ApiRejection(status, parsed.data.error.code, parsed.data.error.message);
     }
@@ -111,7 +117,8 @@ export function createApiClient(options: { apiUrl: string; agentKey: string }): 
   const purchasePath = (id: string, rest = "") => `/v1/purchases/${encodeURIComponent(id)}${rest}`;
 
   return {
-    merchants: (signal) => call(z.array(PublicMerchantSchema), "/v1/merchants", { method: "GET", signal }),
+    search: (search, signal) => call(ProductPageSchema, "/v1/products/search", { method: "POST", body: search, signal, timeoutMs: SEARCH_TIMEOUT_MS }),
+    lookup: (lookup, signal) => call(ProductSchema, "/v1/products/lookup", { method: "POST", body: lookup, signal, timeoutMs: SEARCH_TIMEOUT_MS }),
     request: (request, idempotencyKey, signal) =>
       call(PurchaseSchema, "/v1/purchases", { method: "POST", body: request, headers: { "idempotency-key": idempotencyKey }, signal }),
     list: (limit, signal) => call(z.array(PurchaseSchema), `/v1/purchases?limit=${limit}`, { method: "GET", signal }),

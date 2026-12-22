@@ -1,14 +1,17 @@
 import type {
   AuditEvent,
   Buyer,
+  Caution,
   Line,
   Merchant,
   Metrics,
   Order,
+  OrderCandidate,
   Purchase,
   PurchaseRequest,
   Quote,
   Receipt,
+  Review,
   RouteKind,
   Totals,
 } from "./entities.ts";
@@ -29,6 +32,11 @@ export interface RouteContext {
   buyer: Buyer;
   /** The order that is already on record, so that `inspect` can ask about it after the checkout itself is gone. */
   order: Order | null;
+  /**
+   * The owner may have paid since this moment, so `inspect` may offer orders that were placed after it. Null
+   * when no such offer is wanted, in which case the owner's order history should not be searched for one.
+   */
+  payableSince: string | null;
   /** Aborts on shutdown or when the time budget for this step runs out. */
   signal: AbortSignal;
   /** Adds a step to the audit log. `data` must not hold card details or raw HTML. */
@@ -36,7 +44,15 @@ export interface RouteContext {
 }
 
 export type QuoteResult =
-  | { kind: "quoted"; quote: Quote; routeState: RouteState }
+  | {
+      kind: "quoted";
+      quote: Quote;
+      routeState: RouteState;
+      /** The store's own name, when the merchant was only known by its domain. */
+      merchantName?: string;
+      review?: Review;
+      cautions?: Caution[];
+    }
   | { kind: "failed"; failure: Failure }
   /** This route cannot serve the merchant at all. Core tries the merchant's next route. */
   | { kind: "unsupported"; detail: string };
@@ -60,6 +76,12 @@ export interface ExecuteHooks {
    * After it resolves, submit at most once.
    */
   commitSubmit(observed: ObservedCheckout, routeState: RouteState): Promise<void>;
+  /**
+   * For merchants with `payer: "owner"`, in place of the two above: the same policy check, right before
+   * the checkout is handed to the owner with an OWNER_PAYMENT handoff. `terms` is what the checkout says now
+   * about everything but the money, made in the same way as for the quote. Throws CheckoutHalt.
+   */
+  confirmHandoff(observed: ObservedCheckout, terms: { review: Review | null; cautions: Caution[] }): Promise<void>;
 }
 
 export type ExecuteResult =
@@ -70,13 +92,26 @@ export type ExecuteResult =
   | { kind: "failed"; failure: Failure }
   | { kind: "handoff"; handoff: Handoff };
 
+/**
+ * `candidates` are orders that could belong to this purchase, for merchants that the owner pays. Leave them
+ * out when the order history was not searched this time. Core decides what they are worth, because only core
+ * knows which of them belong to other purchases.
+ */
 export type InspectResult =
+  /** The merchant itself says that this order came from this checkout, or it is the order that is on record. */
   | { kind: "order"; order: Order }
-  | { kind: "none"; conclusive: boolean; failure?: Failure; detail: string }
-  | { kind: "handoff"; handoff: Handoff };
+  | { kind: "none"; conclusive: boolean; failure?: Failure; detail: string; candidates?: OrderCandidate[] }
+  | { kind: "handoff"; handoff: Handoff }
+  /**
+   * The owner can no longer pay at this checkout, and it names no order. `unpaid` is true only when nothing
+   * points to a payment: the order history could be read, and nothing was bought from this merchant.
+   */
+  | { kind: "closed"; detail: string; unpaid: boolean; candidates?: OrderCandidate[] };
 
 export interface RouteAdapter {
   readonly route: RouteKind;
+  /** The least time between two regular looks at one purchase, before and after there is an order. For services that limit polling. */
+  readonly inspectEvery?: { checkoutMs: number; orderMs: number };
   /** Reaches a payable checkout and reads its final total. Never enters payment details. */
   quote(ctx: RouteContext): Promise<QuoteResult>;
   execute(ctx: RouteContext, quote: Quote, routeState: RouteState, hooks: ExecuteHooks): Promise<ExecuteResult>;
@@ -111,7 +146,8 @@ export interface SpendRequest {
 
 /** Issues a card limited to one merchant and one exact amount. */
 export interface WalletAdapter {
-  readonly kind: "sandbox" | "link-test";
+  /** "none" is for a BrowserNet whose merchants are all paid by the owner. It refuses every request. */
+  readonly kind: "sandbox" | "link-test" | "none";
   requestSpend(request: SpendRequest): Promise<Spend>;
   getSpend(id: string): Promise<Spend>;
   /** Only valid for an approved spend. The card stays inside the returned handle. */
@@ -133,6 +169,10 @@ export const SERVICE_ERROR_CODES = [
   "QUOTE_CHANGED",
   /** The purchase is in a state that does not allow this. */
   "WRONG_STATE",
+  /** This agent already has as many purchases waiting as the owner's policy allows. */
+  "TOO_MANY_WAITING",
+  /** This agent has made as many requests in the last hour as the owner's policy allows. */
+  "TOO_MANY_REQUESTS",
 ] as const;
 export type ServiceErrorCode = (typeof SERVICE_ERROR_CODES)[number];
 
@@ -159,11 +199,18 @@ export interface PurchaseService {
   listPurchases(actor: Actor, filter?: { states?: PurchaseState[]; limit?: number }): Promise<Purchase[]>;
   approve(actor: Actor, id: string, quoteHash: string): Promise<Purchase>;
   decline(actor: Actor, id: string): Promise<Purchase>;
-  /** Only while `isCancellable(state)`. */
+  /**
+   * Only while `isCancellable(state)`. The owner can also call off a purchase that waits for their own payment.
+   * The merchant is asked once more before that, and an order that turns up then is recorded instead.
+   */
   cancel(actor: Actor, id: string): Promise<Purchase>;
   receipt(actor: Actor, id: string): Promise<Receipt>;
   audit(actor: Actor, id: string): Promise<{ events: AuditEvent[]; intact: boolean }>;
   metrics(actor: Actor): Promise<Metrics>;
+  /** The owner says that one of the purchase's `candidates` is its order. Owner only. */
+  claimOrder(actor: Actor, id: string, orderId: string): Promise<Purchase>;
+  /** Asks the merchant about this purchase again soon instead of at the next regular look. Owner only. */
+  checkNow(actor: Actor, id: string): Promise<Purchase>;
   /** Resolves when the purchase leaves `whileIn`, or with its current state after `timeoutMs`. */
   waitForChange(actor: Actor, id: string, whileIn: PurchaseState[], timeoutMs: number): Promise<Purchase>;
 }

@@ -219,6 +219,7 @@ export async function startFakeMerchant() {
     routes: ["ucp"],
     currency: "USD",
     mode: "test",
+    payer: "browsernet",
   };
 
   return {

@@ -15,6 +15,8 @@ interface Props {
   now: number;
   /** Takes the focus once the decision is recorded and this panel is gone. */
   statusId: string;
+  /** The owner pays at the store afterwards. Otherwise approving lets BrowserNet pay. */
+  ownerPays: boolean;
 }
 
 /**
@@ -22,7 +24,7 @@ interface Props {
  * the button goes away until the owner says they have read the new total, so an amount can never
  * change under a click.
  */
-export function DecisionPanel({ purchaseId, quoteHash, amount, expiresAt, now, statusId }: Props) {
+export function DecisionPanel({ purchaseId, quoteHash, amount, expiresAt, now, statusId, ownerPays }: Props) {
   const [seen, setSeen] = useState({ quoteHash, amount });
   const [approval, approveAction, approving] = useActionState(approvePurchase, null);
   const [refusal, declineAction, declining] = useActionState(declinePurchase, null);
@@ -109,8 +111,9 @@ export function DecisionPanel({ purchaseId, quoteHash, amount, expiresAt, now, s
 
       {!expired && (
         <p className="note">
-          Approving lets BrowserNet pay this merchant exactly {changed ? "the total you approve" : seen.amount}, once. If the price or the items change at the
-          checkout, it stops.
+          {ownerPays
+            ? "Approving does not pay anything. BrowserNet compares the store’s live checkout with this quote. If they match, you get the store’s own page to pay on. If anything changed, it stops."
+            : `Approving lets BrowserNet pay this merchant exactly ${changed ? "the total you approve" : seen.amount}, once. If the price or the items change at the checkout, it stops.`}
         </p>
       )}
       <noscript>

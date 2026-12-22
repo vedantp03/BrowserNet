@@ -1,80 +1,109 @@
 # BrowserNet
 
-BrowserNet lets a shopping agent buy one thing for its owner.
-The agent asks, BrowserNet gets a live quote, the owner approves that exact total, and the payment is submitted at most once.
-BrowserNet then checks with the merchant what really happened before it reports an outcome.
+BrowserNet lets your shopping agent buy from real stores, while you keep the last word.
+Your agent searches and asks.
+BrowserNet opens the store's checkout and gets the exact total, with shipping and tax.
+You approve that total, pay on the store's own page, and BrowserNet follows the order.
 
-Everything runs in test mode.
-The only merchant is a local sandbox shop that misbehaves on purpose, and no real money can move.
+- An agent can ask for a purchase. It can never approve or pay for one.
+- If the store's checkout no longer matches what you approved, BrowserNet stops before you pay. That covers the total, the item, the address, the delivery and the conditions of sale.
+- It never says that something was bought before the store has the order. When it cannot tell which order is yours, it asks you.
+- It keeps checking the order for 30 days and shows a cancellation, with the store's reason.
+
+It works with Shopify stores that sell through [Shop](https://shop.app).
 `docs/ARCHITECTURE.md` has the design and the safety rules.
 
-## Run it
+## Start it
 
-You need Node 22 or newer and Google Chrome.
+You need Node 22 or newer.
 
 ```sh
 npm install
-npm start          # API on 4100 and the sandbox shop on 4300 to 4302
-npm run console    # in a second terminal: the owner's console on http://localhost:4200
+npm start
 ```
 
-The first start writes the owner token and the agent key to `.data/credentials.json`.
-The console reads the owner token from there by itself.
+This opens your console at <http://localhost:4200> and prints its name and password, for when the browser asks.
+The password keeps other programs on your computer from approving purchases in your name.
+Start BrowserNet in your own terminal and not through an agent, because whoever sees the password can approve.
 
-To pay with test cards from your own [Link](https://link.com) account instead of the built-in test wallet, install `@stripe/link-cli`, log in with `link-cli auth login`, and start with:
+In the console, go to **Connections**:
+
+1. **Connect Shop.** You sign in on Shop's own page. BrowserNet takes your delivery address from there and never sees your password or cards.
+2. **Connect an agent.** Choose your app and follow its steps.
+
+For Claude Code that is:
 
 ```sh
-BROWSERNET_WALLET=link-test npm start      # add BROWSERNET_LINK_CLI=/path/to/link-cli if it is not on the PATH
+claude mcp add --transport http --scope user browsernet http://localhost:4100/mcp
+claude mcp login browsernet
+```
+
+The console has the steps for Codex, Cursor, VS Code, Claude Desktop and other apps that support MCP.
+Now ask your agent for something, such as "find me wool socks under $25 and request the best ones".
+The purchase shows up in the console.
+
+Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a browser, cannot reach a BrowserNet on your computer.
+
+### Settings
+
+| Variable | Default | |
+| --- | --- | --- |
+| `BROWSERNET_COUNTRY` | `US` | Products and prices for this country |
+| `BROWSERNET_CURRENCY` | `USD` | The currency of your limits. Offers in another one are left out |
+| `BROWSERNET_MAX_PURCHASE` | `2000` | The most one purchase may cost, in whole units of the currency |
+| `BROWSERNET_MAX_DAY` | `5000` | The most you can approve in 24 hours |
+
+`npm start -- --no-console` leaves the console out, and `npm start -- --no-open` does not open it in your browser.
+Keys, connected agents and purchases are kept in `.data/`, readable by you only.
+
+## After the order
+
+A confirmed order is not a delivered one.
+BrowserNet keeps asking about each order for 30 days, often at first and at least once an hour later on.
+It shows a cancellation with the store's reason, refunds, and tracking details, and when it last checked.
+It never says that an item is on its way unless the store said so.
+
+Before you approve, it warns you when the same item was requested from the same store in the last week, when that store has cancelled earlier orders, and when the item is used.
+
+The store's payment page closes at some point.
+If BrowserNet has seen no order by then, it asks whether you paid and shows orders from your Shop history that could be this one.
+Without any sign of an order, it closes the purchase after a day.
+
+BrowserNet has to be running to notice any of this, and it catches up when it starts again.
+It does not send notifications yet, so a cancellation shows up in the console and when your agent asks.
+
+## Practice without real stores
+
+```sh
+npm run practice
+```
+
+This runs a local shop that misbehaves on purpose, and BrowserNet pays there by itself with a test card.
+No real money can move, and practice purchases are kept apart from real ones.
+It needs Google Chrome.
+
+To pay there with test cards from your own [Link](https://link.com) account, install `@stripe/link-cli`, log in with `link-cli auth login`, and start with:
+
+```sh
+BROWSERNET_WALLET=link-test npm run practice      # add BROWSERNET_LINK_CLI=/path/to/link-cli if it is not on the PATH
 ```
 
 Every purchase then also needs your approval in Link.
 It is still test mode, so no money moves.
 
-## After the order
-
-A confirmed order is not a delivered one.
-BrowserNet keeps asking the merchant about each order for 30 days, often at first and at least once an hour later on.
-It shows a cancellation with the merchant's reason, refunds, and tracking details, and when it last checked.
-It never says that an item is on its way unless the merchant said so.
-
-Before you approve, it warns you when the same item was requested from the same merchant in the last week, and when that merchant has cancelled earlier orders.
-
-BrowserNet has to be running to notice any of this, and it catches up when it starts again.
-It does not send notifications yet, so a cancellation shows up in the console and when your agent asks.
-
-## Connect an agent
-
-The MCP server talks to the running API with the agent key.
-It has no tool for approving, because only the owner can do that, in the console.
-
-```json
-{
-  "mcpServers": {
-    "browsernet": {
-      "command": "npx",
-      "args": ["tsx", "apps/mcp/src/main.ts"],
-      "cwd": "/path/to/BrowserNet",
-      "env": {
-        "BROWSERNET_API_URL": "http://localhost:4100",
-        "BROWSERNET_AGENT_KEY": "agentKey from .data/credentials.json"
-      }
-    }
-  }
-}
-```
-
-If your MCP client does not support `cwd`, use the absolute path of `main.ts`.
-
 ## Check it
 
 ```sh
 npm run check                                  # types and all tests
-npm run eval -- --runs 5 --time-scale 0.2      # every scenario on both routes, checked against the shop's ledger
+npm run check:e2e -w @browsernet/console       # connects an agent and buys something, in a real browser
+npm run eval -- --runs 5 --time-scale 0.2      # every practice scenario on both routes, checked against the shop's ledger
 npm run build -w @browsernet/console && npm run check:browser -w @browsernet/console
 ```
 
 ## Known limits
 
-- Link adds an overcharge buffer to every request, and link-cli 1.7.1 cannot turn it off. BrowserNet accepts that in test mode only and shows you the most a store could charge. Real payments stay off until the buffer can be 0. `packages/wallet/README.md` has the results of the check against the real tool.
-- When BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand. It cannot reach any site, because its proxy ends with BrowserNet.
+- You pay at real stores yourself. BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
+- BrowserNet runs on your own computer for one owner. A hosted version for many people needs accounts, and its own registration with Shop in place of the public prototype client ID.
+- When the practice shop's BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand. It cannot reach any site, because its proxy ends with BrowserNet.
 - Only one BrowserNet process may use a database at a time.
+- A program that can read your files can read BrowserNet's keys in `.data/`, and then approve purchases. Run agents that you do not trust in a sandbox without access to that folder.

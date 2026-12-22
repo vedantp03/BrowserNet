@@ -13,6 +13,8 @@ export interface Timing {
   orderWatchIntervalMs: number;
   orderWatchMaxIntervalMs: number;
   orderWatchForMs: number;
+  /** How long an order may take to show up after the page where the owner could pay is gone. */
+  closedCheckoutGraceMs: number;
 }
 
 export const DEFAULT_TIMING: Timing = {
@@ -31,6 +33,7 @@ export const DEFAULT_TIMING: Timing = {
   orderWatchMaxIntervalMs: 60 * 60_000,
   // Merchants cancel days after they confirm: a fraud review, stock that was never there.
   orderWatchForMs: 30 * 24 * 60 * 60_000,
+  closedCheckoutGraceMs: 24 * 60 * 60_000,
 };
 
 export function resolveTiming(overrides: Partial<Timing> = {}): Timing {

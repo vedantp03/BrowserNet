@@ -16,6 +16,10 @@ export const FAILURE_ADVICE: Record<FailureCode, Advice> = {
     meaning: "The merchant changed the total after the owner approved it, so BrowserNet stopped.",
     nextStep: `Tell the owner the approved and the new total. If they still want the item, request it again with a max_total that covers the new price. ${NEW_REQUEST}`,
   },
+  TERMS_CHANGED: {
+    meaning: "The store changed something other than the total after the owner approved it, such as the delivery or a condition of sale, so BrowserNet stopped.",
+    nextStep: `Tell the owner. If they still want the item, request it again: they will see the new terms before they approve. ${NEW_REQUEST}`,
+  },
   ITEM_MISMATCH: {
     meaning: "The checkout held a different item than the one approved, so BrowserNet stopped.",
     nextStep: "Tell the owner that the merchant substituted the item. Look for the item at another merchant, or ask the owner whether something else would do.",
@@ -26,7 +30,7 @@ export const FAILURE_ADVICE: Record<FailureCode, Advice> = {
   },
   MERCHANT_NOT_ALLOWED: {
     meaning: "The owner has not allowed this merchant.",
-    nextStep: "Choose a merchant from list_merchants, or ask the owner to allow this one.",
+    nextStep: "Look for the item at another store with search_products, or ask the owner to allow this one.",
   },
   PAYMENT_ORIGIN_NOT_ALLOWED: {
     meaning: "The checkout tried to collect the card at an address that is not registered for this merchant, so BrowserNet stopped.",
@@ -35,6 +39,10 @@ export const FAILURE_ADVICE: Record<FailureCode, Advice> = {
   AGENT_REFUSED: {
     meaning: "The merchant does not serve shopping agents.",
     nextStep: "Respect that. Use another merchant, or tell the owner that they would have to buy this item themselves.",
+  },
+  ACCOUNT_NOT_READY: {
+    meaning: "BrowserNet does not have what it needs from the owner's own shopping account, such as a complete delivery address.",
+    nextStep: "Ask the owner to open Connections in the BrowserNet console and to set up their Shop account. Do not ask them for the address or a password yourself. Request the item again once they say it is done.",
   },
   LOGIN_REQUIRED: {
     meaning: "The merchant only sells this item to signed-in customers.",
@@ -99,6 +107,16 @@ export const FAILURE_ADVICE: Record<FailureCode, Advice> = {
 };
 
 export const HANDOFF_ADVICE: Record<HandoffReason, Advice> = {
+  OWNER_PAYMENT: {
+    meaning: "The owner approved the total and the store's checkout is ready, but nothing has been paid yet. Only the owner can pay, on the store's own page.",
+    nextStep:
+      "Tell the owner to open this purchase in the BrowserNet console and to pay there. You do not get the payment link. Never say that the item was bought until the state is confirmed. Do not request the item again: this purchase can still complete. BrowserNet notices the order by itself; call get_purchase when the owner says that they have paid.",
+  },
+  CHECKOUT_OVER: {
+    meaning: "The store's payment page is gone, and BrowserNet does not know whether the owner paid before that. An order can take a while to show up.",
+    nextStep:
+      "Ask the owner whether they paid, and tell them to open this purchase in the BrowserNet console, where they can say which order it was. Do not request the item again unless the owner says that they did not pay and still want it, because they could pay twice.",
+  },
   THREE_DS_REQUIRED: {
     meaning: "The card issuer wants the owner to confirm the payment in person.",
     nextStep:
@@ -196,13 +214,13 @@ export function adviceFor(purchase: Purchase): Advice {
           "Tell the owner right away that the item is not coming, and how much has been refunded. Repeat the merchant's reason if there is one, and do not guess at one if there is not. Request the item again only if they ask for it.",
       };
     case "abandoned":
-      return purchase.submittedAt === null
+      return purchase.submittedAt === null && purchase.payableSince === null
         ? {
             meaning: "The purchase was declined or called off before any payment was submitted.",
             nextStep: "Nothing more happens with it. Do not request the item again unless the owner asks for it.",
           }
         : {
-            meaning: "The purchase was closed after it had been handed to the owner.",
+            meaning: "The purchase was closed after it had been handed to the owner. BrowserNet knows of no order for it.",
             nextStep: "Ask the owner how it ended. Do not request the item again unless they ask for it, because they may already have paid.",
           };
     case "handed_off":

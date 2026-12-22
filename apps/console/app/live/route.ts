@@ -1,13 +1,17 @@
 import type { NextRequest } from "next/server";
 import { PurchaseIdSchema } from "@/lib/api.ts";
-import { versionOf } from "@/lib/purchases.ts";
-import { loadPurchase, loadPurchases } from "@/lib/server.ts";
+import { connectionsVersion, versionOf } from "@/lib/purchases.ts";
+import { loadAgents, loadPurchase, loadPurchases, loadStoreAccount } from "@/lib/server.ts";
 
 const answer = (body: string, status = 200) =>
   new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
 
 /** Answers "has anything changed?" with a fingerprint. The page then asks Next to render itself again. */
 export async function GET(request: NextRequest): Promise<Response> {
+  if (request.nextUrl.searchParams.has("connections")) {
+    const [agents, account] = await Promise.all([loadAgents(), loadStoreAccount()]);
+    return agents.ok && account.ok ? answer(connectionsVersion(agents.data, account.data)) : answer("unavailable", 503);
+  }
   const requested = request.nextUrl.searchParams.get("purchase");
   if (requested === null) {
     const loaded = await loadPurchases();

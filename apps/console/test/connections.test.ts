@@ -1,0 +1,120 @@
+import { AgentNameSchema, Secret } from "@browsernet/contracts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { agentApps, desktopConfig } from "../lib/agent-apps.ts";
+import { type ApiProblem, createOwnerApi, type OwnerApi } from "../lib/api.ts";
+import { type ApiSource, answerConnect, connectStore, createKey, disconnectAgent, disconnectStore } from "../lib/connections.ts";
+import { type FakeApi, NEW_KEY, startFakeApi } from "./fake-api.ts";
+import { APP_INFO } from "./fixtures.ts";
+
+const headers = new Headers({ host: "localhost:4200", origin: "http://localhost:4200" });
+const form = (values: Record<string, string>) => {
+  const data = new FormData();
+  for (const [name, value] of Object.entries(values)) data.set(name, value);
+  return data;
+};
+
+describe("connections against the API", () => {
+  let fake: FakeApi;
+  let source: ApiSource;
+  beforeEach(async () => {
+    fake = await startFakeApi();
+    const api = createOwnerApi({ apiUrl: fake.url, ownerToken: new Secret(fake.token) });
+    source = async () => ({ ok: true, api });
+  });
+  afterEach(() => fake.close());
+
+  it("connects and disconnects the Shop account", async () => {
+    expect(await disconnectStore(headers, source)).toEqual({ kind: "done", value: null });
+    expect(fake.account.state).toBe("disconnected");
+    expect(await connectStore(headers, source)).toEqual({ kind: "done", value: null });
+    expect(fake.account.state).toBe("connecting");
+  });
+
+  it("makes a key under a name that fits, and hands it over once", async () => {
+    expect(await createKey(headers, form({ name: "  Kitchen helper ", kind: "bearer" }), source)).toEqual({ kind: "done", value: `Authorization: Bearer ${NEW_KEY}` });
+    expect(fake.agents[0]).toMatchObject({ name: "Kitchen helper", via: "key" });
+    expect(await createKey(headers, form({ name: "Claude Desktop", kind: "desktop" }), source)).toEqual({ kind: "done", value: desktopConfig(APP_INFO, NEW_KEY) });
+    for (const name of ["", "   ", "x".repeat(61), "two\nlines", "hidden\u202etext"]) expect((await createKey(headers, form({ name }), source)).kind, JSON.stringify(name)).toBe("refused");
+    expect(fake.agents).toHaveLength(5);
+  });
+
+  it("disconnects an agent", async () => {
+    expect((await disconnectAgent(headers, form({ agentId: "agt_codex" }), source)).kind).toBe("done");
+    expect(fake.agents.find(({ id }) => id === "agt_codex")?.disconnectedAt).not.toBeNull();
+    expect((await disconnectAgent(headers, form({ agentId: "../app" }), source)).kind).toBe("refused");
+    expect(await disconnectAgent(headers, form({ agentId: "agt_none" }), source)).toMatchObject({ kind: "refused", message: expect.stringContaining("no longer there") });
+  });
+
+  it("connects an app under a name, or as an agent it already knows", async () => {
+    expect(await answerConnect(headers, form({ requestId: "cr_new", answer: "connect", name: "Codex" }), source)).toEqual({ kind: "done", value: { returnTo: "http://127.0.0.1:52001/callback?code=one-time&state=xyz", connected: true } });
+    expect(await answerConnect(headers, form({ requestId: "cr_local", answer: "connect", agent: "agt_old", name: "ignored" }), source)).toMatchObject({ kind: "done" });
+    expect(fake.requests.map(({ body }) => body)).toEqual(['{"name":"Codex"}', '{"agentId":"agt_old"}']);
+    expect(await answerConnect(headers, form({ requestId: "cr_new", answer: "connect", name: "Codex" }), source)).toMatchObject({ kind: "refused", message: expect.stringContaining("Start again from the app") });
+  });
+
+  it("only connects on a clear yes", async () => {
+    expect(await answerConnect(headers, form({ requestId: "cr_new", name: "Codex" }), source)).toMatchObject({ kind: "done", value: { connected: false, returnTo: expect.stringContaining("error=access_denied") } });
+    expect(await answerConnect(headers, form({ requestId: "cr_local", answer: "connect", name: "" }), source)).toMatchObject({ kind: "refused" });
+    expect(await answerConnect(headers, form({ requestId: "cr_local", answer: "connect", agent: "a/b" }), source)).toMatchObject({ kind: "refused" });
+    expect(fake.requests.map(({ path }) => path)).toEqual(["/v1/connect-requests/cr_new/decline"]);
+  });
+});
+
+describe("requests that must never reach the API", () => {
+  it.each<[string, Record<string, string>]>([
+    ["another site", { host: "localhost:4200", origin: "https://evil.example" }],
+    ["a rebound name", { host: "evil.example", origin: "http://evil.example" }],
+    ["no origin", { host: "localhost:4200" }],
+  ])("from %s", async (_name, values) => {
+    const source = vi.fn<ApiSource>(async () => {
+      throw new Error("the API was contacted");
+    });
+    const foreign = new Headers(values);
+    const good = form({ agentId: "agt_1", name: "Codex", requestId: "cr_new", answer: "connect" });
+    for (const result of [await connectStore(foreign, source), await disconnectStore(foreign, source), await createKey(foreign, good, source), await disconnectAgent(foreign, good, source), await answerConnect(foreign, good, source)]) {
+      expect(result).toMatchObject({ kind: "refused", message: expect.stringContaining("did not come from") });
+    }
+    expect(source).not.toHaveBeenCalled();
+  });
+
+  it("never reports a problem as done", async () => {
+    const problems: ApiProblem[] = [{ kind: "service", code: "FORBIDDEN" }, { kind: "unauthorized" }, { kind: "unreachable" }, { kind: "unexpected", status: 500 }];
+    for (const problem of problems) {
+      const refuse = async () => ({ ok: false, problem }) as const;
+      const api = new Proxy({} as OwnerApi, { get: () => refuse });
+      const source: ApiSource = async () => ({ ok: true, api });
+      expect((await connectStore(headers, source)).kind).toBe("refused");
+      expect((await answerConnect(headers, form({ requestId: "cr_new", answer: "connect", name: "Codex" }), source)).kind).toBe("refused");
+    }
+    expect(await connectStore(headers, async () => ({ ok: false, problem: { kind: "token_missing" } }))).toMatchObject({ kind: "refused" });
+  });
+});
+
+describe("setup steps", () => {
+  const apps = agentApps(APP_INFO);
+
+  it("put the address of this BrowserNet into every way to connect by address", () => {
+    for (const { id, steps, key } of apps) {
+      const text = steps.map(({ copy, link }) => `${copy ?? ""} ${link ? decodeURIComponent(link.href) : ""}`).join(" ");
+      if (key !== "desktop") expect(text, id).toContain(APP_INFO.mcpUrl);
+    }
+  });
+
+  it("give links that hold a readable configuration", () => {
+    const href = (id: string) => apps.find((app) => app.id === id)?.steps.find(({ link }) => link)?.link?.href ?? "";
+    const cursor = new URL(href("cursor"));
+    expect(JSON.parse(Buffer.from(cursor.searchParams.get("config") ?? "", "base64").toString("utf8"))).toEqual({ url: APP_INFO.mcpUrl });
+    expect(cursor.searchParams.get("name")).toBe("browsernet");
+    expect(JSON.parse(decodeURIComponent(href("vscode").split("?")[1] ?? ""))).toEqual({ name: "browsernet", type: "http", url: APP_INFO.mcpUrl });
+  });
+
+  it("give Claude Desktop a complete settings file", () => {
+    expect(JSON.parse(desktopConfig(APP_INFO, "the-key"))).toEqual({
+      mcpServers: { browsernet: { command: APP_INFO.stdio.command, args: APP_INFO.stdio.args, env: { BROWSERNET_API_URL: "http://localhost:4100", BROWSERNET_AGENT_KEY: "the-key" } } },
+    });
+  });
+
+  it("suggest names that the API accepts", () => {
+    for (const { name } of apps) expect(AgentNameSchema.safeParse(name).success).toBe(true);
+  });
+});

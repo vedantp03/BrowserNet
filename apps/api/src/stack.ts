@@ -1,20 +1,20 @@
-import type { AddressInfo } from "node:net";
-import { type Buyer, MerchantSchema, type RouteAdapter, type RouteKind, type WalletAdapter } from "@browsernet/contracts";
+import { type Buyer, MerchantSchema, type RouteAdapter, type SandboxRoute, type WalletAdapter } from "@browsernet/contracts";
 import { createPurchaseService, openPgliteStore } from "@browsernet/core";
 import { createBrowserRoute } from "@browsernet/route-browser";
 import { createUcpRoute } from "@browsernet/route-ucp";
 import { startSandbox } from "@browsernet/sandbox";
 import { createLinkTestWallet, createSandboxWallet } from "@browsernet/wallet";
-import { createApi } from "./api.ts";
 import { OWNER_ID } from "./auth.ts";
 import { createCardScanner } from "./card-scan.ts";
 import { createCredentials, type Credentials } from "./credentials.ts";
+import { createSandboxCatalog } from "./sandbox-catalog.ts";
+import { createSecretMemory, type SecretFile } from "./secret-file.ts";
+import { closeAll, DEFAULT_API_PORT, DEFAULT_CONSOLE_URL, serve } from "./serve.ts";
 
 type ServiceDeps = Parameters<typeof createPurchaseService>[0];
 type Sandbox = Awaited<ReturnType<typeof startSandbox>>;
 
-export const DEFAULT_PORTS = { api: 4100, sandbox: 4300, payment: 4301, rogue: 4302 } as const;
-const AGENT_ID = "agent-local";
+export const DEFAULT_PORTS = { api: DEFAULT_API_PORT, sandbox: 4300, payment: 4301, rogue: 4302 } as const;
 
 const TEST_BUYER: Buyer = {
   email: "owner@example.com",
@@ -26,7 +26,7 @@ const TEST_BUYER: Buyer = {
 
 export interface StackOptions {
   /** Registers the merchant with only these routes. The default is every route the sandbox offers. */
-  routes?: RouteKind[];
+  routes?: SandboxRoute[];
   /** Multiplies the sandbox's delays. */
   timeScale?: number;
   timing?: ServiceDeps["timing"];
@@ -34,13 +34,17 @@ export interface StackOptions {
   ports?: Partial<Record<keyof typeof DEFAULT_PORTS, number>>;
   /** Where the database lives. In memory when left out. */
   dataDir?: string;
-  wallet?: WalletAdapter["kind"];
+  wallet?: Exclude<WalletAdapter["kind"], "none">;
   /** The Link CLI to run. Found on the PATH when left out. */
   linkCli?: string;
   /** Overrides parts of the default test policy: 500 USD per purchase and 2000 USD per day. */
   policy?: Partial<ServiceDeps["policy"]>;
   /** Random for each start when left out. */
   credentials?: Credentials;
+  /** Where the connected agents are kept. In memory when left out. */
+  agentsFile?: SecretFile;
+  /** Where the owner's browser is sent when an agent app asks to be connected. */
+  consoleUrl?: string;
 }
 
 export interface Stack extends Credentials {
@@ -49,19 +53,6 @@ export interface Stack extends Credentials {
   /** Where in the database a test card number was found, as "table.column of purchase". Empty when there is none. */
   scanForCards(): Promise<string[]>;
   close(): Promise<void>;
-}
-
-/** Closes in reverse order of opening, and carries on past a failure so that nothing is left running. */
-async function closeAll(closers: (() => Promise<void>)[]): Promise<void> {
-  const errors: unknown[] = [];
-  for (const close of closers.toReversed()) {
-    try {
-      await close();
-    } catch (error) {
-      errors.push(error);
-    }
-  }
-  if (errors.length > 0) throw new AggregateError(errors, "Some parts of the stack did not close cleanly");
 }
 
 export async function startStack(options: StackOptions = {}): Promise<Stack> {
@@ -81,41 +72,40 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
     const store = await openPgliteStore({ dataDir: options.dataDir });
     closers.push(() => store.close());
 
-    const routes: Partial<Record<RouteKind, RouteAdapter>> = {};
+    const routes: Partial<Record<SandboxRoute, RouteAdapter>> = {};
     if (merchant.routes.includes("ucp")) routes.ucp = createUcpRoute();
     if (merchant.routes.includes("browser")) routes.browser = createBrowserRoute();
     for (const route of Object.values(routes)) closers.push(async () => route.close?.());
 
+    const policy = { perPurchaseCap: 50_000, dailyCap: 200_000, currency: merchant.currency, allowedMerchants: [merchant.id], ...options.policy };
     const service = createPurchaseService({
       store,
       merchants: [merchant],
       routes,
       wallet: options.wallet === "link-test" ? createLinkTestWallet({ binary: options.linkCli }) : createSandboxWallet(),
       owner: { id: OWNER_ID, buyer: TEST_BUYER },
-      policy: {
-        perPurchaseCap: 50_000,
-        dailyCap: 200_000,
-        currency: merchant.currency,
-        allowedMerchants: [merchant.id],
-        ...options.policy,
-      },
+      policy,
       timing: options.timing,
     });
     closers.push(() => service.stop());
     await service.start();
 
-    const api = createApi({
+    const apiUrl = await serve({
       service,
-      auth: { ownerToken: credentials.ownerToken, agentKeys: { [credentials.agentKey]: AGENT_ID } },
+      catalog: createSandboxCatalog(merchant),
+      storeAccount: null,
+      credentials,
+      mode: "sandbox",
+      limits: { perPurchase: policy.perPurchaseCap, perDay: policy.dailyCap, currency: policy.currency },
+      agentsFile: options.agentsFile ?? createSecretMemory(),
+      consoleUrl: options.consoleUrl ?? DEFAULT_CONSOLE_URL,
+      port: ports.api,
+      closers,
     });
-    closers.push(() => api.close());
-    await api.listen({ host: "127.0.0.1", port: ports.api });
-    // listen() resolved on a TCP port, so the address is never a pipe name or null.
-    const { port } = api.server.address() as AddressInfo;
 
     let closing: Promise<void> | undefined;
     return {
-      apiUrl: `http://localhost:${port}`,
+      apiUrl,
       sandbox: { ...sandbox, sandboxOrigin: sandbox.origin },
       ...credentials,
       scanForCards: createCardScanner(store),

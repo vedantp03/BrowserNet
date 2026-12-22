@@ -1,8 +1,19 @@
 import {
+  type AgentConnection,
+  AgentConnectionSchema,
+  type AppInfo,
+  AppInfoSchema,
   type AuditEvent,
   AuditEventSchema,
+  type ConnectApproval,
+  ConnectOutcomeSchema,
+  type ConnectRequest,
+  ConnectRequestSchema,
   type Metrics,
   MetricsSchema,
+  type NewAgentKey,
+  NewAgentKeySchema,
+  OrderSchema,
   type Purchase,
   PurchaseSchema,
   type PurchaseState,
@@ -10,6 +21,8 @@ import {
   ReceiptSchema,
   SERVICE_ERROR_CODES,
   type ServiceErrorCode,
+  type StoreAccountStatus,
+  StoreAccountStatusSchema,
 } from "@browsernet/contracts";
 import { z } from "zod";
 import type { ConsoleConfig } from "./config.ts";
@@ -37,19 +50,41 @@ export interface OwnerApi {
   metrics(): Promise<ApiResult<Metrics>>;
   approve(id: string, quoteHash: string): Promise<ApiResult<Purchase>>;
   decline(id: string): Promise<ApiResult<Purchase>>;
+  /** Calls off a purchase that the owner was going to pay. */
+  cancel(id: string): Promise<ApiResult<Purchase>>;
+  /** Says that one of the purchase's candidates is its order. */
+  claim(id: string, orderId: string): Promise<ApiResult<Purchase>>;
+  /** Looks at the store right away instead of at the next turn. */
+  check(id: string): Promise<ApiResult<Purchase>>;
+
+  info(): Promise<ApiResult<AppInfo>>;
+  storeAccount(): Promise<ApiResult<StoreAccountStatus>>;
+  connectStore(): Promise<ApiResult<StoreAccountStatus>>;
+  disconnectStore(): Promise<ApiResult<StoreAccountStatus>>;
+  agents(): Promise<ApiResult<AgentConnection[]>>;
+  createAgentKey(name: string): Promise<ApiResult<NewAgentKey>>;
+  disconnectAgent(id: string): Promise<ApiResult<AgentConnection>>;
+  connectRequest(id: string): Promise<ApiResult<ConnectRequest>>;
+  approveConnect(id: string, approval: ConnectApproval): Promise<ApiResult<{ returnTo: string }>>;
+  declineConnect(id: string): Promise<ApiResult<{ returnTo: string }>>;
 }
 
 /** The id goes into a URL path, so anything outside this alphabet never leaves the console. */
 export const PurchaseIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+export const OrderIdSchema = OrderSchema.shape.id;
+export const AgentIdSchema = PurchaseIdSchema;
+export const ConnectIdSchema = PurchaseIdSchema;
 
 const AuditSchema = z.object({ events: z.array(AuditEventSchema), intact: z.boolean() });
 const ErrorBodySchema = z.object({ error: z.object({ code: z.enum(SERVICE_ERROR_CODES) }) });
 
-export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof fetch; timeoutMs?: number } = {}): OwnerApi {
+export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof fetch; timeoutMs?: number; cancelTimeoutMs?: number } = {}): OwnerApi {
   const send = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? 10_000;
+  /** Before a purchase is called off, the API asks the store once more, for up to 10 seconds. */
+  const cancelTimeoutMs = options.cancelTimeoutMs ?? 20_000;
 
-  async function call<T>(schema: z.ZodType<T>, path: string, post?: { body?: unknown }): Promise<ApiResult<T>> {
+  async function call<T>(schema: z.ZodType<T>, path: string, post?: { body?: unknown; timeoutMs?: number }): Promise<ApiResult<T>> {
     let response: Response;
     let body: unknown;
     try {
@@ -63,7 +98,7 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
         cache: "no-store",
         // A redirect could carry the token to another server.
         redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(post?.timeoutMs ?? timeoutMs),
       });
       const text = await response.text();
       try {
@@ -85,6 +120,8 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
     return { ok: false, problem: { kind: "unexpected", status: response.status } };
   }
 
+  const agentPath = (id: string) => `/v1/agents/${AgentIdSchema.parse(id)}`;
+  const connectPath = (id: string) => `/v1/connect-requests/${ConnectIdSchema.parse(id)}`;
   const purchasePath = (id: string) => `/v1/purchases/${PurchaseIdSchema.parse(id)}`;
 
   return {
@@ -95,5 +132,19 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
     metrics: () => call(MetricsSchema, "/v1/metrics"),
     approve: (id, quoteHash) => call(PurchaseSchema, `${purchasePath(id)}/approve`, { body: { quoteHash } }),
     decline: (id) => call(PurchaseSchema, `${purchasePath(id)}/decline`, {}),
+    cancel: (id) => call(PurchaseSchema, `${purchasePath(id)}/cancel`, { timeoutMs: cancelTimeoutMs }),
+    claim: (id, orderId) => call(PurchaseSchema, `${purchasePath(id)}/claim`, { body: { orderId } }),
+    check: (id) => call(PurchaseSchema, `${purchasePath(id)}/check`, {}),
+
+    info: () => call(AppInfoSchema, "/v1/app"),
+    storeAccount: () => call(StoreAccountStatusSchema, "/v1/store-account"),
+    connectStore: () => call(StoreAccountStatusSchema, "/v1/store-account/connect", {}),
+    disconnectStore: () => call(StoreAccountStatusSchema, "/v1/store-account/disconnect", {}),
+    agents: () => call(z.array(AgentConnectionSchema), "/v1/agents"),
+    createAgentKey: (name) => call(NewAgentKeySchema, "/v1/agents", { body: { name } }),
+    disconnectAgent: (id) => call(AgentConnectionSchema, `${agentPath(id)}/disconnect`, {}),
+    connectRequest: (id) => call(ConnectRequestSchema, connectPath(id)),
+    approveConnect: (id, approval) => call(ConnectOutcomeSchema, `${connectPath(id)}/approve`, { body: approval }),
+    declineConnect: (id) => call(ConnectOutcomeSchema, `${connectPath(id)}/decline`, {}),
   };
 }

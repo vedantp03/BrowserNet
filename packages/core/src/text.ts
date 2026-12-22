@@ -3,6 +3,11 @@ const DIGIT_RUN = /\d(?:[\s\-\u2010-\u2015\u2212]{0,3}\d){12,}/g;
 const UUID = /(?<![0-9a-z])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![0-9a-z])/gi;
 /** Hashes and random hex IDs. They need two letters, so a card number with one stray letter is still scanned. */
 const HEX_ID = /(?<![0-9a-z])(?=(?:\d*[a-f]){2})[0-9a-f]{16,}(?![0-9a-z])/gi;
+/**
+ * Shopify's own IDs, of which one in ten passes the Luhn check. Only where nothing but an ID can stand,
+ * and only up to 14 digits, so that no Visa, Mastercard or Amex number fits.
+ */
+const SHOPIFY_ID = /(?<=\bgid:\/\/shopify\/[A-Za-z]{1,40}\/|[?&]variant=)\d{1,14}(?![\s\-\u2010-\u2015\u2212]{0,3}\d)/g;
 /** Epoch milliseconds, microseconds or nanoseconds from 2001 to 2033. No card of 13, 16 or 19 digits starts with 1. */
 const EPOCH = /^1(?:\d{12}|\d{15}|\d{18})$/;
 /**
@@ -44,7 +49,7 @@ interface Span {
  */
 function cardSpans(text: string): Span[] {
   const blank = (match: string): string => "x".repeat(match.length);
-  const scanned = text.replace(UUID, blank).replace(HEX_ID, blank);
+  const scanned = text.replace(UUID, blank).replace(HEX_ID, blank).replace(SHOPIFY_ID, blank);
   const spans: Span[] = [];
   for (const run of scanned.matchAll(DIGIT_RUN)) {
     const compact = run[0].replace(/\D/g, "");
@@ -71,6 +76,9 @@ function cardSpans(text: string): Span[] {
 export function hasCardNumber(text: string): boolean {
   return cardSpans(text).length > 0;
 }
+
+/** Stands in for the last four digits when BrowserNet has no card for the purchase, so that no long number can be one. */
+export const NO_CARD = "no card";
 
 /** Whether the text holds a card number ending in `last4`, or any card number when `last4` is unknown. */
 export function hasThisCard(text: string, last4: string | null): boolean {
@@ -118,6 +126,18 @@ export function cleanText(text: string, maxLength: number): string {
   if (cleaned.length <= maxLength) return cleaned;
   // Masked again, because the cut can turn a long harmless digit run into one that looks like a card.
   return `${maskCardNumbers(cleaned.slice(0, maxLength - 1).replace(/\p{Cs}$/u, ""))}…`;
+}
+
+/** Like `cleanText` for text whose line breaks and markdown matter. Null when it does not fit, because a cut would change its meaning. */
+export function cleanMarkdown(text: string, maxLength: number): string | null {
+  if (text.length > maxLength * 2) return null;
+  const cleaned = maskCardNumbers(
+    text
+      .replace(/\r\n?|[\u2028\u2029]/g, "\n")
+      .replace(/[^\S\n]/g, " ")
+      .replace(/[\p{Cf}\p{Cs}]|(?!\n)\p{Cc}/gu, ""),
+  ).trim();
+  return cleaned === "" || cleaned.length > maxLength ? null : cleaned;
 }
 
 /** An http(s) URL without embedded credentials, or null. Anything else could run script when the console links to it. */

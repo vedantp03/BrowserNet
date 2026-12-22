@@ -163,7 +163,7 @@ nav a[aria-current] {
   box-shadow: inset 0 -2px 0 var(--ink);
 }
 
-.test-mode {
+.mode {
   margin-left: auto;
   padding: 0.125rem 0.625rem;
   border: 1px dashed var(--ink-soft);
@@ -253,8 +253,13 @@ h2 {
 }
 
 .sheet + .sheet,
-.sheet + .block {
+.sheet + .block,
+.block + .sheet {
   margin-top: 2.5rem;
+}
+
+.block > p + .sheet {
+  margin-top: 1rem;
 }
 
 .sheet-asks {
@@ -342,6 +347,52 @@ blockquote::after {
   content: "”";
 }
 
+/* A product, with its picture when the store has one. */
+
+.item {
+  display: flex;
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.item span {
+  display: block;
+}
+
+.product-image {
+  flex: none;
+  width: 4.5rem;
+  height: 4.5rem;
+  object-fit: contain;
+  background: #ffffff;
+  border: 1px solid var(--rule);
+}
+
+/* A store's own text. Its lists keep their marks, which the console's own lists do without. */
+
+.merchant-text > * + * {
+  margin-top: 0.625rem;
+}
+
+.merchant-text ul,
+.merchant-text ol {
+  padding-left: 1.25rem;
+}
+
+.merchant-text ul {
+  list-style: disc;
+}
+
+.merchant-text ol {
+  list-style: decimal;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 1.5rem;
+}
+
 /* Figures */
 
 .figures {
@@ -366,6 +417,10 @@ blockquote::after {
 
 .figures th > span {
   display: block;
+}
+
+.figures tr:has(.product-image) > * {
+  vertical-align: top;
 }
 
 /* An amount must never break across lines, whatever the text beside it does. */
@@ -413,6 +468,183 @@ blockquote::after {
   padding-block: 0.625rem;
 }
 
+/* Forms */
+
+.field {
+  display: grid;
+  gap: 0.375rem;
+}
+
+.field label,
+.choices legend {
+  font-weight: 600;
+}
+
+.field input {
+  width: 100%;
+  max-width: 24rem;
+  min-height: 3rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--ink-soft);
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+
+.field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+.field-row .field {
+  flex: 0 1 20rem;
+}
+
+.field-row [role="alert"] {
+  flex-basis: 100%;
+}
+
+.choices {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.choices legend {
+  padding: 0;
+}
+
+.choices label {
+  display: flex;
+  gap: 0.75rem;
+  align-items: baseline;
+  padding-block: 0.625rem;
+  cursor: pointer;
+}
+
+.choices input {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: 0;
+  accent-color: var(--accent);
+  transform: translateY(0.1875rem);
+}
+
+.choices .note {
+  display: block;
+}
+
+.action [role="alert"]:empty,
+.field-row [role="alert"]:empty {
+  display: none;
+}
+
+.action [role="alert"] {
+  margin-top: 0.75rem;
+}
+
+/* Connecting an agent */
+
+.copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  margin-top: 0.5rem;
+  background: var(--paper);
+  border: 1px solid var(--rule);
+}
+
+.copy pre {
+  max-height: 28rem;
+  margin: 0;
+  padding: 0.75rem 1rem;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.copy .button {
+  margin: 0.375rem;
+}
+
+.setups {
+  background: var(--sheet);
+  border-top: 2px solid var(--ink);
+}
+
+.setups details {
+  border-bottom: 1px solid var(--rule);
+}
+
+.setups summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 1rem;
+  padding: 0.875rem var(--gutter);
+  list-style: none;
+  cursor: pointer;
+}
+
+.setups summary::-webkit-details-marker {
+  display: none;
+}
+
+.setups summary::before {
+  width: 0.5rem;
+  height: 0.5rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  content: "";
+  transform: translateY(-0.125rem) rotate(-45deg);
+}
+
+.setups details[open] > summary::before {
+  transform: translateY(-0.1875rem) rotate(45deg);
+}
+
+.setups summary:hover .lead {
+  text-decoration: underline;
+}
+
+.setups details > :not(summary) {
+  margin: 0 var(--gutter) 1.5rem;
+}
+
+.setups .steps {
+  max-width: none;
+}
+
+.setups .steps .button:not(.button-small) {
+  margin-top: 0.75rem;
+}
+
+.setups + .note {
+  margin-top: 0.75rem;
+}
+
+.key > * + * {
+  margin-top: 0.75rem;
+}
+
+.past {
+  margin-top: 1.25rem;
+}
+
+.past summary {
+  margin-bottom: 0.75rem;
+  color: var(--ink-soft);
+  cursor: pointer;
+}
+
+.code {
+  font-family: var(--mono);
+  letter-spacing: 0.05em;
+}
+
 /* Decision */
 
 .countdown strong {
@@ -427,7 +659,8 @@ blockquote::after {
 
 dd > .actions,
 dd > .button,
-.decision > .actions {
+.decision > .actions,
+dd > .action {
   margin-top: 1rem;
 }
 
@@ -471,6 +704,13 @@ dd > .button,
   color: var(--on-accent);
 }
 
+.button-small {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+  background: var(--sheet);
+  font-size: 0.875rem;
+}
+
 .decision .button-primary {
   min-width: 15rem;
   font-size: 1.125rem;
@@ -491,6 +731,12 @@ dd > .button,
   font-weight: 400;
 }
 
+/* A link in a line of its own keeps the distance that the lines around it have. */
+dd > .external:not(.button) {
+  display: block;
+  width: fit-content;
+}
+
 .button.external {
   flex-wrap: wrap;
   column-gap: 0.625rem;
@@ -507,11 +753,16 @@ dd > .button,
   color: var(--paper);
 }
 
-.warning {
+.warning,
+.notice {
   margin-bottom: 2rem;
 }
 
-.decision > [role="alert"]:empty + * {
+.notice {
+  background: var(--sheet);
+}
+
+.decision > [role="alert"]:empty:first-child + * {
   margin-top: 0;
 }
 
@@ -582,6 +833,21 @@ dd > .button,
   grid-column: 2;
 }
 
+/* Rows that are not links as a whole, because each has its own button. */
+.ledger-plain li {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.ledger-plain li:hover {
+  background: none;
+}
+
+.ledger-plain li > .ledger-what {
+  grid-row: 1;
+  grid-column: 1;
+}
+
 .ledger + .note {
   margin-top: 0.75rem;
 }
@@ -646,15 +912,21 @@ dd > .button,
     font-size: 0.9375rem;
   }
 
+  /* The mode stays beside the name, and the pages get a line of their own. */
+  .bar-inner {
+    padding-top: 0.625rem;
+  }
+
   nav {
-    gap: 0.875rem;
+    order: 1;
+    flex-basis: 100%;
   }
 
-  .test-mode {
-    padding-inline: 0.5rem;
+  nav a {
+    padding-block: 0.625rem;
   }
 
-  .test-mode-more {
+  .mode-more {
     display: none;
   }
 
@@ -678,13 +950,26 @@ dd > .button,
     border-left: 0;
   }
 
+  .copy pre {
+    white-space: pre;
+  }
+
   .actions,
   .actions > *,
-  .actions .button {
+  .actions .button,
+  dd > .button,
+  dd > .action,
+  dd > .action .button,
+  .field-row .field,
+  .field-row > .button {
     width: 100%;
   }
 
-  .ledger li {
+  .field-row .field {
+    flex-basis: 100%;
+  }
+
+  .ledger:not(.ledger-plain) li {
     grid-template-columns: minmax(0, 1fr) auto;
   }
 
@@ -698,7 +983,7 @@ dd > .button,
     grid-row: 1;
   }
 
-  .ledger li > .ledger-what {
+  .ledger:not(.ledger-plain) li > .ledger-what {
     grid-column: 1 / -1;
     grid-row: 2;
   }

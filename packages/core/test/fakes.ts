@@ -52,6 +52,7 @@ export const merchant: Merchant = {
   browserProfile: "sandbox-store",
   currency: "USD",
   mode: "test",
+  payer: "browsernet",
 };
 
 const buyer: Buyer = {
@@ -234,6 +235,7 @@ export interface HarnessOptions {
   timing?: Partial<Timing>;
   clock?: () => Date;
   merchants?: Merchant[];
+  findMerchant?: (id: string) => Merchant | null;
   /** For tests that let the service die instead of stopping it. */
   neverStopped?: boolean;
 }
@@ -276,6 +278,7 @@ export async function harness(options: HarnessOptions = {}): Promise<Harness> {
   const service = createPurchaseService({
     store,
     merchants: options.merchants ?? [merchant],
+    ...(options.findMerchant ? { findMerchant: options.findMerchant } : {}),
     routes: options.routes ?? { ucp: route },
     wallet,
     owner: { id: owner.id, buyer },

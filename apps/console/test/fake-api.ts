@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
-import { type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode } from "@browsernet/contracts";
-import { auditFor, EMPTY_METRICS, type Fixtures, hostilePurchase, makeFixtures, METRICS, receiptFor } from "./fixtures.ts";
+import { type AgentConnection, type AppInfo, ConnectApprovalSchema, type ConnectRequest, type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode, type StoreAccountStatus } from "@browsernet/contracts";
+import { consolePassword } from "@browsernet/contracts/console-key";
+import { APP_INFO, auditFor, EMPTY_METRICS, type Fixtures, hostilePurchase, makeAgents, makeConnectRequests, makeFixtures, METRICS, receiptFor, STORE_ACCOUNTS } from "./fixtures.ts";
 
 /** "down" drops the connection, "garbage" answers 200 with something that is not in the contracts. */
 export type FakeMode = "normal" | "empty" | "down" | "garbage";
@@ -12,6 +13,10 @@ export interface FakeApi {
   mode: FakeMode;
   requests: { method: string; path: string; body: string }[];
   fixtures: Fixtures;
+  info: AppInfo;
+  account: StoreAccountStatus;
+  agents: AgentConnection[];
+  connectRequests: ConnectRequest[];
   find(id: string): Purchase;
   /** Changes the price behind a waiting purchase, as a new quote would. */
   requote(id: string): void;
@@ -19,7 +24,9 @@ export interface FakeApi {
   close(): Promise<void>;
 }
 
-const STATUS: Record<ServiceErrorCode, number> = { NOT_FOUND: 404, FORBIDDEN: 403, INVALID_REQUEST: 400, IDEMPOTENCY_CONFLICT: 409, QUOTE_CHANGED: 409, WRONG_STATE: 409 };
+const STATUS: Record<ServiceErrorCode, number> = { NOT_FOUND: 404, FORBIDDEN: 403, INVALID_REQUEST: 400, IDEMPOTENCY_CONFLICT: 409, QUOTE_CHANGED: 409, WRONG_STATE: 409, TOO_MANY_WAITING: 429, TOO_MANY_REQUESTS: 429 };
+
+export const NEW_KEY = "bn_agent_a_key_that_is_shown_once";
 
 async function readBody(request: IncomingMessage): Promise<string> {
   let body = "";
@@ -45,6 +52,10 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     mode: "normal",
     requests: [],
     fixtures,
+    info: APP_INFO,
+    account: STORE_ACCOUNTS.connected,
+    agents: makeAgents(),
+    connectRequests: makeConnectRequests(),
     find(id) {
       const purchase = lookup(id);
       if (!purchase) throw new Error(`no fixture ${id}`);
@@ -79,6 +90,39 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
   };
   const fail = (response: ServerResponse, code: ServiceErrorCode) => json(response, STATUS[code], { error: { code, message: `fake ${code}` } });
 
+  /** Everything except purchases and metrics. False when the path is something else. */
+  function answerConnections(request: IncomingMessage, response: ServerResponse, path: string, body: string): boolean {
+    const post = request.method === "POST";
+    if (path === "/v1/app") json(response, 200, api.info);
+    else if (path === "/v1/store-account") json(response, 200, api.account);
+    else if (post && path === "/v1/store-account/connect") json(response, 200, (api.account = STORE_ACCOUNTS.connecting));
+    else if (post && path === "/v1/store-account/disconnect") json(response, 200, (api.account = STORE_ACCOUNTS.disconnected));
+    else if (path === "/v1/agents" && !post) json(response, 200, api.mode === "empty" ? [] : api.agents);
+    else if (path === "/v1/agents") {
+      const { name } = JSON.parse(body) as { name: string };
+      const agent: AgentConnection = { id: `agt_${api.agents.length}`, name, via: "key", connectedAt: new Date().toISOString(), lastUsedAt: null, disconnectedAt: null, signIns: [] };
+      api.agents = [agent, ...api.agents];
+      json(response, 201, { agent, key: NEW_KEY });
+    } else if (path.startsWith("/v1/agents/")) {
+      const id = path.split("/")[3];
+      api.agents = api.agents.map((agent) => (agent.id === id ? { ...agent, disconnectedAt: new Date().toISOString() } : agent));
+      const agent = api.agents.find((other) => other.id === id);
+      if (agent) json(response, 200, agent);
+      else fail(response, "NOT_FOUND");
+    } else if (path.startsWith("/v1/connect-requests/")) {
+      const [id, action] = path.split("/").slice(3);
+      const found = api.connectRequests.find((other) => other.id === id);
+      if (!found) fail(response, "NOT_FOUND");
+      else if (!post) json(response, 200, found);
+      else if (action === "approve" && !ConnectApprovalSchema.safeParse(JSON.parse(body)).success) fail(response, "INVALID_REQUEST");
+      else {
+        api.connectRequests = api.connectRequests.filter((other) => other !== found);
+        json(response, 200, { returnTo: `${found.local ? "http" : "https"}://${found.returnsTo}/callback?${action === "approve" ? "code=one-time" : "error=access_denied"}&state=xyz` });
+      }
+    } else return false;
+    return true;
+  }
+
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://fake");
     const body = await readBody(request);
@@ -86,6 +130,7 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     if (api.mode === "down") return void request.socket.destroy();
     if (request.headers.authorization !== `Bearer ${token}`) return json(response, 401, { error: { code: "UNAUTHORIZED", message: "no" } });
     if (api.mode === "garbage") return json(response, 200, { surprise: true });
+    if (answerConnections(request, response, url.pathname, body)) return;
     if (url.pathname === "/v1/metrics") return json(response, 200, api.mode === "empty" ? EMPTY_METRICS : METRICS);
     if (url.pathname === "/v1/purchases") {
       const states = url.searchParams.get("state")?.split(",");
@@ -104,6 +149,18 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
       const receipt = action === "receipt" ? receiptFor(purchase, audit.events) : null;
       return receipt ? json(response, 200, receipt) : fail(response, "WRONG_STATE");
     }
+    if (action === "check") return json(response, 200, purchase);
+    if (action === "claim") {
+      const { orderId } = JSON.parse(body) as { orderId: string };
+      const chosen = purchase.candidates.find(({ order }) => order.id === orderId);
+      if (chosen === undefined) return fail(response, "WRONG_STATE");
+      api.move(id, "confirmed", { order: chosen.order, handoff: null, candidates: [] });
+      return json(response, 200, api.find(id));
+    }
+    if (action === "cancel" && purchase.state === "handed_off") {
+      api.move(id, "abandoned", { handoff: null });
+      return json(response, 200, api.find(id));
+    }
     if (purchase.state !== "awaiting_approval" || !purchase.quote || !purchase.quoteHash) return fail(response, "WRONG_STATE");
     if (action === "decline") {
       api.move(id, "abandoned");
@@ -115,7 +172,7 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
       if (sent.quoteHash !== purchase.quoteHash) return fail(response, "QUOTE_CHANGED");
       const now = new Date();
       api.move(id, "approved", {
-        walletApprovalUrl: "https://app.link.com/agents/spend/lsrq_1984",
+        walletApprovalUrl: purchase.payer === "owner" ? null : "https://app.link.com/agents/spend/lsrq_1984",
         approval: {
           id: `apr_${id}`,
           quoteHash: purchase.quoteHash,
@@ -150,5 +207,5 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const api = await startFakeApi({ port: 4100 });
-  process.stdout.write(`Fake API with fixtures. Start the console with:\nBROWSERNET_API_URL=${api.url} BROWSERNET_OWNER_TOKEN=${api.token} npm run dev\n`);
+  process.stdout.write(`Fake API with fixtures. Start the console with:\nBROWSERNET_API_URL=${api.url} BROWSERNET_OWNER_TOKEN=${api.token} npm run dev\nIts password is ${consolePassword(api.token)}\n`);
 }

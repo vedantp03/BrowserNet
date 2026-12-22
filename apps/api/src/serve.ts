@@ -1,0 +1,71 @@
+import type { AddressInfo } from "node:net";
+import { fileURLToPath } from "node:url";
+import type { AppInfo, ProductCatalog, PurchaseService, StoreAccount } from "@browsernet/contracts";
+import { openAgentRegistry } from "./agents.ts";
+import { createApi } from "./api.ts";
+import type { Credentials } from "./credentials.ts";
+import type { SecretFile } from "./secret-file.ts";
+import { createSignIn } from "./sign-in.ts";
+
+export const DEFAULT_API_PORT = 4100;
+export const DEFAULT_CONSOLE_URL = "http://localhost:4200";
+/** The agent that uses `agentKey` from the credentials file. */
+const LOCAL_AGENT = { id: "agent-local", name: "Key in credentials.json" };
+
+type Closer = () => Promise<void>;
+
+/** Closes in reverse order of opening, and carries on past a failure so that nothing is left running. */
+export async function closeAll(closers: Closer[]): Promise<void> {
+  const errors: unknown[] = [];
+  for (const close of closers.toReversed()) {
+    try {
+      await close();
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length > 0) throw new AggregateError(errors, "Some parts of the stack did not close cleanly");
+}
+
+/** How an app that can only start a program on this computer runs the MCP server. */
+function stdioCommand(): Omit<AppInfo["stdio"], "env"> {
+  return {
+    command: process.execPath,
+    args: ["--import", import.meta.resolve("tsx"), fileURLToPath(import.meta.resolve("@browsernet/mcp/stdio"))],
+    keyVariable: "BROWSERNET_AGENT_KEY",
+  };
+}
+
+export interface ServeOptions {
+  service: PurchaseService;
+  catalog: ProductCatalog;
+  storeAccount: StoreAccount | null;
+  credentials: Credentials;
+  mode: AppInfo["mode"];
+  limits: AppInfo["limits"];
+  /** Where the connected agents are kept. */
+  agentsFile: SecretFile;
+  consoleUrl: string;
+  port: number;
+  closers: Closer[];
+}
+
+/** Opens the API on this computer only, and returns its address. */
+export async function serve({ service, catalog, storeAccount, credentials, mode, limits, agentsFile, consoleUrl, port, closers }: ServeOptions): Promise<string> {
+  const agents = await openAgentRegistry({ file: agentsFile });
+  closers.push(() => agents.close());
+  await agents.adoptKey(LOCAL_AGENT.id, LOCAL_AGENT.name, credentials.agentKey);
+  const api = createApi({
+    service,
+    catalog,
+    storeAccount,
+    agents,
+    signIn: createSignIn({ agents, consoleUrl }),
+    auth: { ownerToken: credentials.ownerToken, agentKeys: {}, findAgent: (credential) => agents.identify(credential) },
+    info: { mode, limits, stdio: stdioCommand() },
+  });
+  closers.push(() => api.close());
+  await api.listen({ host: "127.0.0.1", port });
+  // listen() resolved on a TCP port, so the address is never a pipe name or null.
+  return `http://localhost:${(api.server.address() as AddressInfo).port}`;
+}

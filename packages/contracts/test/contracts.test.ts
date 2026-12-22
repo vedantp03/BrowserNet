@@ -38,6 +38,11 @@ describe("money", () => {
     );
   });
 
+  it("knows the currencies without cents, which Shopify counts in whole units", () => {
+    expect(formatMoney(1_992, "ISK").replace(/\u00a0/g, " ")).toBe("ISK 1,992");
+    expect(formatMoney(1_992, "KWD").replace(/\u00a0/g, " ")).toBe("KWD 1.992");
+  });
+
   it.each(["", "free", "$12.5", "$1,20.00", "12.00 EUR", "$-5.00", "from $12.00", "$12.00 $13.00", "1e3", "$1.234,00"])("refuses %j", (text) => {
     expect(parseDisplayedMoney(text, "USD")).toBeNull();
   });
@@ -76,7 +81,9 @@ describe("states", () => {
   it("cannot pay without an approval", () => {
     expect(PURCHASE_STATES.filter((s) => canTransition(s, "paying"))).toEqual(["approved"]);
     expect(PURCHASE_STATES.filter((s) => canTransition(s, "approved"))).toEqual(["awaiting_approval"]);
-    expect(PURCHASE_STATES.filter(isTerminal)).toEqual(["cancelled", "failed", "abandoned"]);
+    expect(PURCHASE_STATES.filter(isTerminal)).toEqual(["cancelled", "failed"]);
+    // Called off by the owner, but maybe paid by them a moment before.
+    expect(TRANSITIONS.abandoned).toEqual(["confirmed", "cancelled"]);
   });
 });
 

@@ -2,8 +2,12 @@ import { type IncomingHttpHeaders, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { onTestFinished } from "vitest";
-import { createApi } from "../src/api.ts";
-import { createFakeService, type FakeService } from "./fake-service.ts";
+import { CatalogError, type Product, type ProductCatalog, type StoreAccount, type StoreAccountStatus } from "@browsernet/contracts";
+import { type AgentRegistry, openAgentRegistry } from "../src/agents.ts";
+import { type ApiOptions, createApi } from "../src/api.ts";
+import { createSecretMemory } from "../src/secret-file.ts";
+import { createSignIn } from "../src/sign-in.ts";
+import { createFakeService, type FakeService, INTERNAL } from "./fake-service.ts";
 
 export const OWNER_TOKEN = "owner-token-for-tests";
 export const AGENT_KEY = "agent-key-for-tests";
@@ -12,18 +16,60 @@ export const AUTH = { ownerToken: OWNER_TOKEN, agentKeys: { [AGENT_KEY]: "agent-
 
 export const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
 
+export const CONSOLE_URL = "http://localhost:4200";
+
+export const PRODUCT: Product = {
+  id: "gid://shopify/p/abc",
+  title: "Wool socks",
+  description: "Warm.",
+  rating: null,
+  choices: [{ name: "Size", values: [{ label: "M", available: true }] }],
+  offers: [{ merchantId: "socks.myshopify.com", merchantName: "Socks", sku: "gid://shopify/ProductVariant/1", options: [{ name: "Size", label: "M" }], price: 999, currency: "USD", available: true, condition: "new", url: null, imageUrl: null }],
+};
+
+const STATUS: StoreAccountStatus = { state: "connected", signIn: null, connectedAt: "2026-01-01T00:00:00.000Z", expiresAt: null, deliverTo: "1 Test Street", manageUrl: null, problem: null };
+
+/** Everything the API needs besides the service. `calls` names what was used of the catalog and the store account. */
+export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, "service" | "auth"> & { calls: string[]; agents: AgentRegistry }> {
+  const calls: string[] = [];
+  const answer = <T>(name: string, value: T) => async (): Promise<T> => {
+    calls.push(name);
+    return { ...value, ...INTERNAL };
+  };
+  const catalog: ProductCatalog = {
+    search: answer("search", { products: [PRODUCT], nextCursor: null, notices: [] }),
+    async lookup({ productId }) {
+      calls.push("lookup");
+      if (productId === "gone") throw new CatalogError("NOT_FOUND", "There is no such product");
+      return PRODUCT;
+    },
+  };
+  const storeAccount: StoreAccount = { status: answer("status", STATUS), connect: answer("connect", STATUS), disconnect: answer("disconnect", STATUS) };
+  const agents = await openAgentRegistry({ file: createSecretMemory(), ...(clock && { clock }) });
+  return {
+    calls,
+    catalog,
+    storeAccount,
+    agents,
+    signIn: createSignIn({ agents, consoleUrl: CONSOLE_URL, ...(clock && { clock }) }),
+    info: { mode: "live", limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" }, stdio: { command: "node", args: ["mcp.ts"], keyVariable: "BROWSERNET_AGENT_KEY" } },
+  };
+}
+
 export interface TestApi {
   app: FastifyInstance;
   service: FakeService;
+  parts: Awaited<ReturnType<typeof fakeParts>>;
   log: string[];
 }
 
-export function openApi(): TestApi {
+export async function openApi(clock?: () => number): Promise<TestApi> {
   const service = createFakeService();
+  const parts = await fakeParts(clock);
   const log: string[] = [];
-  const app = createApi({ service, auth: AUTH, log: (line) => log.push(line) });
+  const app = createApi({ service, ...parts, auth: { ...AUTH, findAgent: (credential) => parts.agents.identify(credential) }, log: (line) => log.push(line) });
   onTestFinished(() => app.close());
-  return { app, service, log };
+  return { app, service, parts, log };
 }
 
 export async function listen(app: FastifyInstance): Promise<number> {
