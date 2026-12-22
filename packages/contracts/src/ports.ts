@@ -213,4 +213,9 @@ export interface PurchaseService {
   checkNow(actor: Actor, id: string): Promise<Purchase>;
   /** Resolves when the purchase leaves `whileIn`, or with its current state after `timeoutMs`. */
   waitForChange(actor: Actor, id: string, whileIn: PurchaseState[], timeoutMs: number): Promise<Purchase>;
+  /**
+   * Calls `listener` with a purchase's ID after each change that this process makes to it. Owner only. Changes
+   * from before the call or from another process are not reported. Returns how to stop it.
+   */
+  onChange(actor: Actor, listener: (id: string) => void): () => void;
 }

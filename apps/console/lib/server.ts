@@ -1,5 +1,5 @@
 import "server-only";
-import type { AgentConnection, AppInfo, ConnectRequest, Purchase, StoreAccountStatus } from "@browsernet/contracts";
+import { type AgentConnection, type AppInfo, type ConnectRequest, type Purchase, type StoreAccountStatus, TEXT_AGENT, type TextConversation } from "@browsernet/contracts";
 import { isConsoleLogin } from "@browsernet/contracts/console-key";
 import { headers } from "next/headers";
 import { cache } from "react";
@@ -60,6 +60,11 @@ export const loadStoreAccount = cache(async (): Promise<Loaded<StoreAccountStatu
   return info.data.hasStoreAccount ? connection.api.storeAccount() : { ok: true, data: null };
 });
 
+export const loadTexts = cache(async (): Promise<Loaded<TextConversation>> => {
+  const connection = await connect();
+  return connection.ok ? connection.api.texts() : connection;
+});
+
 export const loadConnectRequest = cache(async (id: string): Promise<Loaded<ConnectRequest>> => {
   const connection = await connect();
   return connection.ok ? connection.api.connectRequest(id) : connection;
@@ -67,6 +72,7 @@ export const loadConnectRequest = cache(async (id: string): Promise<Loaded<Conne
 
 /** The name that the owner gave an agent. Its ID stands in for one that is not on the list. */
 export async function agentName(id: string): Promise<string> {
+  if (id === TEXT_AGENT.id) return "You, by text";
   const agents = await loadAgents();
   return (agents.ok ? agents.data.find((agent) => agent.id === id)?.name : undefined) ?? id;
 }

@@ -104,10 +104,19 @@ export const StoreAccountStatusSchema = z.object({
 });
 export type StoreAccountStatus = z.infer<typeof StoreAccountStatusSchema>;
 
+/** What the platform's page sends back through the owner's browser: a one-time code, or the reason there is none. */
+export const SignInAnswerSchema = z.union([
+  z.strictObject({ state: z.string().min(1).max(200), code: z.string().min(1).max(4_000) }),
+  z.strictObject({ state: z.string().min(1).max(200), error: z.string().min(1).max(200) }),
+]);
+export type SignInAnswer = z.infer<typeof SignInAnswerSchema>;
+
 /** The owner's account at a shopping platform. It supplies the delivery address and the order history. */
 export interface StoreAccount {
   status(): Promise<StoreAccountStatus>;
   /** Starts a sign-in and returns at once. Only the owner can finish it, on the platform's own page. */
   connect(): Promise<StoreAccountStatus>;
+  /** Ends a sign-in that sends the owner back here. An answer to any other sign-in changes nothing. */
+  finish(answer: SignInAnswer): Promise<StoreAccountStatus>;
   disconnect(): Promise<StoreAccountStatus>;
 }

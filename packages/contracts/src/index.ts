@@ -7,3 +7,4 @@ export * from "./ports.ts";
 export * from "./scenarios.ts";
 export * from "./secret.ts";
 export * from "./states.ts";
+export * from "./texts.ts";

@@ -27,7 +27,7 @@ export function StoreAccountSheet({ account, now }: { account: StoreAccountStatu
           <ExternalLink url={url} button="primary">
             Open Shop
           </ExternalLink>
-          <Countdown expiresAt={expiresAt} now={now} what="This code" />
+          <Countdown expiresAt={expiresAt} now={now} what={code === null ? "This link" : "This code"} />
           <ActionButton action={disconnectShop} busy="Stopping">
             Stop connecting
           </ActionButton>

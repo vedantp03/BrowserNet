@@ -21,8 +21,11 @@ import {
   ReceiptSchema,
   SERVICE_ERROR_CODES,
   type ServiceErrorCode,
+  type SignInAnswer,
   type StoreAccountStatus,
   StoreAccountStatusSchema,
+  type TextConversation,
+  TextConversationSchema,
 } from "@browsernet/contracts";
 import { z } from "zod";
 import type { ConsoleConfig } from "./config.ts";
@@ -61,6 +64,10 @@ export interface OwnerApi {
   storeAccount(): Promise<ApiResult<StoreAccountStatus>>;
   connectStore(): Promise<ApiResult<StoreAccountStatus>>;
   disconnectStore(): Promise<ApiResult<StoreAccountStatus>>;
+  /** Hands over what the store's page sent back through the owner's browser. */
+  finishStore(answer: SignInAnswer): Promise<ApiResult<StoreAccountStatus>>;
+  texts(): Promise<ApiResult<TextConversation>>;
+  sendText(text: string): Promise<ApiResult<TextConversation>>;
   agents(): Promise<ApiResult<AgentConnection[]>>;
   createAgentKey(name: string): Promise<ApiResult<NewAgentKey>>;
   disconnectAgent(id: string): Promise<ApiResult<AgentConnection>>;
@@ -83,6 +90,8 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
   const timeoutMs = options.timeoutMs ?? 10_000;
   /** Before a purchase is called off, the API asks the store once more, for up to 10 seconds. */
   const cancelTimeoutMs = options.cancelTimeoutMs ?? 20_000;
+  /** The API asks the store for the sign-in and then for the account. */
+  const finishTimeoutMs = 30_000;
 
   async function call<T>(schema: z.ZodType<T>, path: string, post?: { body?: unknown; timeoutMs?: number }): Promise<ApiResult<T>> {
     let response: Response;
@@ -140,6 +149,9 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
     storeAccount: () => call(StoreAccountStatusSchema, "/v1/store-account"),
     connectStore: () => call(StoreAccountStatusSchema, "/v1/store-account/connect", {}),
     disconnectStore: () => call(StoreAccountStatusSchema, "/v1/store-account/disconnect", {}),
+    finishStore: (answer) => call(StoreAccountStatusSchema, "/v1/store-account/finish", { body: answer, timeoutMs: finishTimeoutMs }),
+    texts: () => call(TextConversationSchema, "/v1/texts"),
+    sendText: (text) => call(TextConversationSchema, "/v1/texts", { body: { text } }),
     agents: () => call(z.array(AgentConnectionSchema), "/v1/agents"),
     createAgentKey: (name) => call(NewAgentKeySchema, "/v1/agents", { body: { name } }),
     disconnectAgent: (id) => call(AgentConnectionSchema, `${agentPath(id)}/disconnect`, {}),

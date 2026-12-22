@@ -1,4 +1,4 @@
-import { type AgentConnection, type Caution, formatMoney, isSettled, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus } from "@browsernet/contracts";
+import { type AgentConnection, type Caution, formatMoney, isSettled, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus, type TextConversation } from "@browsernet/contracts";
 import type { Audit } from "./api.ts";
 import { FAILURE_COPY, HANDOFF_COPY, STATE_COPY, stateSentence } from "./copy.ts";
 import { formatDayTime } from "./format.ts";
@@ -166,6 +166,8 @@ export function versionOf(value: Purchase[] | { purchase: Purchase; audit: Audit
   const shown = Array.isArray(value) ? value.map((purchase) => ({ ...purchase, orderCheckedAt: null })) : value;
   return sha256Canonical(shown).slice(0, 32);
 }
+
+export const textsVersion = (conversation: TextConversation): string => sha256Canonical(conversation).slice(0, 32);
 
 export function connectionsVersion(agents: AgentConnection[], account: StoreAccountStatus | null): string {
   return sha256Canonical({ agents, account }).slice(0, 32);

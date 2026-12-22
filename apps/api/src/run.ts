@@ -12,7 +12,7 @@ const SHUTDOWN_LIMIT_MS = 20_000;
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : "unknown reason");
 
-type Kept = "credentials" | "dataDir" | "agentsFile" | "accountFile" | "consoleUrl";
+type Kept = "credentials" | "dataDir" | "agentsFile" | "textsFile" | "accountFile" | "consoleUrl";
 
 export interface RunOptions {
   /** Purchases, credentials and connected agents are kept here. Practice purchases and real ones never share a database. */
@@ -64,8 +64,8 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
       agentsFile: createSecretFile(file("agents.json")),
       ...(consolePort !== null && { consoleUrl: `http://localhost:${consolePort}` }),
     };
-    if (mode.kind === "practice") return startStack({ ...mode, ...kept, dataDir: file("db") });
-    return startLive({ ...mode, ...kept, dataDir: file("live-db"), accountFile: createSecretFile(file("shop-account.json")) });
+    if (mode.kind === "practice") return startStack({ ...mode, ...kept, dataDir: file("db"), textsFile: createSecretFile(file("practice-texts.json")) });
+    return startLive({ ...mode, ...kept, dataDir: file("live-db"), textsFile: createSecretFile(file("texts.json")), accountFile: createSecretFile(file("shop-account.json")) });
   }
 
   async function start(): Promise<void> {

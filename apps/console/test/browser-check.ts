@@ -12,7 +12,7 @@ import { CONSOLE_USER, consolePassword } from "@browsernet/contracts/console-key
 import { type Browser, type BrowserContext, type BrowserContextOptions, chromium, type Page } from "playwright";
 import { writeConsoleOpener } from "../../api/src/open-console.ts";
 import { type FakeApi, NEW_KEY, startFakeApi } from "./fake-api.ts";
-import { PAY_URL, STORE_ACCOUNTS } from "./fixtures.ts";
+import { PAY_URL, STORE_ACCOUNTS, TEXTS } from "./fixtures.ts";
 import { freePort } from "./ports.ts";
 
 const CONSOLE_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -285,8 +285,11 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   });
   api.account = STORE_ACCOUNTS.connecting;
   await capture(browser, app.origin, { shopcode: "/connections" });
+  api.account = { ...STORE_ACCOUNTS.connecting, signIn: { ...STORE_ACCOUNTS.connecting.signIn, code: null } };
+  await capture(browser, app.origin, { shoplink: "/connections", textsnone: "/texts" });
+  api.texts = TEXTS;
   api.account = STORE_ACCOUNTS.expired;
-  await capture(browser, app.origin, { shopexpired: "/connections", homeexpired: "/" });
+  await capture(browser, app.origin, { shopexpired: "/connections", homeexpired: "/", texts: "/texts" });
   api.account = STORE_ACCOUNTS.connected;
 }
 
@@ -473,7 +476,30 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await page.getByText("1 Example Way").waitFor();
   check("the page notices the finished sign-in by itself", true);
 
+  // Shop sends the owner back with a code, which goes to the API and leaves the address.
+  const finished = () => posts().filter(({ path }) => path === "/v1/store-account/finish");
+  await page.goto(`${app.origin}/connections/shop/callback?code=one-time&state=abc`);
+  check("the way back from Shop ends on the connections page", page.url() === `${app.origin}/connections` && finished().at(-1)?.body === JSON.stringify({ state: "abc", code: "one-time" }), page.url());
+  await page.goto(`${app.origin}/connections/shop/callback?error=access_denied&state=abc`);
+  check("a no at Shop is passed on too", finished().at(-1)?.body === JSON.stringify({ state: "abc", error: "access_denied" }));
+  await page.goto(`${app.origin}/connections/shop/callback?code=one-time`);
+  check("an answer that belongs to no sign-in is dropped", page.url() === `${app.origin}/connections` && finished().length === 2);
+
+  // Shopping by text, on the simulated phone.
+  await page.goto(`${app.origin}/texts`);
+  const field = page.getByLabel("Your text");
+  await field.fill("Quiet keyboard under $70");
+  await page.keyboard.press("Enter");
+  await page.locator(".text-owner").waitFor();
+  check("a text is sent once and the field is ready for the next", posts().at(-1)?.body === JSON.stringify({ text: "Quiet keyboard under $70" }) && (await field.inputValue()) === "" && (await field.evaluate((input) => input === document.activeElement)));
+  api.texts = TEXTS;
+  const payLink = page.locator(".text a").last();
+  await payLink.waitFor();
+  check("the answer appears by itself, with links that are isolated", (await payLink.getAttribute("rel")) === "noopener noreferrer" && (await payLink.innerText()).startsWith("quietkiln.example"));
+  check("the newest text is in view", await page.locator(".text").last().evaluate((text) => text.getBoundingClientRect().bottom <= (text.closest(".thread")?.getBoundingClientRect().bottom ?? 0)));
+
   // A key is shown once. An open section stays open while the page refreshes around it.
+  await page.goto(`${app.origin}/connections`);
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.getByText("Claude Desktop", { exact: true }).last().click();
   await page.getByRole("button", { name: "Make a key" }).click();

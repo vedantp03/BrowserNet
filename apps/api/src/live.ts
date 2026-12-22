@@ -1,6 +1,6 @@
-import type { Buyer, WalletAdapter } from "@browsernet/contracts";
+import type { Buyer, Secret, WalletAdapter } from "@browsernet/contracts";
 import { createPurchaseService, openPgliteStore } from "@browsernet/core";
-import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findShopMerchant } from "@browsernet/shop";
+import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findShopMerchant, type ShopRegistration } from "@browsernet/shop";
 import { OWNER_ID } from "./auth.ts";
 import { createCredentials, type Credentials } from "./credentials.ts";
 import { createSecretMemory, type SecretFile } from "./secret-file.ts";
@@ -8,6 +8,8 @@ import { closeAll, DEFAULT_API_PORT, DEFAULT_CONSOLE_URL, serve } from "./serve.
 
 type ServiceDeps = Parameters<typeof createPurchaseService>[0];
 
+/** The console's page that Shop sends the owner back to. The registration at Shopify has to list it. */
+const SHOP_CALLBACK = "/connections/shop/callback";
 const HOUR_MS = 60 * 60_000;
 /** Every request opens a checkout at a real store. This is far above what one owner can decide on. */
 const MAX_REQUESTS_PER_HOUR = 30;
@@ -24,6 +26,9 @@ export interface LiveOptions {
   credentials?: Credentials;
   accountFile?: SecretFile;
   agentsFile?: SecretFile;
+  textsFile?: SecretFile;
+  /** BrowserNet's own registration with Shop, whose sign-ins it can renew. Without one, the owner signs in every hour. */
+  shopRegistration?: { clientId: string; clientSecret: Secret };
   consoleUrl?: string;
   port?: number;
   timing?: ServiceDeps["timing"];
@@ -62,8 +67,10 @@ export async function startLive(options: LiveOptions = {}): Promise<Live> {
     const store = await openPgliteStore({ dataDir: options.dataDir });
     closers.push(() => store.close());
 
+    const consoleUrl = options.consoleUrl ?? DEFAULT_CONSOLE_URL;
+    const registration: ShopRegistration | undefined = options.shopRegistration && { ...options.shopRegistration, redirectUri: `${consoleUrl}${SHOP_CALLBACK}` };
     const client = createShopClient(shop && { url: shop.url });
-    const account = createShopAccount({ client, secrets: options.accountFile ?? createSecretMemory(), ...(shop && { authUrl: shop.authUrl }) });
+    const account = createShopAccount({ client, secrets: options.accountFile ?? createSecretMemory(), ...(registration && { registration }), ...(shop && { authUrl: shop.authUrl }) });
     closers.push(() => account.close());
 
     const service = createPurchaseService({
@@ -88,7 +95,8 @@ export async function startLive(options: LiveOptions = {}): Promise<Live> {
       mode: "live",
       limits: { perPurchase: perPurchaseCap, perDay: dailyCap, currency },
       agentsFile: options.agentsFile ?? createSecretMemory(),
-      consoleUrl: options.consoleUrl ?? DEFAULT_CONSOLE_URL,
+      textsFile: options.textsFile ?? createSecretMemory(),
+      consoleUrl,
       port: options.port ?? DEFAULT_API_PORT,
       closers,
     });

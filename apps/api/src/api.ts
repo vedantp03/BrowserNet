@@ -7,6 +7,7 @@ import {
   ConnectApprovalSchema,
   ConnectOutcomeSchema,
   ConnectRequestSchema,
+  IncomingTextSchema,
   MetricsSchema,
   NewAgentKeySchema,
   type ProductCatalog,
@@ -18,8 +19,11 @@ import {
   PurchaseSchema,
   type PurchaseService,
   ReceiptSchema,
+  SignInAnswerSchema,
   type StoreAccount,
   StoreAccountStatusSchema,
+  TextConversationSchema,
+  type TextLine,
 } from "@browsernet/contracts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { agentRoutes, resourceMetadataUrl } from "./agent-routes.ts";
@@ -64,6 +68,7 @@ export interface ApiOptions {
   catalog: ProductCatalog;
   /** Null when the stores need no account of the owner's. */
   storeAccount: StoreAccount | null;
+  texts: TextLine;
   agents: AgentRegistry;
   signIn: SignIn;
   info: Pick<AppInfo, "mode" | "limits"> & { stdio: Omit<AppInfo["stdio"], "env"> };
@@ -95,7 +100,7 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export function createApi(options: ApiOptions): FastifyInstance {
-  const { service, catalog, storeAccount, agents, signIn, info } = options;
+  const { service, catalog, storeAccount, texts, agents, signIn, info } = options;
   const log = options.log ?? ((line: string) => void process.stderr.write(`${line}\n`));
   const authenticate = createAuthenticator(options.auth);
   const closing = new AbortController();
@@ -325,6 +330,24 @@ export function createApi(options: ApiOptions): FastifyInstance {
       return StoreAccountStatusSchema.parse(await theStoreAccount()[action]());
     });
   }
+
+  /** What Shop's page sent back to the console through the owner's browser. */
+  app.post("/v1/store-account/finish", { config: { access: "owner" } }, async (request) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    return StoreAccountStatusSchema.parse(await theStoreAccount().finish(parseInput(SignInAnswerSchema, request.body, "body")));
+  });
+
+  app.get("/v1/texts", { config: { access: "owner" } }, async (request) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    return TextConversationSchema.parse(texts.conversation());
+  });
+
+  /** As if the owner had sent it from their phone, so it can approve a purchase and is for the owner alone. */
+  app.post("/v1/texts", { config: { access: "owner" } }, async (request, reply) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    const { text } = parseInput(IncomingTextSchema, request.body, "body");
+    return reply.code(202).send(TextConversationSchema.parse(await texts.receive(text)));
+  });
 
   app.get("/v1/agents", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");

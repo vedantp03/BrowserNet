@@ -43,6 +43,7 @@ export interface StackOptions {
   credentials?: Credentials;
   /** Where the connected agents are kept. In memory when left out. */
   agentsFile?: SecretFile;
+  textsFile?: SecretFile;
   /** Where the owner's browser is sent when an agent app asks to be connected. */
   consoleUrl?: string;
 }
@@ -98,6 +99,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
       mode: "sandbox",
       limits: { perPurchase: policy.perPurchaseCap, perDay: policy.dailyCap, currency: policy.currency },
       agentsFile: options.agentsFile ?? createSecretMemory(),
+      textsFile: options.textsFile ?? createSecretMemory(),
       consoleUrl: options.consoleUrl ?? DEFAULT_CONSOLE_URL,
       port: ports.api,
       closers,

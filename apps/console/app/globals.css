@@ -645,6 +645,84 @@ blockquote::after {
   letter-spacing: 0.05em;
 }
 
+/* Texts */
+
+/* Reversed, so that the browser starts at the newest text and stays there. */
+.thread {
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: max(20rem, 100dvh - 25rem);
+  overflow-y: auto;
+  background: var(--sheet);
+  border-top: 2px solid var(--ink);
+  border-bottom: 1px solid var(--rule);
+}
+
+.thread ol {
+  display: grid;
+  gap: 0.5rem;
+  padding: 1.25rem var(--gutter);
+}
+
+.thread-time {
+  padding-block: 0.5rem 0.25rem;
+  text-align: center;
+}
+
+.text {
+  justify-self: start;
+  max-width: min(85%, 30rem);
+  padding: 0.625rem 0.875rem;
+  border-radius: 1.125rem 1.125rem 1.125rem 0.25rem;
+  background: var(--paper);
+  white-space: pre-wrap;
+}
+
+.text-owner {
+  justify-self: end;
+  border-radius: 1.125rem 1.125rem 0.25rem;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.text-working {
+  color: var(--ink-soft);
+}
+
+.thread-empty {
+  padding: 1.25rem var(--gutter);
+}
+
+.compose {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.compose input {
+  width: 100%;
+  min-height: 3rem;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid var(--ink-soft);
+  border-radius: 3px;
+  background: var(--sheet);
+  color: var(--ink);
+  font: inherit;
+}
+
+.compose [role="alert"] {
+  grid-column: 1 / -1;
+}
+
+.compose [role="alert"]:empty {
+  display: none;
+}
+
+.compose + .note {
+  margin-top: 0.75rem;
+}
+
 /* Decision */
 
 .countdown strong {

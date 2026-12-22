@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { PurchaseIdSchema } from "@/lib/api.ts";
-import { connectionsVersion, versionOf } from "@/lib/purchases.ts";
-import { loadAgents, loadPurchase, loadPurchases, loadStoreAccount } from "@/lib/server.ts";
+import { connectionsVersion, textsVersion, versionOf } from "@/lib/purchases.ts";
+import { loadAgents, loadPurchase, loadPurchases, loadStoreAccount, loadTexts } from "@/lib/server.ts";
 
 const answer = (body: string, status = 200) =>
   new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
@@ -11,6 +11,10 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (request.nextUrl.searchParams.has("connections")) {
     const [agents, account] = await Promise.all([loadAgents(), loadStoreAccount()]);
     return agents.ok && account.ok ? answer(connectionsVersion(agents.data, account.data)) : answer("unavailable", 503);
+  }
+  if (request.nextUrl.searchParams.has("texts")) {
+    const texts = await loadTexts();
+    return texts.ok ? answer(textsVersion(texts.data)) : answer("unavailable", 503);
   }
   const requested = request.nextUrl.searchParams.get("purchase");
   if (requested === null) {

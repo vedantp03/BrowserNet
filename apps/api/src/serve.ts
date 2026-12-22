@@ -1,8 +1,10 @@
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
-import type { AppInfo, ProductCatalog, PurchaseService, StoreAccount } from "@browsernet/contracts";
+import { type AppInfo, type ProductCatalog, type PurchaseService, type StoreAccount, TEXT_AGENT } from "@browsernet/contracts";
+import { openTextShopper } from "@browsernet/texting";
 import { openAgentRegistry } from "./agents.ts";
 import { createApi } from "./api.ts";
+import { OWNER_ID } from "./auth.ts";
 import type { Credentials } from "./credentials.ts";
 import type { SecretFile } from "./secret-file.ts";
 import { createSignIn } from "./sign-in.ts";
@@ -45,20 +47,32 @@ export interface ServeOptions {
   limits: AppInfo["limits"];
   /** Where the connected agents are kept. */
   agentsFile: SecretFile;
+  /** Where the conversation by text is kept. */
+  textsFile: SecretFile;
   consoleUrl: string;
   port: number;
   closers: Closer[];
 }
 
 /** Opens the API on this computer only, and returns its address. */
-export async function serve({ service, catalog, storeAccount, credentials, mode, limits, agentsFile, consoleUrl, port, closers }: ServeOptions): Promise<string> {
+export async function serve({ service, catalog, storeAccount, credentials, mode, limits, agentsFile, textsFile, consoleUrl, port, closers }: ServeOptions): Promise<string> {
   const agents = await openAgentRegistry({ file: agentsFile });
   closers.push(() => agents.close());
   await agents.adoptKey(LOCAL_AGENT.id, LOCAL_AGENT.name, credentials.agentKey);
+  const texts = await openTextShopper({
+    service,
+    catalog,
+    owner: { kind: "owner", id: OWNER_ID },
+    limit: { perPurchase: limits.perPurchase, currency: limits.currency },
+    agentName: (id) => agents.list().find((agent) => agent.id === id)?.name ?? (id === TEXT_AGENT.id ? TEXT_AGENT.name : "One of your agents"),
+    store: textsFile,
+  });
+  closers.push(() => texts.close());
   const api = createApi({
     service,
     catalog,
     storeAccount,
+    texts,
     agents,
     signIn: createSignIn({ agents, consoleUrl }),
     auth: { ownerToken: credentials.ownerToken, agentKeys: {}, findAgent: (credential) => agents.identify(credential) },

@@ -1,0 +1,52 @@
+import { OfferSchema, ProductSchema, TextMessageSchema } from "@browsernet/contracts";
+import { z } from "zod";
+
+const CandidateSchema = z.object({
+  productId: ProductSchema.shape.id,
+  merchantId: OfferSchema.shape.merchantId,
+  sku: OfferSchema.shape.sku,
+  options: OfferSchema.shape.options,
+  hasChoices: z.boolean(),
+});
+export type Candidate = z.infer<typeof CandidateSchema>;
+
+const SearchStateSchema = z.object({
+  search: z.object({ query: z.string(), minPrice: z.number().optional(), maxPrice: z.number().optional() }),
+  /** Below what the owner named, after they asked for something cheaper. For the item alone. */
+  ceiling: z.number().optional(),
+  /** The products that the owner has been shown, so that none comes twice. */
+  seen: z.array(z.string()).default([]),
+  /** Found and not shown yet. */
+  candidates: z.array(CandidateSchema),
+  cursor: z.string().nullable(),
+  current: z.object({ purchaseId: z.string(), candidate: CandidateSchema }).nullable(),
+  /** What the shown item comes in, once the owner has asked. */
+  choices: z.array(z.object({ name: z.string(), labels: z.array(z.string()) })),
+  /** Items in a row that no price could be had for. */
+  failures: z.number().int(),
+});
+export type SearchState = z.infer<typeof SearchStateSchema>;
+
+/** All that a restart must not lose. It holds the owner's address and payment links, so it is as private as a password. */
+export const StateSchema = z.object({
+  messages: z.array(TextMessageSchema),
+  muted: z.boolean(),
+  search: SearchStateSchema.nullable(),
+  question: z
+    .object({
+      purchaseId: z.string(),
+      /** Of the quote that was in the text. A YES approves this one and no other. */
+      quoteHash: z.string(),
+      askedAt: z.number(),
+      /** Set when a YES came so soon that the owner was asked to repeat it. */
+      repeated: z.boolean(),
+    })
+    .nullable(),
+  /** When the question before the current one ended. */
+  lastEndedAt: z.number().nullable(),
+  /** The keys of the news that the owner has had, by purchase. */
+  told: z.array(z.tuple([z.string(), z.array(z.string())])),
+});
+export type State = z.infer<typeof StateSchema>;
+
+export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, lastEndedAt: null, told: [] };

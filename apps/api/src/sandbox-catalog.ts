@@ -24,10 +24,13 @@ export function createSandboxCatalog(merchant: Merchant): ProductCatalog {
         return merchantId === merchant.id && condition !== "secondhand" && offers.every(({ price }) => price >= minPrice && price <= maxPrice) && words.some((word) => text.includes(word));
       });
       // A shelf this small is shown whole when nothing fits, so that an agent can see what there is to practise with.
-      const shown = matches.length > 0 || merchantId !== merchant.id ? matches : products;
+      // Not when there are price limits: somebody who wants a cheaper mug must not be shown a dearer kettle.
+      const hasLimits = input.minPrice !== undefined || input.maxPrice !== undefined;
+      const shown = matches.length > 0 || merchantId !== merchant.id || hasLimits ? matches : products;
+      const notices = shown.length === 0 && hasLimits ? [NOTICE, "Nothing here fits. Search without price limits to see everything there is."] : [NOTICE];
       const start = cursor !== undefined && /^\d{1,4}$/.test(cursor) ? Number(cursor) : 0;
       const end = start + limit;
-      return { products: shown.slice(start, end), nextCursor: end < shown.length ? String(end) : null, notices: [NOTICE] };
+      return { products: shown.slice(start, end), nextCursor: end < shown.length ? String(end) : null, notices };
     },
     async lookup({ productId }) {
       const product = products.find(({ id }) => id === productId);

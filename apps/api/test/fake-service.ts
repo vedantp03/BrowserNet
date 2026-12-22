@@ -184,6 +184,10 @@ export function createFakeService(): FakeService {
       record("metrics", actor);
       return { ...METRICS, ...INTERNAL };
     },
+    onChange(actor) {
+      record("onChange", actor);
+      return () => undefined;
+    },
     async waitForChange(actor, id, whileIn, timeoutMs) {
       record("waitForChange", actor, id, whileIn, timeoutMs);
       if (!whileIn.includes(state)) return current();

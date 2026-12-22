@@ -38,6 +38,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             </Link>
             <nav aria-label="Main">
               <NavLink href="/">Purchases</NavLink>
+              <NavLink href="/texts">Texts</NavLink>
               <NavLink href="/connections">Connections</NavLink>
               <NavLink href="/metrics">Metrics</NavLink>
             </nav>

@@ -512,6 +512,11 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       return purchase;
     },
 
+    onChange(actor, listener) {
+      requireOwner(actor);
+      return kernel.subscribeAll(listener);
+    },
+
     async waitForChange(actor, id, whileIn, timeoutMs) {
       const deadline = performance.now() + (Number.isFinite(timeoutMs) ? Math.max(0, timeoutMs) : 0);
       const stopSignal = stopping.signal;

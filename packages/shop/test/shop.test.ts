@@ -1,4 +1,4 @@
-import { CheckoutHalt, type ExecuteHooks, type ObservedCheckout, type Order, type QuoteResult, type RouteContext } from "@browsernet/contracts";
+import { CheckoutHalt, Secret, type ExecuteHooks, type ObservedCheckout, type Order, type QuoteResult, type RouteContext } from "@browsernet/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findShopMerchant, isStoreDomain, type SecretStore, type ShopAccount } from "../src/index.ts";
 import { ADDRESS, FakeShop, KEY, PAY_PAGE, PRODUCT, product, SITE, STORE, TOKEN, VARIANT } from "./fake-shop.ts";
@@ -719,5 +719,102 @@ describe("the Shop account", () => {
 
   it("starts over when the saved file is damaged", async () => {
     expect((await account(memory({ state: "?" })).status()).state).toBe("disconnected");
+  });
+
+  describe("with a registration of its own", () => {
+    const REDIRECT = "http://localhost:4200/connections/shop/callback";
+    const MINUTE = 60_000;
+
+    function registered(secrets: SecretStore = memory(), clientSecret = shop.registration.clientSecret): ShopAccount {
+      const registration = { clientId: shop.registration.clientId, clientSecret: new Secret(clientSecret), redirectUri: REDIRECT };
+      const created = createShopAccount({ client: client(), secrets, registration, authUrl: shop.url, clock: () => now });
+      accounts.push(created);
+      return created;
+    }
+    const urlOf = async (connection: ShopAccount): Promise<string> => (await connection.connect()).signIn?.url ?? "";
+    async function signIn(secrets = memory()) {
+      const connection = registered(secrets);
+      await connection.finish(shop.allow(await urlOf(connection)));
+      return { connection, secrets };
+    }
+
+    it("signs in by redirect, with a proof that only BrowserNet has", async () => {
+      const secrets = memory();
+      const connection = registered(secrets);
+      const url = new URL(await urlOf(connection));
+      expect(url.pathname).toBe("/oauth/authorize");
+      expect(Object.fromEntries(url.searchParams)).toMatchObject({ response_type: "code", client_id: shop.registration.clientId, redirect_uri: REDIRECT, scope: "openid personal_agent", resource: "https://mcp.shop.com", code_challenge_method: "S256" });
+      expect(url.href).not.toContain(shop.registration.clientSecret);
+      const answer = shop.allow(url.href);
+      expect(await connection.finish({ ...answer, state: "somebody-else" })).toMatchObject({ state: "connecting" });
+      expect(await connection.finish(answer)).toMatchObject({ state: "connected", expiresAt: null, deliverTo: expect.stringContaining("Example Way") });
+      expect(await connection.finish(answer)).toMatchObject({ state: "connected" });
+      expect(shop.forms).toHaveLength(1);
+      expect(shop.forms[0]?.form).toMatchObject({ redirect_uri: REDIRECT });
+    });
+
+    it("renews the sign-in by itself before it ends, once for all calls that need it", async () => {
+      const { connection, secrets } = await signIn();
+      expect(await connection.token()).toBe("registered-token-1");
+      now += 59 * MINUTE;
+      expect(await Promise.all([connection.token(), connection.token(), connection.token()])).toEqual(Array(3).fill("registered-token-2"));
+      now += 30 * 24 * 60 * MINUTE;
+      // Also after a restart, when only the file is left.
+      const later = registered(memory(structuredClone(secrets.value)));
+      expect(await later.status()).toMatchObject({ state: "connected", expiresAt: null, problem: null });
+      expect(await later.token()).toBe("registered-token-3");
+    });
+
+    it("renews a token that Shop refuses early, but does not go on forever", async () => {
+      const { connection } = await signIn();
+      now += 5 * MINUTE;
+      shop.tokens.clear();
+      expect(await connection.status()).toMatchObject({ state: "connected", deliverTo: expect.stringContaining("Example Way") });
+      now += 2 * MINUTE;
+      shop.override = ({ tool }) => (tool === "get_account" ? { status: 401 } : undefined);
+      expect(await connection.status()).toMatchObject({ state: "expired" });
+      expect(shop.forms.filter(({ form }) => form["grant_type"] === "refresh_token")).toHaveLength(2);
+    });
+
+    it("stays connected while Shop cannot renew it, and asks the owner once Shop refuses to", async () => {
+      const { connection } = await signIn();
+      shop.refreshFails = { status: 503, body: "" };
+      now += 59 * MINUTE;
+      expect(await connection.token()).toBe("registered-token-1");
+      now += 5 * MINUTE;
+      await expect(connection.token()).rejects.toMatchObject({ kind: "unavailable" });
+      expect(await connection.status()).toMatchObject({ state: "connected", problem: expect.stringContaining("could not be asked") });
+      expect(await connection.delivery(signal)).toMatchObject({ code: "ACCOUNT_NOT_READY", message: expect.stringContaining("just now") });
+      shop.refreshFails = { status: 400, body: { error: "invalid_grant" } };
+      expect(await connection.token()).toBeUndefined();
+      expect(await connection.status()).toMatchObject({ state: "expired" });
+    });
+
+    it("says why the sign-in did not work", async () => {
+      const declined = registered();
+      const { state } = shop.allow(await urlOf(declined));
+      expect(await declined.finish({ state, error: "access_denied" })).toMatchObject({ state: "disconnected", problem: expect.stringContaining("declined") });
+
+      const wrongSecret = registered(memory(), "not-the-secret");
+      const refused = await wrongSecret.finish(shop.allow(await urlOf(wrongSecret)));
+      expect(refused).toMatchObject({ state: "disconnected", problem: expect.stringContaining("client ID and secret") });
+      expect(JSON.stringify(refused)).not.toContain("not-the-secret");
+    });
+
+    it("revokes the refresh token when the owner disconnects", async () => {
+      const { connection, secrets } = await signIn();
+      expect(await connection.disconnect()).toMatchObject({ state: "disconnected", problem: null });
+      expect(secrets.value).toBeNull();
+      expect(shop.refreshTokens.size).toBe(0);
+      expect(shop.forms.at(-1)?.form).toMatchObject({ token_type_hint: "refresh_token", client_id: shop.registration.clientId });
+    });
+
+    it("keeps an earlier sign-in through the public client until that ends", async () => {
+      const connection = registered(memory({ state: "connected", accessToken: TOKEN, connectedAt: new Date(now).toISOString(), expiresAt: new Date(now + MINUTE).toISOString() }));
+      expect(await connection.token()).toBe(TOKEN);
+      now += 2 * MINUTE;
+      expect(await connection.token()).toBeUndefined();
+      expect(shop.forms).toHaveLength(0);
+    });
   });
 });

@@ -11,6 +11,7 @@ import { plain, webUrl } from "./text.ts";
 /** What the route needs from the owner's Shop account. */
 export interface DeliveryAccount {
   /** Undefined when the owner is not signed in. */
+  /** Undefined when nobody is signed in. Throws ShopError when Shop cannot say. */
   token(): Promise<string | undefined>;
   /** Shop no longer accepts this token. */
   rejected(token: string): Promise<void>;
@@ -69,10 +70,17 @@ function toFailure(error: unknown): Failure {
 export function createShopRoute({ client, account, country, clock = Date.now }: { client: ShopClient; account: DeliveryAccount; country: string; clock?: () => number }): RouteAdapter {
   const searches = new Map<string, { count: number; last: number }>();
 
+  /** For calls that can do without a sign-in, also while it cannot be renewed. */
+  const tokenIfAny = (): Promise<string | undefined> =>
+    account.token().catch((error: unknown) => {
+      if (error instanceof ShopError) return undefined;
+      throw error;
+    });
+
   /** Signed in when possible. A checkout can also be read with nothing but its own key. */
   async function readCheckout(state: Pick<State, "shop" | "checkoutId">, signal: AbortSignal): Promise<Checkout> {
     const args = { shop: state.shop, id: state.checkoutId };
-    const token = await account.token();
+    const token = await tokenIfAny();
     try {
       return CheckoutSchema.parse(await client.call("get_checkout", args, { signal, token }));
     } catch (error) {
@@ -124,7 +132,7 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
   }
 
   async function searchOrders(state: State, query: string, since: number, signal: AbortSignal): Promise<OrderRecord[] | null> {
-    const token = await account.token();
+    const token = await tokenIfAny();
     if (token === undefined) return null;
     const from = new Date(since - DAY_MS).toISOString().slice(0, 10);
     try {

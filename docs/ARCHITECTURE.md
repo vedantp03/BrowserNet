@@ -16,7 +16,7 @@ It runs in one of two modes, which never share a database.
 
 ```
 agent ──MCP / HTTP──▶ apps/api ──▶ packages/core ──▶ packages/shop ─▶ Shop ─▶ real stores     (owner pays)
-owner ──console────▶     │              │    ├─────▶ route-ucp ─────▶ sandbox (UCP)            (BrowserNet pays)
+owner ──console, texts─▶ │              │    ├─────▶ route-ucp ─────▶ sandbox (UCP)            (BrowserNet pays)
                           │              │    └─────▶ route-browser ─▶ sandbox (web page)       (BrowserNet pays)
                           │              ├──▶ wallet (sandbox, or Link in test mode)
                           │              └──▶ Postgres (PGlite locally)
@@ -24,7 +24,7 @@ owner ──console────▶     │              │    ├────�
 ```
 
 `packages/contracts` holds every shared type.
-Read `ports.ts`, `states.ts`, `failures.ts`, `catalog.ts`, `agents.ts` and `scenarios.ts` first; this document does not repeat them.
+Read `ports.ts`, `states.ts`, `failures.ts`, `catalog.ts`, `agents.ts`, `texts.ts` and `scenarios.ts` first; this document does not repeat them.
 
 ## Safety rules
 
@@ -59,6 +59,7 @@ A reviewer should try to break each one.
    Agent credentials and the owner token are separate, and an app only becomes an agent after the owner has said yes in the console.
    The console asks for a password, because it holds the owner token and any program on the computer can reach its port.
    A program that can read the owner's files is out of scope.
+   A YES by text approves only the quote that was in the last question, and only a sender that is known to be the owner may be passed to `TextLine.receive`.
 9. **Merchant text is data.**
    Titles, messages and errors from merchants are length-limited and stripped of control characters before they are stored, and are escaped when shown.
 10. **Only the owner can pay at a real store.**
@@ -102,6 +103,9 @@ createShopCatalog(options: { client: ShopClient; market: { country: string; curr
 createShopRoute(options: { client: ShopClient; account: DeliveryAccount; country: string }): RouteAdapter
 findShopMerchant(id: string, currency: string): Merchant | undefined                                    // any *.myshopify.com store
 
+// packages/texting
+openTextShopper(options: { service; catalog; owner: Actor; limit; agentName; store; ... }): Promise<TextShopper>  // TextLine with close()
+
 // packages/route-ucp
 createUcpRoute(options?: { fetch?: typeof fetch; timing?: ... }): RouteAdapter
 
@@ -115,7 +119,7 @@ startSandbox(options?: { port?: number; paymentPort?: number; roguePort?: number
 // port 0 picks a free port, so tests can run side by side
 
 // apps/api
-createApi(options: { service; auth; catalog; storeAccount: StoreAccount | null; agents; signIn; info }): FastifyInstance
+createApi(options: { service; auth; catalog; storeAccount: StoreAccount | null; texts: TextLine; agents; signIn; info }): FastifyInstance
 startLive(options?: LiveOptions): Promise<{ apiUrl: string; ownerToken: string; agentKey: string; close(): Promise<void> }>
 startStack(options?: StackOptions): Promise<{ apiUrl: string; sandbox; ownerToken: string; agentKey: string; close(): Promise<void> }>  // the practice shop
 
@@ -211,7 +215,18 @@ Test it with a fake binary, and do not run the real CLI.
 ## Shop route
 
 Uses Shop's MCP server at `https://mcp.shop.com/`, which serves the catalog and the checkouts of Shopify's stores.
-The owner signs in once with the OAuth device flow on Shop's own page, and BrowserNet keeps the token in a 0600 file.
+The owner signs in on Shop's own page, and BrowserNet keeps the tokens in a 0600 file.
+
+There are two ways to sign in:
+
+- With a registration of its own, called an Agent Identity at Shopify, BrowserNet uses the authorization code flow with PKCE.
+  Shop sends the owner back to `/connections/shop/callback` in the console, which passes the answer on to `POST /v1/store-account/finish`.
+  Only an answer with the `state` of the sign-in that the owner started counts.
+  BrowserNet then renews the sign-in by itself, two minutes before it ends, and all calls that need it at that moment share one renewal.
+  When Shop cannot be asked, the token stays in use until it is over, and nothing is forgotten.
+- Without one, it uses the device flow with the public client ID that Shop offers for prototypes, and the owner signs in again after an hour.
+
+The registration's secret comes from `.env` or the environment, goes only to Shop's token and revoke addresses, and is kept from the console's process.
 
 - A merchant ID is the store's `*.myshopify.com` domain, and a SKU is the ID of one exact variant.
 - Before a checkout is opened, the catalog says whether the variant exists, whether it is used, and whether it is only sold as a subscription, which is refused.
@@ -233,8 +248,31 @@ The owner signs in once with the OAuth device flow on Shop's own page, and Brows
 - Reads may be repeated.
   A write is sent once, because its answer may be lost after it took effect.
 
-The client ID is the public one that Shop offers for prototypes.
-A BrowserNet that is given to other people needs its own registration with Shop.
+## Texting
+
+`packages/texting` lets the owner shop by text message, and tells them by text what happens to every purchase.
+It has no language model, so a text costs nothing to understand.
+For now the console's Texts page stands in for the phone, and no real text messages are sent.
+A phone service would call the same `receive`, after checking its own signature and the owner's number.
+
+- A text is an answer when it consists of nothing but known words, such as YES, NO, OPTIONS, DONE or STOP.
+  While a question is open, a text that starts with a yes and goes on is never taken for one.
+  Anything else is a search, from which fixed rules take the price limits.
+- While an item of the owner's own search is on offer, a text can also be about that search.
+  "Cheaper" looks for the same thing at least a fifth cheaper, "under $20" sets new limits, and "in blue" or "a bigger one" picks that option or adds it to the search.
+  The shown item stays on offer until there is another one to show, and no product is shown twice.
+  About an item that another agent asked for, only a yes or a no counts, because that agent does not hear the rest.
+- The search goes to the catalog as it is, and the results are offered in the catalog's order, one at a time.
+  Each offer is an ordinary purchase of the agent `agent-texts`, which has no key, so its price is the store's real total.
+  An item without a price is passed over, at most three in a row.
+- The question holds everything that the YES covers: item, options, total and its parts, address, cautions and the store's notices.
+  A YES approves the quote hash of that question and nothing else.
+  A YES within 5 seconds of a question that replaced another one has to be repeated, because it was probably meant for the earlier one.
+- What the owner's other agents ask for is asked about in the same way, one at a time, when no search is under way.
+- News is derived from the purchases and not from events, and each piece has a key that is kept, so a restart neither loses nor repeats any.
+- After STOP nothing is sent until START.
+- The conversation holds the owner's address and payment links, so it is kept in a 0600 file.
+  A number that could be a payment card is removed from a text before it is kept.
 
 ## UCP route
 
@@ -364,6 +402,8 @@ Compare tokens in constant time.
 | `POST /v1/products/search`, `/lookup` | both | `ProductSearch` and `ProductLookup` |
 | `GET /v1/app` | owner | mode, limits and where agents connect |
 | `GET /v1/store-account`, `POST .../connect`, `.../disconnect` | owner | the Shop sign-in |
+| `POST /v1/store-account/finish` | owner | `{ state, code }` or `{ state, error }`, what Shop sent back through the owner's browser |
+| `GET /v1/texts`, `POST /v1/texts` | owner | the conversation by text, `{ text }` adds to it and returns 202 |
 | `GET /v1/agents`, `POST /v1/agents`, `POST /v1/agents/:id/disconnect` | owner | a new key is in the answer once and is only kept as a hash |
 | `GET /v1/connect-requests/:id`, `POST .../approve`, `.../decline` | owner | an app that asks to be connected |
 | `POST /mcp` | agent | the MCP server over Streamable HTTP, without sessions |
@@ -408,6 +448,7 @@ That page leads to `/enter`, which takes the password out of the address again.
 
 - Purchases: ready to pay, needing approval, active, then finished.
 - One purchase: the quote with the store's own details, approve and decline, the store's payment page, timeline, receipt or failure.
+- Texts: the conversation by text, in place of a phone.
 - Connections: the Shop account, the connected agents, and how to connect each agent app.
 - `/connect/<id>`: the owner's answer to an app that asks to be connected.
 - Metrics.

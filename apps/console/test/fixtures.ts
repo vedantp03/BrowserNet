@@ -18,7 +18,7 @@ import {
   type Receipt,
   type Review,
   sha256Canonical,
-  type StoreAccountStatus,
+  type StoreAccountStatus, type TextConversation,
 } from "@browsernet/contracts";
 
 const MINUTE = 60_000;
@@ -396,6 +396,20 @@ export const makeConnectRequests = (): ConnectRequest[] => [
   { id: "cr_site", appName: "Claude Code \u202e<b>official</b>", returnsTo: "agents.example", local: false, expiresAt: AT, earlier: [] },
   { id: "cr_posing", appName: "Claude Code", returnsTo: `${"a-long-name-that-hides-its-end.".repeat(7)}agents.example`, local: false, expiresAt: AT, earlier: makeAgents().filter(({ id }) => id === "agt_old") },
 ];
+
+export const TEXTS: TextConversation = {
+  working: true,
+  messages: (
+    [
+      ["owner", "Quiet wireless keyboard under $70", "10:00:00"],
+      ["browsernet", "Low-profile wireless keyboard\nColor: Black\n$64.12 from Quiet Kiln (item $54.99, delivery $5.00, tax $4.13)\nTo Alex Example, 1 Example Way, Springfield, IL 62701, US\nhttps://quietkiln.example/products/low-profile\nBuy it? Reply YES, NO or CHEAPER. Reply OPTIONS for other sizes, colors and so on.", "10:00:09"],
+      ["owner", "YES", "10:01:00"],
+      ["browsernet", `Pay $64.12 for Low-profile wireless keyboard here:\nhttps://quietkiln.example/checkouts/cn/${"a-long-key-".repeat(12)}\nOnly pay if the page shows $64.12. I will text you when the order is in.`, "10:01:05"],
+      ["browsernet", "Ordered: Low-profile wireless keyboard from Quiet Kiln for $64.12, order #1042. I will text you if anything changes.", "14:30:00"],
+      ["owner", "Coffee mug", "14:31:00"],
+    ] as const
+  ).map(([from, text, time], index) => ({ id: `t${index}`, at: `2026-01-05T${time}.000Z`, from, text })),
+};
 
 export const STORE_ACCOUNTS = {
   disconnected: { state: "disconnected", signIn: null, deliverTo: null, connectedAt: null, expiresAt: null, manageUrl: null, problem: null },

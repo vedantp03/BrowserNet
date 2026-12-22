@@ -39,11 +39,11 @@ interface App {
   stop(): Promise<number | null>;
 }
 
-async function startApp(makeMode: (apiPort: number) => Promise<RunOptions["mode"]>): Promise<App> {
+async function startApp(makeMode: (apiPort: number) => Promise<RunOptions["mode"]>, ...more: string[]): Promise<App> {
   const [apiPort, consolePort, dataDir] = [await freePort(), await freePort(), await mkdtemp(join(tmpdir(), "browsernet-e2e-"))];
   const options: RunOptions = { dataDir, consolePort, openBrowser: false, mode: await makeMode(apiPort) };
   // A token that belongs to some other BrowserNet must not get in the way.
-  const child: ChildProcess = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), RUN_APP, JSON.stringify(options)], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, BROWSERNET_OWNER_TOKEN: "from-another-browsernet" } });
+  const child: ChildProcess = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), RUN_APP, JSON.stringify(options), ...more], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, BROWSERNET_OWNER_TOKEN: "from-another-browsernet" } });
   const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
   let output = "";
   await new Promise<void>((resolve, reject) => {
@@ -215,10 +215,14 @@ async function live(browser: Browser, app: App, shop: FakeShop): Promise<void> {
     await page.goto(app.consoleUrl);
     await page.getByRole("link", { name: "Go to Connections" }).click();
     await page.getByRole("button", { name: "Connect Shop" }).click();
-    await page.getByText("ABCD-EFGH").waitFor();
-    shop.device = "approved";
+    const opened = page.waitForEvent("popup");
+    await page.getByRole("link", { name: "Open Shop" }).click();
+    const popup = await opened;
+    await popup.waitForURL(`${app.consoleUrl}/connections`);
+    check("live: Shop leads back to the console", await popup.getByText(ADDRESS.street_address).isVisible());
+    await popup.close();
     await page.getByText(ADDRESS.street_address).waitFor({ timeout: 20_000 });
-    check("live: the Shop sign-in ends on the page by itself", true);
+    check("live: the first page notices the finished sign-in by itself", true);
 
     const id = await ask(tools, "wool socks");
     await page.goto(`${app.consoleUrl}/purchases/${id}`);
@@ -237,6 +241,23 @@ async function live(browser: Browser, app: App, shop: FakeShop): Promise<void> {
     await page.getByRole("heading", { name: "Order placed for $18.21" }).waitFor();
     await page.getByText("#2042").waitFor();
     check("live: the order is found after the owner paid", (await tools("get_receipt", { purchase_id: id })).text.includes("#2042"));
+
+    // The same again, by text. What the agent asked for was in the texts as well.
+    shop.change = (checkout) => checkout;
+    await page.goto(`${app.consoleUrl}/texts`);
+    await page.getByText(/^BrowserNet: Ordered: .* order #2042\./).waitFor();
+    const agentTexts = await page.getByRole("log").innerText();
+    check("live: the owner got the agent's purchase by text", agentTexts.includes("Live Agent wants to buy this for you") && agentTexts.includes("Buy it? Reply YES or NO.") && agentTexts.includes("Pay $18.21"), agentTexts);
+    await page.getByLabel("Your text").fill("Find me wool socks under $30");
+    await page.keyboard.press("Enter");
+    // An agent's request only takes a yes or a no. The owner's own search also takes a wish.
+    await page.getByText(/Buy it\? Reply YES, NO or CHEAPER/).waitFor({ timeout: 20_000 });
+    await page.screenshot({ path: "/tmp/browsernet-console/e2e-texts-asked.png", fullPage: true });
+    await page.getByLabel("Your text").fill("yes");
+    await page.keyboard.press("Enter");
+    await page.getByText(/Only pay if the page shows/).nth(1).waitFor({ timeout: 20_000 });
+    await page.screenshot({ path: "/tmp/browsernet-console/e2e-texts.png", fullPage: true });
+    check("live: a yes by text leads to the store's payment page", ((await page.locator(".text a").last().getAttribute("href")) ?? "").includes(KEY));
     check("live: BrowserNet never paid", !shop.received.some(({ tool }) => tool === "complete_checkout"));
     check("live: no errors in the browser", problems.length === 0, problems.join(" | "));
   } finally {
@@ -261,7 +282,7 @@ const apps: App[] = [];
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   // One after the other, because the first may have to build the console.
-  const liveApp = await startApp(async (port) => ({ kind: "live", port, shop: { url: shop.url, authUrl: shop.url } }));
+  const liveApp = await startApp(async (port) => ({ kind: "live", port, shop: { url: shop.url, authUrl: shop.url } }), shop.registration.clientSecret);
   apps.push(liveApp);
   const practiceApp = await startApp(async (api) => ({ kind: "practice", ports: { api, sandbox: 0, payment: 0, rogue: 0 }, timeScale: 0.2 }));
   apps.push(practiceApp);

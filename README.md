@@ -46,6 +46,18 @@ The console has the steps for Codex, Cursor, VS Code, Claude Desktop and other a
 Now ask your agent for something, such as "find me wool socks under $25 and request the best ones".
 The purchase shows up in the console.
 
+### Shop by text
+
+You can also shop without an agent.
+Open **Texts** in the console and write what you want, such as "quiet wireless keyboard under $70".
+BrowserNet answers with one item and its full price.
+YES gets you the link to pay, NO shows the next item, and OPTIONS lists other sizes and colors.
+It also texts you when one of your agents wants to buy something, and when an order is placed, shipped or cancelled.
+
+You can also reply with things like "cheaper", "under $20" or "in blue".
+It understands simple texts by fixed rules, so it needs no AI service and has no running costs.
+The page stands in for your phone: no real text messages are sent yet.
+
 Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a browser, cannot reach a BrowserNet on your computer.
 
 ### Settings
@@ -56,6 +68,11 @@ Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a brow
 | `BROWSERNET_CURRENCY` | `USD` | The currency of your limits. Offers in another one are left out |
 | `BROWSERNET_MAX_PURCHASE` | `2000` | The most one purchase may cost, in whole units of the currency |
 | `BROWSERNET_MAX_DAY` | `5000` | The most you can approve in 24 hours |
+| `SHOP_CLIENT_ID`, `SHOP_CLIENT_SECRET` | none | Your own registration with Shop. Without it, you connect Shop again every hour |
+
+You can also put them in a file called `.env` in this folder, which git ignores.
+
+To get a registration, create an Agent Identity in Shopify's [Dev Dashboard](https://dev.shopify.com/dashboard) and add `http://localhost:4200/connections/shop/callback` as its redirect address.
 
 `npm start -- --no-console` leaves the console out, and `npm start -- --no-open` does not open it in your browser.
 Keys, connected agents and purchases are kept in `.data/`, readable by you only.
@@ -74,7 +91,7 @@ If BrowserNet has seen no order by then, it asks whether you paid and shows orde
 Without any sign of an order, it closes the purchase after a day.
 
 BrowserNet has to be running to notice any of this, and it catches up when it starts again.
-It does not send notifications yet, so a cancellation shows up in the console and when your agent asks.
+It does not send real text messages or other notifications yet, so a cancellation shows up in the console and when your agent asks.
 
 ## Practice without real stores
 
@@ -107,7 +124,7 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 ## Known limits
 
 - You pay at real stores yourself. BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
-- BrowserNet runs on your own computer for one owner. A hosted version for many people needs accounts, and its own registration with Shop in place of the public prototype client ID.
+- BrowserNet runs on your own computer for one owner. A hosted version for many people needs accounts, and a phone number to send texts from.
 - When the practice shop's BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand. It cannot reach any site, because its proxy ends with BrowserNet.
 - Only one BrowserNet process may use a database at a time.
 - A program that can read your files can read BrowserNet's keys in `.data/`, and then approve purchases. Run agents that you do not trust in a sandbox without access to that folder.

@@ -67,8 +67,8 @@ export interface ConsoleOptions {
 
 /** Runs the owner's console beside the API, after building it when its source has changed. */
 export async function startConsole({ port, apiUrl, credentialsFile, signal, say }: ConsoleOptions): Promise<ConsoleProcess> {
-  // A token that was set for some other BrowserNet would win over the file.
-  const { BROWSERNET_OWNER_TOKEN: _other, ...inherited } = process.env;
+  // A token that was set for some other BrowserNet would win over the file, and the console has no use for the secret.
+  const { BROWSERNET_OWNER_TOKEN: _other, SHOP_CLIENT_SECRET: _secret, ...inherited } = process.env;
 
   function run(args: string[]) {
     const child = spawn(process.execPath, [next, ...args], {

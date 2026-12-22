@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
-import { type AgentConnection, type AppInfo, ConnectApprovalSchema, type ConnectRequest, type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode, type StoreAccountStatus } from "@browsernet/contracts";
+import { type AgentConnection, type AppInfo, ConnectApprovalSchema, type ConnectRequest, type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode, type StoreAccountStatus, type TextConversation } from "@browsernet/contracts";
 import { consolePassword } from "@browsernet/contracts/console-key";
 import { APP_INFO, auditFor, EMPTY_METRICS, type Fixtures, hostilePurchase, makeAgents, makeConnectRequests, makeFixtures, METRICS, receiptFor, STORE_ACCOUNTS } from "./fixtures.ts";
 
@@ -16,6 +16,7 @@ export interface FakeApi {
   info: AppInfo;
   account: StoreAccountStatus;
   agents: AgentConnection[];
+  texts: TextConversation;
   connectRequests: ConnectRequest[];
   find(id: string): Purchase;
   /** Changes the price behind a waiting purchase, as a new quote would. */
@@ -55,6 +56,7 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     info: APP_INFO,
     account: STORE_ACCOUNTS.connected,
     agents: makeAgents(),
+    texts: { messages: [], working: false },
     connectRequests: makeConnectRequests(),
     find(id) {
       const purchase = lookup(id);
@@ -97,7 +99,14 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     else if (path === "/v1/store-account") json(response, 200, api.account);
     else if (post && path === "/v1/store-account/connect") json(response, 200, (api.account = STORE_ACCOUNTS.connecting));
     else if (post && path === "/v1/store-account/disconnect") json(response, 200, (api.account = STORE_ACCOUNTS.disconnected));
-    else if (path === "/v1/agents" && !post) json(response, 200, api.mode === "empty" ? [] : api.agents);
+    else if (post && path === "/v1/store-account/finish") json(response, 200, (api.account = STORE_ACCOUNTS.connected));
+    else if (path === "/v1/texts") {
+      if (post) {
+        const { text } = JSON.parse(body) as { text: string };
+        api.texts = { messages: [...api.texts.messages, { id: `txt_${api.texts.messages.length}`, at: new Date().toISOString(), from: "owner", text }], working: true };
+      }
+      json(response, post ? 202 : 200, api.texts);
+    } else if (path === "/v1/agents" && !post) json(response, 200, api.mode === "empty" ? [] : api.agents);
     else if (path === "/v1/agents") {
       const { name } = JSON.parse(body) as { name: string };
       const agent: AgentConnection = { id: `agt_${api.agents.length}`, name, via: "key", connectedAt: new Date().toISOString(), lastUsedAt: null, disconnectedAt: null, signIns: [] };

@@ -1,4 +1,4 @@
-import { AgentNameSchema, type ConnectApproval } from "@browsernet/contracts";
+import { AgentNameSchema, type ConnectApproval, IncomingTextSchema } from "@browsernet/contracts";
 import { z } from "zod";
 import { desktopConfig } from "./agent-apps.ts";
 import { AgentIdSchema, type ApiProblem, type ApiResult, ConnectIdSchema, type OwnerApi } from "./api.ts";
@@ -30,6 +30,12 @@ async function run<T, V>(headers: HeaderReader, source: ApiSource, work: (api: O
 
 export const connectStore = (headers: HeaderReader, source: ApiSource) => run(headers, source, (api) => api.connectStore(), () => null);
 export const disconnectStore = (headers: HeaderReader, source: ApiSource) => run(headers, source, (api) => api.disconnectStore(), () => null);
+
+export async function sendText(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
+  const incoming = IncomingTextSchema.safeParse({ text: form.get("text") });
+  if (!incoming.success) return refused("Write something of up to 500 characters.");
+  return run(headers, source, (api) => api.sendText(incoming.data.text), () => null);
+}
 
 export async function disconnectAgent(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
   const id = AgentIdSchema.safeParse(form.get("agentId"));

@@ -2,7 +2,7 @@ import { type IncomingHttpHeaders, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { onTestFinished } from "vitest";
-import { CatalogError, type Product, type ProductCatalog, type StoreAccount, type StoreAccountStatus } from "@browsernet/contracts";
+import { CatalogError, type Product, type ProductCatalog, type StoreAccount, type StoreAccountStatus, type TextConversation, type TextLine } from "@browsernet/contracts";
 import { type AgentRegistry, openAgentRegistry } from "../src/agents.ts";
 import { type ApiOptions, createApi } from "../src/api.ts";
 import { createSecretMemory } from "../src/secret-file.ts";
@@ -29,6 +29,8 @@ export const PRODUCT: Product = {
 
 const STATUS: StoreAccountStatus = { state: "connected", signIn: null, connectedAt: "2026-01-01T00:00:00.000Z", expiresAt: null, deliverTo: "1 Test Street", manageUrl: null, problem: null };
 
+const CONVERSATION: TextConversation = { messages: [{ id: "t1", at: "2026-01-01T00:00:00.000Z", from: "owner", text: "socks" }], working: true };
+
 /** Everything the API needs besides the service. `calls` names what was used of the catalog and the store account. */
 export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, "service" | "auth"> & { calls: string[]; agents: AgentRegistry }> {
   const calls: string[] = [];
@@ -44,12 +46,20 @@ export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, 
       return PRODUCT;
     },
   };
-  const storeAccount: StoreAccount = { status: answer("status", STATUS), connect: answer("connect", STATUS), disconnect: answer("disconnect", STATUS) };
+  const storeAccount: StoreAccount = { status: answer("status", STATUS), connect: answer("connect", STATUS), disconnect: answer("disconnect", STATUS), finish: answer("finish", STATUS) };
+  const texts: TextLine = {
+    conversation: () => {
+      calls.push("conversation");
+      return { ...CONVERSATION, ...INTERNAL };
+    },
+    receive: answer("receive", CONVERSATION),
+  };
   const agents = await openAgentRegistry({ file: createSecretMemory(), ...(clock && { clock }) });
   return {
     calls,
     catalog,
     storeAccount,
+    texts,
     agents,
     signIn: createSignIn({ agents, consoleUrl: CONSOLE_URL, ...(clock && { clock }) }),
     info: { mode: "live", limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" }, stdio: { command: "node", args: ["mcp.ts"], keyVariable: "BROWSERNET_AGENT_KEY" } },

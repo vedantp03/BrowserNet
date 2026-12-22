@@ -64,6 +64,8 @@ export interface Kernel extends Omit<KernelDeps, "merchants" | "findMerchant"> {
   /** Purchases that are being watched, each with a way to have the next look moved up. */
   hurry: Map<string, () => void>;
   subscribe(id: string, listener: () => void): () => void;
+  /** Like `subscribe`, for every purchase. */
+  subscribeAll(listener: (id: string) => void): () => void;
   /** Wakes everyone who subscribed to the purchase. */
   changed(id: string): void;
   context(purchase: Purchase, merchant: Merchant, signal: AbortSignal, notes: Notes): RouteContext;
@@ -87,10 +89,12 @@ const RETRIES_WHILE_STOPPING = 3;
 export function createKernel(deps: KernelDeps): Kernel {
   const { store } = deps;
   const listeners = new Map<string, Set<() => void>>();
+  const listenersToAll = new Set<(id: string) => void>();
   const now = (): string => deps.clock().toISOString();
 
   const changed = (id: string): void => {
     for (const listener of listeners.get(id) ?? []) listener();
+    for (const listener of listenersToAll) listener(id);
   };
 
   const report = (context: string, error: unknown): void => {
@@ -178,6 +182,12 @@ export function createKernel(deps: KernelDeps): Kernel {
         forPurchase.delete(listener);
         if (forPurchase.size === 0) listeners.delete(id);
       };
+    },
+    subscribeAll(listener) {
+      // Wrapped, so that the same function given twice is also removed twice.
+      const own = (id: string): void => listener(id);
+      listenersToAll.add(own);
+      return () => void listenersToAll.delete(own);
     },
     context: (purchase, at, signal, notes) => ({
       purchaseId: purchase.id,

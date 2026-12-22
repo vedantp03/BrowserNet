@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -76,6 +77,13 @@ export class FakeShop {
   /** Stores that know the shopper choose the preferred address themselves. */
   preselects = false;
   tokens = new Set([TOKEN]);
+  /** The registered client. Its codes and refresh tokens work once, as at Shop. */
+  registration = { clientId: "browsernet-client", clientSecret: "browsernet-secret" };
+  codes = new Map<string, string>();
+  refreshTokens = new Set<string>();
+  /** What the token endpoint answers a refresh with, when it is not to work. */
+  refreshFails: { status: number; body: unknown } | null = null;
+  #issued = 0;
   /** What the token endpoint answers until it is changed. */
   device: "pending" | "approved" | "denied" | "slow_down" | "limited" = "pending";
   readonly #server = createServer((request, response) => void this.#answer(request, response));
@@ -95,6 +103,14 @@ export class FakeShop {
     return this.received.filter((call) => call.tool === tool);
   }
 
+  /** What the owner's yes on Shop's page leads to. Gives the parameters that come back in the address. */
+  allow(signInUrl: string): { state: string; code: string } {
+    const { searchParams } = new URL(signInUrl);
+    const code = `code-${this.codes.size + 1}`;
+    this.codes.set(code, searchParams.get("code_challenge") ?? "");
+    return { state: searchParams.get("state") ?? "", code };
+  }
+
   async #answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
     let text = "";
     for await (const chunk of request) text += String(chunk);
@@ -102,6 +118,12 @@ export class FakeShop {
       response.writeHead(status, { "content-type": type, ...headers });
       response.end(typeof body === "string" ? body : JSON.stringify(body));
     };
+    if (request.method === "GET" && request.url?.startsWith("/oauth/authorize?")) {
+      // Shop's page, with an owner who allows it at once.
+      const back = new URL(new URL(request.url, this.url).searchParams.get("redirect_uri") ?? "");
+      for (const [name, value] of Object.entries(this.allow(new URL(request.url, this.url).href))) back.searchParams.set(name, value);
+      return reply(302, "", "text/plain", { location: back.href });
+    }
     if (request.url?.startsWith("/oauth/")) return this.#oauth(request.url, Object.fromEntries(new URLSearchParams(text)), reply);
 
     const { params } = JSON.parse(text) as { params: { name: string; arguments: Json } };
@@ -125,7 +147,21 @@ export class FakeShop {
     }
     if (path === "/oauth/revoke") {
       this.tokens.delete(form["token"] ?? "");
+      this.refreshTokens.delete(form["token"] ?? "");
       return reply(200, "");
+    }
+    const grant = form["grant_type"];
+    if (grant === "authorization_code" || grant === "refresh_token") {
+      if (form["client_id"] !== this.registration.clientId || form["client_secret"] !== this.registration.clientSecret) return reply(401, { error: "invalid_client" });
+      if (grant === "refresh_token" && this.refreshFails !== null) return reply(this.refreshFails.status, this.refreshFails.body);
+      const challenge = createHash("sha256").update(form["code_verifier"] ?? "").digest("base64url");
+      const good = grant === "refresh_token" ? this.refreshTokens.delete(form["refresh_token"] ?? "") : this.codes.get(form["code"] ?? "") === challenge && this.codes.delete(form["code"] ?? "");
+      if (!good) return reply(400, { error: "invalid_grant" });
+      this.#issued += 1;
+      const issued = { access_token: `registered-token-${this.#issued}`, refresh_token: `refresh-token-${this.#issued}` };
+      this.tokens.add(issued.access_token);
+      this.refreshTokens.add(issued.refresh_token);
+      return reply(200, { ...issued, token_type: "Bearer", expires_in: 3600 });
     }
     if (form["device_code"] !== "device-secret") return reply(400, { error: "invalid_grant" });
     if (this.device === "limited") return reply(429, "");
