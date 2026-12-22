@@ -1,7 +1,7 @@
 import { CheckoutHalt, type ExecuteHooks, type ObservedCheckout, type Order, type QuoteResult, type RouteContext } from "@browsernet/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findShopMerchant, isStoreDomain, type SecretStore, type ShopAccount } from "../src/index.ts";
-import { ADDRESS, FakeShop, KEY, PRODUCT, product, SITE, STORE, TOKEN, VARIANT } from "./fake-shop.ts";
+import { ADDRESS, FakeShop, KEY, PAY_PAGE, PRODUCT, product, SITE, STORE, TOKEN, VARIANT } from "./fake-shop.ts";
 
 const market = { country: "US", currency: "USD" };
 const signal = new AbortController().signal;
@@ -304,6 +304,36 @@ describe("quoting", () => {
     expect(shop.received.map(({ tool }) => tool)).not.toContain("complete_checkout");
   });
 
+  it("leaves a checkout alone that already delivers to the owner, whatever ID the store gave the address", async () => {
+    shop.preselects = true;
+    expect(quotedOf(await route().quote(context())).review?.shipTo).toBe("Sam Lee, 1 Example Way, San Francisco, CA 94107, US");
+    expect(shop.calls("update_checkout")).toEqual([]);
+  });
+
+  it("chooses the owner's address where the store lists it but chose another", async () => {
+    shop.preselects = true;
+    let first = true;
+    shop.change = (checkout) => {
+      if (!first) return checkout;
+      first = false;
+      const other = { ...ADDRESS, id: "store-other", street_address: "9 Other Road" };
+      return withMethod(checkout, { destinations: [other, { ...ADDRESS, id: "store-addr-1", address_locality: "SAN  FRANCISCO" }], selected_destination_id: other.id });
+    };
+    expect(quotedOf(await route().quote(context())).review?.shipTo).toContain("1 Example Way");
+    expect(shop.calls("update_checkout")).toHaveLength(1);
+    expect(shop.calls("update_checkout")[0]?.args["checkout"]).toMatchObject({ fulfillment: { methods: [{ selected_destination_id: "store-addr-1", destinations: [{}, {}] }] } });
+  });
+
+  it.each([{ street_address: "9 Other Road" }, { extended_address: "Apt 2" }, { postal_code: "94108" }, { last_name: "Else" }, { address_country: "CA" }])("refuses a store that keeps the address but for %o", async (difference) => {
+    shop.change = (checkout) => withMethod(checkout, { selected_destination_id: "addr-1", destinations: [{ ...ADDRESS, ...difference }] });
+    expect(await route().quote(context())).toEqual(failure("MERCHANT_ERROR"));
+  });
+
+  it("does not call it an open question that agents may not spend the owner's money", async () => {
+    shop.change = (checkout) => ({ ...checkout, status: "requires_escalation", messages: [{ type: "error", code: "payments_spend_permission_not_covered", severity: "requires_buyer_review" }] });
+    expect(quotedOf(await route().quote(context())).cautions).toEqual([]);
+  });
+
   it("picks the cheapest delivery only when the store picked none", async () => {
     let first = true;
     shop.change = (checkout) => {
@@ -385,6 +415,16 @@ describe("quoting", () => {
     shop.products = [product({ variants: [{ ...offer, ...changes }] })];
   }
 
+  it.each([`https://${STORE}/cart/c/abc`, `${SITE}/checkouts/abc`, "https://shop.app/checkouts/r/abc"])("takes %s for a payment page", async (url) => {
+    shop.change = (checkout) => ({ ...checkout, continue_url: url });
+    expect(quotedOf(await route().quote(context())).quote.totals.total).toBe(1_821);
+  });
+
+  it.each(["https://shop.app/", "https://shop.app/checkouts", "https://shop.app/products/1", "https://shop.app/checkouts/../login", "https://shop.app:8443/checkouts/r/a", "https://pay.shop.app/checkouts/r/a", "https://shop.app.evil.example/checkouts/r/a", "https://a@shop.app/checkouts/r/a", "http://shop.app/checkouts/r/a"])("does not take %s for a payment page", async (url) => {
+    shop.change = (checkout) => ({ ...checkout, continue_url: url });
+    expect(await route().quote(context())).toEqual(failure("PROTOCOL_ERROR"));
+  });
+
   it("opens no checkout for an item that it could not follow up on", async () => {
     shop.override = ({ tool }) => (tool === "get_product" ? { status: 503 } : undefined);
     await route().quote(context());
@@ -414,21 +454,21 @@ describe("handing the checkout to the owner", () => {
   it("reads the live checkout again, has it compared, and gives the store's page unchanged", async () => {
     const { adapter, ctx, quoted, state } = await prepared();
     const recorder = hooks();
-    expect(await adapter.execute(ctx, quoted.quote, state, recorder)).toMatchObject({ kind: "handoff", handoff: { reason: "OWNER_PAYMENT", continueUrl: `https://${STORE}/cart/c/abc?key=${KEY}` } });
+    expect(await adapter.execute(ctx, quoted.quote, state, recorder)).toMatchObject({ kind: "handoff", handoff: { reason: "OWNER_PAYMENT", continueUrl: PAY_PAGE } });
     expect(recorder.seen).toEqual([{ merchantOrigin: `https://${STORE}`, paymentOrigin: `https://${STORE}`, lines: quoted.quote.lines, totals: quoted.quote.totals, currency: "USD" }]);
     // Said in the same words as at the quote, or core would see a change where there is none.
     expect(recorder.terms).toEqual([{ review: { ...quoted.review, productUrl: null }, cautions: quoted.cautions }]);
   });
 
-  it("passes on where the live checkout delivers to, and not where it was told to", async () => {
+  it("stops when the live checkout delivers elsewhere, even under the same ID", async () => {
     const { adapter, ctx, quoted, state } = await prepared();
     shop.change = (checkout) => {
       const { methods } = checkout["fulfillment"] as { methods: object[] };
-      return { ...checkout, fulfillment: { methods: methods.map((method) => ({ ...method, destinations: [{ ...ADDRESS, street_address: "9 Other Road" }] })) } };
+      return { ...checkout, fulfillment: { methods: methods.map((method) => ({ ...method, destinations: [{ ...ADDRESS, id: "store-addr-1", street_address: "9 Other Road" }] })) } };
     };
     const recorder = hooks();
-    await adapter.execute(ctx, quoted.quote, state, recorder);
-    expect(recorder.terms[0]?.review?.shipTo).toContain("9 Other Road");
+    expect(await adapter.execute(ctx, quoted.quote, state, recorder)).toEqual(failure("TERMS_CHANGED"));
+    expect(recorder.terms).toEqual([]);
     shop.change = (checkout) => ({ ...checkout, fulfillment: { methods: [{ type: "shipping", selected_destination_id: "somebody-else", destinations: [], groups: [{ id: "g", selected_option_id: "o" }] }] } });
     expect(await adapter.execute(ctx, quoted.quote, state, hooks())).toEqual(failure("TERMS_CHANGED"));
   });

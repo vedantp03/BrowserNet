@@ -6,21 +6,23 @@ import { ActionButton } from "./action-button.tsx";
 import { ExternalLink } from "./external-link.tsx";
 import { Row, Sheet } from "./sheet.tsx";
 
-/** The store's own payment page is the only place where this purchase can be paid, and only by the owner. */
+/** The store's checkout page, on its own site or on Shop's, is the only place where this purchase can be paid, and only by the owner. */
 export function PayStep({ purchase, handoff }: { purchase: Purchase; handoff: Handoff }) {
   const { approval, id } = purchase;
   const store = plainText(purchase.merchantName, 60);
   const total = approval && formatMoney(approval.total, approval.currency);
   const asksMore = purchase.cautions.some(({ code }) => code === "MERCHANT_ASKS_MORE");
+  const atShop = handoff.continueUrl !== undefined && new URL(handoff.continueUrl).hostname === "shop.app";
   const fields = { purchaseId: id };
   return (
     <Sheet tone="asks">
       <Row label="Next step">
-        <p className="lead">Pay on the store’s own page.</p>
+        <p className="lead">Pay on the store’s checkout page.</p>
         <p>
-          The item, your address and the delivery are filled in. {total && <>Check that the total is still {total} before you pay.</>}
+          {atShop ? "It opens at Shop, which runs the store’s checkout." : "It opens at the store."} The page can take a few seconds to fill in. {total && <>Pay only when it shows the delivery and a total of {total}.</>}
         </p>
-        {asksMore && <p className="callout">{store} will ask you something more on that page. That can change the total, so look at it again before you pay.</p>}
+        {asksMore && <p>{store} may ask you something more on that page. That can change the total, so look at it again before you pay.</p>}
+        {atShop && <p className="callout">The button on that page is called Approve too, and that one charges your card.</p>}
         <ExternalLink url={handoff.continueUrl} button="primary">
           {`Pay at ${store}`}
         </ExternalLink>

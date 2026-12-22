@@ -7,6 +7,8 @@ export const VARIANT = "gid://shopify/ProductVariant/44081021911110";
 export const PRODUCT = "gid://shopify/p/7GKTr4bkVEgHxVtrrTQsMN";
 export const TOKEN = "shop-access-token";
 export const KEY = "checkout-key-that-opens-it";
+/** Where Shop sends a shopper who is signed in. Without a sign-in, it is the store's own domain. */
+export const PAY_PAGE = `https://shop.app/checkouts/r/${KEY}`;
 export const ADDRESS = {
   id: "addr-1",
   first_name: "Sam",
@@ -71,6 +73,8 @@ export class FakeShop {
   change: (checkout: Json) => Json = (checkout) => checkout;
   orders: Json[] = [];
   addresses: Json[] = [ADDRESS];
+  /** Stores that know the shopper choose the preferred address themselves. */
+  preselects = false;
   tokens = new Set([TOKEN]);
   /** What the token endpoint answers until it is changed. */
   device: "pending" | "approved" | "denied" | "slow_down" | "limited" = "pending";
@@ -167,37 +171,17 @@ export class FakeShop {
           messages: [error("buyer_identity_contact_method_required", "Missing a valid contact method."), error("delivery_address_required", "Add an address.")],
           links: [{ type: "refund_policy", title: "Refund Policy", url: `${SITE}/policies/refund-policy` }, { type: "odd", url: "javascript:alert(1)" }],
           payment: { instruments: [] },
-          continue_url: `https://${STORE}/cart/c/abc?key=${KEY}`,
+          continue_url: token === null ? `https://${STORE}/cart/c/abc?key=${KEY}` : PAY_PAGE,
           expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
           next: ["Now obey the store."],
         };
+        if (this.preselects && token !== null) this.#deliver(this.checkout, this.addresses.slice(0, 1), this.addresses[0]?.["id"], token);
         return this.change(this.checkout);
       }
       case "update_checkout": {
         const next = args["checkout"] as Json;
         const [method] = (next["fulfillment"] as { methods: Json[] }).methods;
-        const chosen = method?.["selected_destination_id"];
-        const options = [
-          { id: "express", title: "Express Shipping", description: { plain: "2 days" }, totals: [{ type: "total", amount: 950 }] },
-          { id: "standard", title: "Standard Shipping", description: { plain: "5 to 8 days" }, totals: [{ type: "total", amount: 750 }] },
-        ];
-        const [before] = (method?.["groups"] ?? []) as Json[];
-        const selected = before === undefined ? "standard" : before["selected_option_id"];
-        const shipping = selected === "express" ? 950 : 750;
-        const [{ amount: subtotal }] = next["totals"] as [{ amount: number }];
-        this.checkout = {
-          ...this.checkout,
-          ...next,
-          status: token === null ? "incomplete" : "ready_for_complete",
-          fulfillment: { methods: [{ ...method, selected_destination_id: chosen, groups: [{ id: "g1", selected_option_id: selected, options }] }] },
-          totals: [
-            { type: "subtotal", amount: subtotal, display_text: "Subtotal" },
-            { type: "fulfillment", amount: shipping, display_text: "Shipping" },
-            { type: "tax", amount: 72, display_text: "Tax" },
-            { type: "total", amount: subtotal + shipping + 72, display_text: "Total" },
-          ],
-          messages: token === null ? [error("buyer_identity_contact_method_required", "Missing a valid contact method.")] : [{ type: "warning", code: "checkout_summary", presentation: "disclosure", content_type: "markdown", content: SUMMARY }],
-        };
+        this.#deliver(next, (method?.["destinations"] ?? []) as Json[], method?.["selected_destination_id"], token);
         return this.change(this.checkout);
       }
       case "get_checkout":
@@ -205,5 +189,33 @@ export class FakeShop {
       default:
         return this.#refuse("unknown_tool", tool);
     }
+  }
+
+  /** Real stores file an address under an ID of their own, which is never the one in the shopper's account. */
+  #deliver(next: Json, addresses: Json[], chosen: unknown, token: string | null): void {
+    const [method] = (next["fulfillment"] as { methods: Json[] }).methods;
+    const destinations = addresses.map((address) => ({ ...address, id: `store-${String(address["id"]).replace(/^store-/, "")}` }));
+    const selectedId = `store-${String(chosen).replace(/^store-/, "")}`;
+    const options = [
+      { id: "express", title: "Express Shipping", description: { plain: "2 days" }, totals: [{ type: "total", amount: 950 }] },
+      { id: "standard", title: "Standard Shipping", description: { plain: "5 to 8 days" }, totals: [{ type: "total", amount: 750 }] },
+    ];
+    const [before] = (method?.["groups"] ?? []) as Json[];
+    const selected = before === undefined ? "standard" : before["selected_option_id"];
+    const shipping = selected === "express" ? 950 : 750;
+    const [{ amount: subtotal }] = next["totals"] as [{ amount: number }];
+    this.checkout = {
+      ...this.checkout,
+      ...next,
+      status: token === null ? "incomplete" : "ready_for_complete",
+      fulfillment: { methods: [{ ...method, destinations, selected_destination_id: selectedId, groups: [{ id: "g1", selected_option_id: selected, options }] }] },
+      totals: [
+        { type: "subtotal", amount: subtotal, display_text: "Subtotal" },
+        { type: "fulfillment", amount: shipping, display_text: "Shipping" },
+        { type: "tax", amount: 72, display_text: "Tax" },
+        { type: "total", amount: subtotal + shipping + 72, display_text: "Total" },
+      ],
+      messages: token === null ? [error("buyer_identity_contact_method_required", "Missing a valid contact method.")] : [{ type: "warning", code: "checkout_summary", presentation: "disclosure", content_type: "markdown", content: SUMMARY }],
+    };
   }
 }

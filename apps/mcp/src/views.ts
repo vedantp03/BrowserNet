@@ -151,7 +151,7 @@ function cautionText(caution: Caution): string {
     case "MERCHANT_CANCELS_ORDERS":
       return `This merchant later cancelled ${caution.cancelled} of the last ${caution.orders} orders that BrowserNet placed there. Tell the owner before they approve.`;
     case "MERCHANT_ASKS_MORE":
-      return "The store will ask the owner something on its own page before they can pay, so the final total there can differ from this quote. Tell the owner to check it.";
+      return "The store may ask the owner something on the payment page, so the final total there can differ from this quote. Tell the owner to check it.";
     case "SECONDHAND":
       return "The store sells this item as used. Tell the owner before they approve.";
   }

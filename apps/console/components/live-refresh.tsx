@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 interface Props {
   /** Fingerprint of what this page shows. */
@@ -21,6 +21,14 @@ const WATCHING_INTERVAL_MS = 60_000;
 export function LiveRefresh({ version, active, watching, source }: Props) {
   const router = useRouter();
   const [lost, setLost] = useState(false);
+  const refreshedFor = useRef(version);
+
+  // On a page that was opened from a link, Next brings in what a server action changed, but not the tab's title.
+  useEffect(() => {
+    if (refreshedFor.current === version) return;
+    refreshedFor.current = version;
+    router.refresh();
+  }, [router, version]);
 
   useEffect(() => {
     if (!active && !watching) return;
@@ -38,7 +46,10 @@ export function LiveRefresh({ version, active, watching, source }: Props) {
           if (stop.signal.aborted) return;
           misses = 0;
           setLost(false);
-          if (latest !== version) router.refresh();
+          if (latest !== version) {
+            refreshedFor.current = latest;
+            router.refresh();
+          }
         } catch {
           if (stop.signal.aborted) return;
           misses += 1;

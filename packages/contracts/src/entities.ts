@@ -200,7 +200,7 @@ export const CautionSchema = z.discriminatedUnion("code", [
   }),
   /** How many of BrowserNet's recent orders this merchant cancelled after confirming them. */
   z.object({ code: z.literal("MERCHANT_CANCELS_ORDERS"), cancelled: z.number().int().min(1), orders: z.number().int().min(1) }),
-  /** The merchant asks for something on its own page that BrowserNet cannot answer, so the total can still change there. */
+  /** The merchant may ask for something on the payment page that BrowserNet cannot answer, so the total can still change there. */
   z.object({ code: z.literal("MERCHANT_ASKS_MORE") }),
   /** The merchant sells this item as used. */
   z.object({ code: z.literal("SECONDHAND") }),

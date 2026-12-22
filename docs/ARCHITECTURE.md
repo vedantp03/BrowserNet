@@ -139,7 +139,7 @@ Audit events are append-only and hash-chained; `audit()` recomputes the chain, a
 2. Quote: try `merchant.routes` in order, moving on only for `unsupported`.
    Check the quote against the request (SKU, quantity, `maxTotal`), `totalsAddUp`, and the owner's caps.
    Then `quoted`, then `awaiting_approval`.
-   The quote carries `cautions` for the owner: the same item was requested from this merchant in the last 7 days, how many of the last 90 days' orders this merchant cancelled, that the item is used, or that the store will ask for more.
+   The quote carries `cautions` for the owner: the same item was requested from this merchant in the last 7 days, how many of the last 90 days' orders this merchant cancelled, that the item is used, or that the store may ask for more.
    They inform and never block.
    The cancellations count the orders of all agents, because they say something about the merchant and not about an agent.
    An agent is not told about other agents' purchases.
@@ -215,9 +215,14 @@ The owner signs in once with the OAuth device flow on Shop's own page, and Brows
 
 - A merchant ID is the store's `*.myshopify.com` domain, and a SKU is the ID of one exact variant.
 - Before a checkout is opened, the catalog says whether the variant exists, whether it is used, and whether it is only sold as a subscription, which is refused.
-- Quote: open a checkout, send the address from the owner's Shop account unchanged, take the cheapest delivery when none is chosen, and read the total.
+- Quote: open a checkout, make sure that it delivers to the address in the owner's Shop account, take the cheapest delivery when none is chosen, and read the total.
+  Stores usually have the address already, under an ID of their own, so addresses are compared by name and address lines and never by ID.
+  An address that is already right is not sent again, because stores then drop the delivery options.
   An obstacle becomes a typed failure, such as `ACCOUNT_NOT_READY` when Shop has no address.
-- A store that will ask for more on its own page gives the caution `MERCHANT_ASKS_MORE`, because its final total can still differ.
+- A store that says it needs something from the buyer in person gives the caution `MERCHANT_ASKS_MORE`, because its final total can still differ.
+- The payment page is on the store's domain, or at `https://shop.app/checkouts/` when the owner is signed in, because Shop runs the checkout.
+  Any other address is refused.
+- `payments_spend_permission_not_covered` only says that an agent may not spend the owner's money, so it is no obstacle and no caution.
 - A checkout's ID and its `continue_url` hold the key that opens it.
   They stay in the route state and the owner's handoff, and never reach the audit log, an error or an agent.
 - `checkout_summary` is the platform's own text for the buyer.

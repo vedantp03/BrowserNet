@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Caution, CheckoutHalt, type Failure, type InspectResult, type Order, type OrderCandidate, type QuoteResult, type RouteAdapter, type RouteContext } from "@browsernet/contracts";
 import { z } from "zod";
 import { conditionOf, ProductAnswerSchema } from "./catalog.ts";
-import { amountPaid, asksMore, CheckoutSchema, deliversElsewhere, nextUpdate, observe, obstacle, paymentPage, reviewOf, UnreadableCheckout, type Checkout, type Destination } from "./checkout.ts";
+import { addressKey, amountPaid, asksMore, CheckoutSchema, deliversElsewhere, nextUpdate, observe, obstacle, paymentPage, reviewOf, UnreadableCheckout, type Checkout, type Destination } from "./checkout.ts";
 import { ShopError, type ShopClient } from "./client.ts";
 import { isFromStore, OrderSearchSchema, placedSince, toOrder, type OrderRecord } from "./orders.ts";
 import { siteHost } from "./store-domain.ts";
@@ -28,7 +28,8 @@ const StateSchema = z.object({
   quantity: z.number().int(),
   total: z.number().int(),
   currency: z.string(),
-  destinationId: z.string(),
+  /** The approved address, as `addressKey` writes it. */
+  deliverTo: z.string(),
   openedAt: z.string(),
 });
 type State = z.infer<typeof StateSchema>;
@@ -184,13 +185,15 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
       try {
         const delivery = await account.delivery(signal);
         if ("code" in delivery) return failed(delivery);
+        const deliverTo = addressKey(delivery.destination);
+        if (deliverTo === null) return failed({ code: "ACCOUNT_NOT_READY", message: "Your address in Shop has no street. Complete it in Shop." });
         const item = await describeItem(ctx);
         if ("code" in item) return failed(item);
         token = await account.token();
         const checkout = await openCheckout(ctx, delivery.destination, token);
         const problem = obstacle(checkout);
         if (problem !== null) return failed(problem);
-        if (deliversElsewhere(checkout, delivery.destination.id)) return failed({ code: "MERCHANT_ERROR", message: "The store's checkout would deliver to another address than yours." });
+        if (deliversElsewhere(checkout, deliverTo)) return failed({ code: "MERCHANT_ERROR", message: "The store's checkout would deliver to another address than yours." });
         const { lines, totals, currency } = observe(checkout, merchant.origin);
         const now = clock();
         const state: State = {
@@ -202,10 +205,10 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
           quantity: ctx.request.quantity,
           total: totals.total,
           currency,
-          destinationId: delivery.destination.id,
+          deliverTo,
           openedAt: new Date(now).toISOString(),
         };
-        if (paymentPage(checkout, hostsOf(state)) === null) return failed({ code: "PROTOCOL_ERROR", message: "The store gave no payment page of its own." });
+        if (paymentPage(checkout, hostsOf(state)) === null) return failed({ code: "PROTOCOL_ERROR", message: "The store gave no payment page that BrowserNet knows to be the store's or Shop's." });
         return {
           kind: "quoted",
           quote: {
@@ -240,9 +243,9 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
         const expired = Date.parse(checkout.expires_at ?? "") <= clock();
         const problem = expired ? ({ code: "QUOTE_EXPIRED", message: "The store's checkout has expired." } as const) : obstacle(checkout);
         if (problem !== null) return failed(problem);
-        if (deliversElsewhere(checkout, state.destinationId)) return failed({ code: "TERMS_CHANGED", message: "The checkout would deliver to another address than the one that was approved." });
+        if (deliversElsewhere(checkout, state.deliverTo)) return failed({ code: "TERMS_CHANGED", message: "The checkout would deliver to another address than the one that was approved." });
         page = paymentPage(checkout, hostsOf(state));
-        if (page === null) return failed({ code: "PROTOCOL_ERROR", message: "The store gave no payment page of its own." });
+        if (page === null) return failed({ code: "PROTOCOL_ERROR", message: "The store gave no payment page that BrowserNet knows to be the store's or Shop's." });
         await hooks.confirmHandoff(observe(checkout, merchant.origin), { review: reviewOf(checkout, null), cautions: cautionsFor(checkout) });
       } catch (error) {
         if (error instanceof CheckoutHalt) throw error;

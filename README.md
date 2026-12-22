@@ -5,9 +5,9 @@ Connect your AI shopping agent, and know whether its orders really went through.
 AI agents can find things to buy, but an order can still fail at the checkout, or be cancelled later without you noticing.
 BrowserNet sits between your agent and the store to make those orders something you can count on.
 Your agent finds the item, and BrowserNet gets the exact total from the store's checkout, with shipping and tax.
-You approve that total and pay on the store's own page, and BrowserNet tracks the order from there.
+You approve that total and pay on the store's checkout page, and BrowserNet tracks the order from there.
 
-> **Status: early.** The whole flow is tested against a practice shop and a stand-in for Shop, but not yet with a real Shop account or a real payment.
+> **Status: early.** The flow is tested up to the payment page with a real Shop account at three real stores, but not yet with a real payment.
 
 - An agent can ask for a purchase. It can never approve or pay for one.
 - If the store's checkout no longer matches what you approved, BrowserNet stops before you pay. That covers the total, the item, the address, the delivery and the conditions of sale.

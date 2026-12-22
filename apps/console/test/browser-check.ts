@@ -181,6 +181,13 @@ async function capture(browser: Browser, origin: string, pages: Record<string, s
   check(`captured ${Object.keys(pages).join(", ")}`, true);
 }
 
+/** False when the browser's tab still says something else after a while. */
+const titleBecomes = (page: Page, title: string): Promise<boolean> =>
+  page.waitForFunction((wanted) => document.title === wanted, title, { timeout: 5_000 }).then(
+    () => true,
+    () => false,
+  );
+
 async function filesUnder(directory: string): Promise<string[]> {
   const entries = await readdir(directory, { recursive: true, withFileTypes: true });
   return entries.filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
@@ -414,6 +421,12 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   const pay = page.getByRole("link", { name: "Pay at Quiet Kiln" });
   await pay.waitFor();
   check("the way to pay is the store's own page, in a tab of its own", (await pay.getAttribute("href")) === PAY_URL && (await pay.getAttribute("rel")) === "noopener noreferrer" && (await pay.innerText()).includes("quietkiln.example"));
+  check("a store's own page is not said to be Shop's", (await page.getByText("called Approve too").count()) === 0);
+  api.move("pur_store", "handed_off", { handoff: { reason: "OWNER_PAYMENT", message: "The live checkout matches.", continueUrl: "https://shop.app/checkouts/r/abc" } });
+  await page.reload();
+  await pay.waitFor();
+  check("the owner is told that the button at Shop charges them", (await page.getByText("that one charges your card").count()) === 1 && (await pay.innerText()).includes("shop.app"));
+  await page.screenshot({ path: join(SHOTS, "pay-at-shop.desktop-light.png"), fullPage: true });
   await page.getByRole("button", { name: "I have paid, check now" }).click();
   await page.waitForFunction(() => [...document.querySelectorAll("button")].some((button) => button.textContent === "I have paid, check now" && !button.disabled));
   check("checking asks the API once", posts().filter(({ path }) => path === "/v1/purchases/pur_store/check").length === 1);
@@ -429,6 +442,12 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await page.getByRole("button", { name: "I am not buying this" }).click();
   await page.getByRole("heading", { name: "Nothing was bought" }).waitFor();
   check("a purchase can be called off before paying", api.find("pur_store").state === "abandoned");
+  await page.goto(`${app.origin}/`);
+  await page.locator('a[href="/purchases/pur_topay"]').first().click();
+  answers.push(true);
+  await page.getByRole("button", { name: "I am not buying this" }).click();
+  await page.getByRole("heading", { name: "This purchase was closed" }).waitFor();
+  check("the tab's title follows, also on a page opened from the list", await titleBecomes(page, "This purchase was closed · BrowserNet"), await page.title());
   await page.goto(`${app.origin}/`);
   check("the list leads to the purchase, never past it", (await page.getByRole("heading", { name: "Ready for you to pay" }).count()) === 1 && !(await page.content()).includes(PAY_URL));
 
@@ -469,7 +488,7 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   answers.push(true);
   await page.getByRole("button", { name: "Disconnect Codex on the work laptop" }).click();
   await page.getByRole("button", { name: "Disconnect Codex on the work laptop" }).waitFor({ state: "detached" });
-  check("an agent can be disconnected", api.agents.find(({ id }) => id === "agt_codex")?.disconnectedAt !== null && asked.length === 4);
+  check("an agent can be disconnected", api.agents.find(({ id }) => id === "agt_codex")?.disconnectedAt !== null && asked.length === 5);
   check("the list says where an agent signed in from", await page.getByText("Signed in from an app on this computer and agents.example.").count().then((count) => count === 1));
 
   // Saying yes to an app takes the owner back to it.

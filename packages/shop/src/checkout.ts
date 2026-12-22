@@ -67,6 +67,18 @@ export function describeAddress(address: z.infer<typeof AddressSchema>): string 
   return plain(parts.map((part) => part.filter(Boolean).join(" ")).filter((part) => part !== "").join(", "), 400);
 }
 
+/**
+ * What makes two addresses the same place and person. Stores file the owner's address under an ID of their
+ * own, so IDs say nothing. Only case and spacing are forgiven.
+ */
+export function addressKey(address: unknown): string | null {
+  const parsed = AddressSchema.safeParse(address);
+  if (!parsed.success || !parsed.data.street_address) return null;
+  const { first_name, last_name, street_address, extended_address, address_locality, address_region, postal_code, address_country } = parsed.data;
+  const parts = [first_name, last_name, street_address, extended_address, address_locality, address_region, postal_code, address_country];
+  return JSON.stringify(parts.map((part) => (part ?? "").trim().replace(/\s+/g, " ").toLowerCase()));
+}
+
 const LinesSchema = z
   .array(
     z.object({
@@ -115,12 +127,15 @@ export function observe(checkout: Checkout, origin: string): ObservedCheckout {
     const imageUrl = webUrl(item.image_url);
     return LineSchema.parse({ sku: item.id, title: plain(item.title, 200) || item.id, quantity, unitPrice: item.price, ...(imageUrl === null ? {} : { imageUrl }) });
   });
-  // The owner pays on the store's own page, so there is no other place that a payment could go to.
+  // The owner pays on the store's own page or on Shop's page for it, so there is no other place that a payment could go to.
   return { merchantOrigin: origin, paymentOrigin: origin, lines, totals: readTotals(checkout.totals), currency: currency.data };
 }
 
 type Method = z.infer<typeof MethodSchema>;
 const shippingOf = (checkout: Checkout): Method[] => (checkout.fulfillment?.methods ?? []).filter(({ type }) => type === "shipping");
+
+/** The address that this delivery goes to, or null when the store does not say. */
+const deliveryKey = ({ selected_destination_id: selected, destinations }: Method): string | null => (selected ? addressKey(destinations?.find(({ id }) => id === selected)) : null);
 
 /** Stores list these as free shipping, which would make them the cheapest delivery. */
 const PICKUP = /\bpick[\s-]?up\b|\bcollect(?:ion)?\b/i;
@@ -134,14 +149,18 @@ function cheapest(all: z.infer<typeof OptionSchema>[]): string | undefined {
 
 /**
  * The document for the next `update_checkout`, or null when delivery needs nothing more. An update replaces
- * the whole checkout, so it starts from the store's copy. The store's own choice of delivery is kept.
+ * the whole checkout, so it starts from the store's copy. The store's own choice of delivery is kept, and so is
+ * an address that is already right: sending it again makes stores drop the delivery options.
  */
 export function nextUpdate(checkout: Checkout, destination: Destination): Record<string, unknown> | null {
   let changed = false;
+  const wanted = addressKey(destination);
   const methods = (checkout.fulfillment?.methods ?? []).map((method) => {
     if (method.type !== "shipping") return method;
-    if (method.selected_destination_id !== destination.id) {
+    if (wanted === null || deliveryKey(method) !== wanted) {
       changed = true;
+      const listed = method.destinations?.find((candidate) => candidate.id !== undefined && addressKey(candidate) === wanted);
+      if (wanted !== null && listed !== undefined) return { ...method, selected_destination_id: listed.id };
       const others = (method.destinations ?? []).filter(({ id }) => id !== destination.id);
       return { ...method, destinations: [...others, destination], selected_destination_id: destination.id };
     }
@@ -158,20 +177,25 @@ export function nextUpdate(checkout: Checkout, destination: Destination): Record
 }
 
 const isError = ({ type }: ShopMessage): boolean => type === "error";
-/** Steps that only a person can take on the store's page. Contact details belong here: the owner gives them there, and they cost nothing. */
-const isForOwner = ({ code = "", severity }: ShopMessage): boolean => severity === "requires_buyer_input" || severity === "requires_buyer_review" || code.startsWith("buyer_identity");
+/**
+ * What the owner settles by paying in person, without a change to the total: their contact details, and that Shop
+ * lets no agent spend their money.
+ */
+const isSettledByPaying = ({ code = "" }: ShopMessage): boolean => code.startsWith("buyer_identity") || code === "payments_spend_permission_not_covered";
+/** Steps that only a person can take on the store's page. */
+const isForOwner = (message: ShopMessage): boolean => message.severity === "requires_buyer_input" || message.severity === "requires_buyer_review" || isSettledByPaying(message);
 
 /** Whether the owner has to answer something on the store's page before paying, which can still change the total. */
 export function asksMore(checkout: Checkout): boolean {
   if (checkout.status === "ready_for_complete") return false;
   const open = checkout.messages.filter(isError);
   // A store that calls its checkout incomplete without saying what is missing will ask for it on its page.
-  return open.length === 0 || open.some((message) => isForOwner(message) && !message.code?.startsWith("buyer_identity"));
+  return open.length === 0 || open.some((message) => isForOwner(message) && !isSettledByPaying(message));
 }
 
-/** Whether the store kept another address than the one it was given. */
-export function deliversElsewhere(checkout: Checkout, destinationId: string): boolean {
-  return shippingOf(checkout).some(({ selected_destination_id }) => selected_destination_id !== destinationId);
+/** Whether anything goes to another address than the one with this key, or to one that the store does not show. */
+export function deliversElsewhere(checkout: Checkout, key: string | null): boolean {
+  return shippingOf(checkout).some((method) => key === null || deliveryKey(method) !== key);
 }
 
 const NOT_DELIVERED: Failure = { code: "MERCHANT_ERROR", message: "The store offers no delivery to your address for this item." };
@@ -247,8 +271,16 @@ export function reviewOf(checkout: Checkout, productUrl: string | null): Review 
   };
 }
 
-/** The store's own payment page, unchanged. Null when the address belongs to anybody but the store. */
+/** Shop runs the checkout of every store it lists, and sends an owner who is signed in to its own page for it. */
+const SHOP_ORIGIN = "https://shop.app";
+const isShopCheckout = (url: string): boolean => {
+  const { origin, pathname } = new URL(url);
+  return origin === SHOP_ORIGIN && /^\/checkouts\/./.test(pathname);
+};
+
+/** Where the owner pays, unchanged. Null when the address belongs to anybody but the store or Shop's checkout. */
 export function paymentPage(checkout: Checkout, storeHosts: readonly string[]): string | null {
   const host = siteHost(checkout.continue_url);
-  return checkout.continue_url != null && host !== null && storeHosts.includes(host) ? checkout.continue_url : null;
+  if (checkout.continue_url == null || host === null) return null;
+  return storeHosts.includes(host) || isShopCheckout(checkout.continue_url) ? checkout.continue_url : null;
 }

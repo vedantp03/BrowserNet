@@ -116,7 +116,7 @@ export interface CautionCopy {
 
 export function cautionCopy(caution: Caution, merchantName: string): CautionCopy {
   if (caution.code === "MERCHANT_ASKS_MORE") {
-    return { text: `${plainText(merchantName, 120)} will ask you something on its own page before you can pay, such as a delivery date. The total there can still change, so look at it again.`, purchaseId: null };
+    return { text: `${plainText(merchantName, 120)} may ask you something on the payment page, such as a delivery date. The total there can still change, so look at it again.`, purchaseId: null };
   }
   if (caution.code === "MERCHANT_CANCELS_ORDERS") {
     const orders = caution.orders === 1 ? "the only order" : `${caution.cancelled} of the last ${caution.orders} orders`;
