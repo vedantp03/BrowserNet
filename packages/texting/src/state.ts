@@ -40,13 +40,21 @@ export const StateSchema = z.object({
       askedAt: z.number(),
       /** Set when a YES came so soon that the owner was asked to repeat it. */
       repeated: z.boolean(),
+      /** The text that last put it to the owner. A YES or a NO has to come after it. */
+      messageId: z.string().default(""),
+      /** The full question, or the text that asked for a second YES. How fast a YES came is counted from here. */
+      askedIn: z.string().default(""),
     })
     .nullable(),
   /** When the question before the current one ended. */
   lastEndedAt: z.number().nullable(),
   /** The keys of the news that the owner has had, by purchase. */
   told: z.array(z.tuple([z.string(), z.array(z.string())])),
+  /** What the owner's agent has been given and not answered yet, or still has to be given. */
+  unanswered: z.array(z.object({ from: z.enum(["owner", "browsernet"]), text: z.string() })).default([]),
+  /** The latest texts from the phone that were dealt with. The service may deliver one twice. */
+  taken: z.array(z.string()).default([]),
 });
 export type State = z.infer<typeof StateSchema>;
 
-export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, lastEndedAt: null, told: [] };
+export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, lastEndedAt: null, told: [], unanswered: [], taken: [] };

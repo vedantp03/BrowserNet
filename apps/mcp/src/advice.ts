@@ -110,7 +110,7 @@ export const HANDOFF_ADVICE: Record<HandoffReason, Advice> = {
   OWNER_PAYMENT: {
     meaning: "The owner approved the total and the store's checkout is ready, but nothing has been paid yet. Only the owner can pay, on the store's own page.",
     nextStep:
-      "Tell the owner to open this purchase in the BrowserNet console and to pay there. You do not get the payment link. Never say that the item was bought until the state is confirmed. Do not request the item again: this purchase can still complete. BrowserNet notices the order by itself; call get_purchase when the owner says that they have paid.",
+      "Tell the owner to pay on the store's page. They find the link in the BrowserNet console, and in their text messages if they have connected their phone. You do not get it. Never say that the item was bought until the state is confirmed. Do not request the item again: this purchase can still complete. BrowserNet notices the order by itself; call get_purchase when the owner says that they have paid.",
   },
   CHECKOUT_OVER: {
     meaning: "The store's payment page is gone, and BrowserNet does not know whether the owner paid before that. An order can take a while to show up.",
@@ -181,7 +181,7 @@ export function adviceFor(purchase: Purchase): Advice {
       return {
         meaning: "The quote is ready. Nothing is bought unless the owner approves this exact total.",
         nextStep:
-          "Tell the owner that the purchase is waiting for their approval in the BrowserNet console. You cannot approve it yourself. Then call wait_for_purchase to watch for the decision.",
+          "Tell the owner that the purchase is waiting for their approval. They can give it in the BrowserNet console, or by text message if they have connected their phone. You cannot approve it yourself. Then call wait_for_purchase to watch for the decision.",
       };
     case "approved":
       return purchase.walletApprovalUrl === null

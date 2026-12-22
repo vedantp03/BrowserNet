@@ -25,7 +25,13 @@ import {
   type StoreAccountStatus,
   StoreAccountStatusSchema,
   type TextConversation,
+  type PhoneAnswer,
+  PhoneAnswerSchema,
+  type PhoneSetup,
   TextConversationSchema,
+  type TextHelperId,
+  type TextHelpers,
+  TextHelpersSchema,
 } from "@browsernet/contracts";
 import { z } from "zod";
 import type { ConsoleConfig } from "./config.ts";
@@ -68,6 +74,10 @@ export interface OwnerApi {
   finishStore(answer: SignInAnswer): Promise<ApiResult<StoreAccountStatus>>;
   texts(): Promise<ApiResult<TextConversation>>;
   sendText(text: string): Promise<ApiResult<TextConversation>>;
+  textHelpers(): Promise<ApiResult<TextHelpers>>;
+  connectPhone(setup: PhoneSetup): Promise<ApiResult<PhoneAnswer>>;
+  disconnectPhone(): Promise<ApiResult<PhoneAnswer>>;
+  chooseTextHelper(id: TextHelperId | null): Promise<ApiResult<TextHelpers>>;
   agents(): Promise<ApiResult<AgentConnection[]>>;
   createAgentKey(name: string): Promise<ApiResult<NewAgentKey>>;
   disconnectAgent(id: string): Promise<ApiResult<AgentConnection>>;
@@ -92,6 +102,7 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
   const cancelTimeoutMs = options.cancelTimeoutMs ?? 20_000;
   /** The API asks the store for the sign-in and then for the account. */
   const finishTimeoutMs = 30_000;
+  const helperTimeoutMs = 20_000;
 
   async function call<T>(schema: z.ZodType<T>, path: string, post?: { body?: unknown; timeoutMs?: number }): Promise<ApiResult<T>> {
     let response: Response;
@@ -152,6 +163,12 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
     finishStore: (answer) => call(StoreAccountStatusSchema, "/v1/store-account/finish", { body: answer, timeoutMs: finishTimeoutMs }),
     texts: () => call(TextConversationSchema, "/v1/texts"),
     sendText: (text) => call(TextConversationSchema, "/v1/texts", { body: { text } }),
+    // Photon is asked first whether the key is right.
+    connectPhone: (setup) => call(PhoneAnswerSchema, "/v1/texts/phone", { body: setup, timeoutMs: helperTimeoutMs }),
+    disconnectPhone: () => call(PhoneAnswerSchema, "/v1/texts/phone/disconnect", { body: {} }),
+    // Both may first have to ask the agent's own program whether it is ready.
+    textHelpers: () => call(TextHelpersSchema, "/v1/texts/helpers"),
+    chooseTextHelper: (id) => call(TextHelpersSchema, "/v1/texts/helpers", { body: { id }, timeoutMs: helperTimeoutMs }),
     agents: () => call(z.array(AgentConnectionSchema), "/v1/agents"),
     createAgentKey: (name) => call(NewAgentKeySchema, "/v1/agents", { body: { name } }),
     disconnectAgent: (id) => call(AgentConnectionSchema, `${agentPath(id)}/disconnect`, {}),

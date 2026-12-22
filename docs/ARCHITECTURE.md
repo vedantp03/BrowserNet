@@ -16,7 +16,7 @@ It runs in one of two modes, which never share a database.
 
 ```
 agent ──MCP / HTTP──▶ apps/api ──▶ packages/core ──▶ packages/shop ─▶ Shop ─▶ real stores     (owner pays)
-owner ──console, texts─▶ │              │    ├─────▶ route-ucp ─────▶ sandbox (UCP)            (BrowserNet pays)
+owner ──texts, console─▶ │              │    ├─────▶ route-ucp ─────▶ sandbox (UCP)            (BrowserNet pays)
                           │              │    └─────▶ route-browser ─▶ sandbox (web page)       (BrowserNet pays)
                           │              ├──▶ wallet (sandbox, or Link in test mode)
                           │              └──▶ Postgres (PGlite locally)
@@ -59,12 +59,15 @@ A reviewer should try to break each one.
    Agent credentials and the owner token are separate, and an app only becomes an agent after the owner has said yes in the console.
    The console asks for a password, because it holds the owner token and any program on the computer can reach its port.
    A program that can read the owner's files is out of scope.
-   A YES by text approves only the quote that was in the last question, and only a sender that is known to be the owner may be passed to `TextLine.receive`.
+   A YES by text approves only the quote that was in the last question, and only when our last text about it had reached the owner before they sent it.
+   Only a sender that is known to be the owner may be passed to `TextLine.receive` or `TextShopper.take`, and only the owner can say which phone number is theirs.
+   An agent that answers the owner's texts never gets to hear a YES, and what it says cannot contain a link.
 9. **Merchant text is data.**
    Titles, messages and errors from merchants are length-limited and stripped of control characters before they are stored, and are escaped when shown.
 10. **Only the owner can pay at a real store.**
     BrowserNet has no card for one and never calls Shop's `complete_checkout`.
     The link that opens the checkout, the delivery address, the parcel's link, the owner's other orders and the store's own notes go to the owner and never to an agent.
+    Photon carries them to the owner's phone and can read them, and the owner is told so before they connect it.
 11. **BrowserNet does not guess which order is the owner's.**
     It believes the checkout's own word.
     An order from the owner's history counts by itself only when the checkout is over, exactly one order fits, and no other purchase could have it.
@@ -104,7 +107,9 @@ createShopRoute(options: { client: ShopClient; account: DeliveryAccount; country
 findShopMerchant(id: string, currency: string): Merchant | undefined                                    // any *.myshopify.com store
 
 // packages/texting
-openTextShopper(options: { service; catalog; owner: Actor; limit; agentName; store; ... }): Promise<TextShopper>  // TextLine with close()
+openTextShopper(options: { service; catalog; owner: Actor; limit; agentName; helper?; store; ... }): Promise<TextShopper>  // the conversation
+openPhoneLine(options: { texts: TextShopper; service: PhoneService; owners: string[]; conversation; store; ... }): Promise<PhoneLine>
+createPhotonService(options: { projectId: string; apiKey: Secret }): PhoneService                                          // Apple's Messages app
 
 // packages/route-ucp
 createUcpRoute(options?: { fetch?: typeof fetch; timing?: ... }): RouteAdapter
@@ -119,7 +124,7 @@ startSandbox(options?: { port?: number; paymentPort?: number; roguePort?: number
 // port 0 picks a free port, so tests can run side by side
 
 // apps/api
-createApi(options: { service; auth; catalog; storeAccount: StoreAccount | null; texts: TextLine; agents; signIn; info }): FastifyInstance
+createApi(options: { service; auth; catalog; storeAccount: StoreAccount | null; texts: TextLine; helpers; phone; agents; signIn; info }): FastifyInstance
 startLive(options?: LiveOptions): Promise<{ apiUrl: string; ownerToken: string; agentKey: string; close(): Promise<void> }>
 startStack(options?: StackOptions): Promise<{ apiUrl: string; sandbox; ownerToken: string; agentKey: string; close(): Promise<void> }>  // the practice shop
 
@@ -251,9 +256,53 @@ The registration's secret comes from `.env` or the environment, goes only to Sho
 ## Texting
 
 `packages/texting` lets the owner shop by text message, and tells them by text what happens to every purchase.
-It has no language model, so a text costs nothing to understand.
-For now the console's Texts page stands in for the phone, and no real text messages are sent.
-A phone service would call the same `receive`, after checking its own signature and the owner's number.
+There is one conversation.
+It is on the console's Texts page, and on the owner's phone once they have connected it.
+
+### Who answers
+
+BrowserNet itself has no language model.
+The owner's own agent answers when they have chosen one on the Texts page, and fixed rules do otherwise.
+
+- BrowserNet keeps the plainest words for itself: YES, NO, STOP, START, HELP, DONE and a few that mean the same.
+  Everything else goes to the agent as it is, together with which purchase the owner is being asked about.
+- The agent shops with the same tools as any other, under a key of its own, and shows an item by requesting it.
+  BrowserNet then asks the question with the exact total, so the agent cannot get a price or an address wrong.
+- What the agent says comes with its name in front and without links, because stores write what it reads.
+- One turn at a time.
+  Texts that come during a turn wait for the next one, and a YES during a turn has to be repeated, because it could be for what the agent is about to find.
+- When the agent has said something while a question is open, the question is repeated in short, so that a YES cannot be meant for what the agent said.
+- A NO turns the item down and lets the agent offer the next one.
+  An item that gets no price goes back to the agent, at most three times before the owner has said something again.
+- When the agent fails or takes longer than 4 minutes, the owner is told why and the fixed rules answer, except about an item that the agent had picked.
+
+The only agent so far is Claude Code on the owner's computer, in `apps/api/src/claude-code.ts`.
+BrowserNet starts the unchanged program once for each text, signed in as the owner, so the owner's own Claude plan pays for it.
+It gets BrowserNet's tools and no others, a folder of its own, and none of the owner's settings, so a store's words cannot make it touch a file.
+Its key is in a 0600 file and never on a command line, and it does not see BrowserNet's own secrets.
+Agents on somebody else's servers cannot be started from here.
+They would have to ask for new texts themselves.
+
+### The phone
+
+`openPhoneLine` carries the conversation to the owner's phone and back, through a `PhoneService`.
+The only one so far is Photon, which connects to Apple's Messages app.
+The owner enters their Photon project, a key for it and their own number on the Texts page, and the key is tried before anything is saved.
+
+- Texts from any other number or address are not answered, and the Texts page says that one came.
+- BrowserNet holds a connection open and needs no address that can be reached from the internet.
+  After a break it goes on from the last event that it has dealt with.
+  Photon can deliver an event twice, so the latest message IDs are kept and each text is dealt with once.
+- Every text to the owner is sent with a key that belongs to that one message, also after a restart, so a lost answer does not lead to a second copy.
+- A YES or a NO counts for a question only when Photon had sent the last text about that question at least 1.5 seconds before the answer came in, both by Photon's clock.
+  Otherwise the two crossed, and the question is asked again.
+  The same goes for a text that Photon reports as not delivered.
+- The practice shop and the real stores share the phone, but each only sends what was said in its own conversation.
+- What was said before the phone was connected is not sent.
+
+The key and the number are in `phone.json`, and how far the conversation has got is in `phone-state.json`, both 0600.
+
+### Fixed rules
 
 - A text is an answer when it consists of nothing but known words, such as YES, NO, OPTIONS, DONE or STOP.
   While a question is open, a text that starts with a yes and goes on is never taken for one.
@@ -265,6 +314,9 @@ A phone service would call the same `receive`, after checking its own signature 
 - The search goes to the catalog as it is, and the results are offered in the catalog's order, one at a time.
   Each offer is an ordinary purchase of the agent `agent-texts`, which has no key, so its price is the store's real total.
   An item without a price is passed over, at most three in a row.
+
+### Questions and news
+
 - The question holds everything that the YES covers: item, options, total and its parts, address, cautions and the store's notices.
   A YES approves the quote hash of that question and nothing else.
   A YES within 5 seconds of a question that replaced another one has to be repeated, because it was probably meant for the earlier one.
@@ -404,6 +456,8 @@ Compare tokens in constant time.
 | `GET /v1/store-account`, `POST .../connect`, `.../disconnect` | owner | the Shop sign-in |
 | `POST /v1/store-account/finish` | owner | `{ state, code }` or `{ state, error }`, what Shop sent back through the owner's browser |
 | `GET /v1/texts`, `POST /v1/texts` | owner | the conversation by text, `{ text }` adds to it and returns 202 |
+| `GET /v1/texts/helpers`, `POST /v1/texts/helpers` | owner | which agent answers, `{ id }` with null for the fixed rules |
+| `POST /v1/texts/phone`, `POST /v1/texts/phone/disconnect` | owner | `{ projectId, apiKey, owner }`. The key is in no answer |
 | `GET /v1/agents`, `POST /v1/agents`, `POST /v1/agents/:id/disconnect` | owner | a new key is in the answer once and is only kept as a hash |
 | `GET /v1/connect-requests/:id`, `POST .../approve`, `.../decline` | owner | an app that asks to be connected |
 | `POST /mcp` | agent | the MCP server over Streamable HTTP, without sessions |
@@ -448,7 +502,7 @@ That page leads to `/enter`, which takes the password out of the address again.
 
 - Purchases: ready to pay, needing approval, active, then finished.
 - One purchase: the quote with the store's own details, approve and decline, the store's payment page, timeline, receipt or failure.
-- Texts: the conversation by text, in place of a phone.
+- Texts: the conversation by text, the connection to the owner's phone, and who answers.
 - Connections: the Shop account, the connected agents, and how to connect each agent app.
 - `/connect/<id>`: the owner's answer to an app that asks to be connected.
 - Metrics.

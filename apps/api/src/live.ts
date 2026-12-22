@@ -3,6 +3,7 @@ import { createPurchaseService, openPgliteStore } from "@browsernet/core";
 import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findShopMerchant, type ShopRegistration } from "@browsernet/shop";
 import { OWNER_ID } from "./auth.ts";
 import { createCredentials, type Credentials } from "./credentials.ts";
+import type { PhoneFiles } from "./phone.ts";
 import { createSecretMemory, type SecretFile } from "./secret-file.ts";
 import { closeAll, DEFAULT_API_PORT, DEFAULT_CONSOLE_URL, serve } from "./serve.ts";
 
@@ -27,6 +28,13 @@ export interface LiveOptions {
   accountFile?: SecretFile;
   agentsFile?: SecretFile;
   textsFile?: SecretFile;
+  helperFile?: SecretFile;
+  /** Where an agent that answers texts keeps its files. Without it, fixed rules answer. */
+  helperHome?: string;
+  helperCommand?: string[];
+  /** The connection to the owner's phone. In memory when left out. */
+  phoneFiles?: PhoneFiles;
+  photonUrl?: string;
   /** BrowserNet's own registration with Shop, whose sign-ins it can renew. Without one, the owner signs in every hour. */
   shopRegistration?: { clientId: string; clientSecret: Secret };
   consoleUrl?: string;
@@ -96,6 +104,11 @@ export async function startLive(options: LiveOptions = {}): Promise<Live> {
       limits: { perPurchase: perPurchaseCap, perDay: dailyCap, currency },
       agentsFile: options.agentsFile ?? createSecretMemory(),
       textsFile: options.textsFile ?? createSecretMemory(),
+      helperFile: options.helperFile ?? createSecretMemory(),
+      helperHome: options.helperHome ?? null,
+      ...(options.helperCommand && { helperCommand: options.helperCommand }),
+      phoneFiles: options.phoneFiles ?? { account: createSecretMemory(), state: createSecretMemory() },
+      ...(options.photonUrl !== undefined && { photonUrl: options.photonUrl }),
       consoleUrl,
       port: options.port ?? DEFAULT_API_PORT,
       closers,

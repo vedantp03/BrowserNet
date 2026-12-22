@@ -1,5 +1,5 @@
 import "server-only";
-import { type AgentConnection, type AppInfo, type ConnectRequest, type Purchase, type StoreAccountStatus, TEXT_AGENT, type TextConversation } from "@browsernet/contracts";
+import { type AgentConnection, type AppInfo, type ConnectRequest, type Purchase, type StoreAccountStatus, TEXT_AGENT, type TextConversation, type TextHelpers } from "@browsernet/contracts";
 import { isConsoleLogin } from "@browsernet/contracts/console-key";
 import { headers } from "next/headers";
 import { cache } from "react";
@@ -63,6 +63,11 @@ export const loadStoreAccount = cache(async (): Promise<Loaded<StoreAccountStatu
 export const loadTexts = cache(async (): Promise<Loaded<TextConversation>> => {
   const connection = await connect();
   return connection.ok ? connection.api.texts() : connection;
+});
+
+export const loadTextHelpers = cache(async (): Promise<Loaded<TextHelpers>> => {
+  const connection = await connect();
+  return connection.ok ? connection.api.textHelpers() : connection;
 });
 
 export const loadConnectRequest = cache(async (id: string): Promise<Loaded<ConnectRequest>> => {

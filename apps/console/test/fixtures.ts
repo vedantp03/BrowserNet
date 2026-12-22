@@ -399,6 +399,8 @@ export const makeConnectRequests = (): ConnectRequest[] => [
 
 export const TEXTS: TextConversation = {
   working: true,
+  answeredBy: null,
+  phone: null,
   messages: (
     [
       ["owner", "Quiet wireless keyboard under $70", "10:00:00"],

@@ -197,6 +197,15 @@ describe("wait_for_purchase", () => {
     expect(api.seen).toHaveLength(1);
   });
 
+  it("does not wait for the owner when it only wants the price", async () => {
+    const ready = await connect(() => ok(purchase()));
+    expect((await ready.call("wait_for_purchase", { purchase_id: "pur_1", until: "price" })).data).toMatchObject({ still_waiting: false, purchase: { state: "awaiting_approval" } });
+    expect(ready.api.seen).toHaveLength(1);
+    const early = await connect((request) => ok(request.url.includes("wait_ms") ? purchase() : purchase({ state: "draft" })));
+    expect((await early.call("wait_for_purchase", { purchase_id: "pur_1", until: "price" })).data).toMatchObject({ still_waiting: false, purchase: { state: "awaiting_approval" } });
+    expect(early.api.seen[1]?.url).toContain("while=draft,quoted");
+  });
+
   it("stops the request to the API when the client cancels the call", async () => {
     let gone: (() => void) | undefined;
     const pollClosed = new Promise<void>((resolve) => (gone = resolve));

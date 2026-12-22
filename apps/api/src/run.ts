@@ -5,6 +5,7 @@ import { startConsole } from "./console-process.ts";
 import { type Credentials, loadOrCreateCredentials } from "./credentials.ts";
 import { type Live, type LiveOptions, startLive } from "./live.ts";
 import { openInBrowser, writeConsoleOpener } from "./open-console.ts";
+import type { PhoneFiles } from "./phone.ts";
 import { createSecretFile, type SecretFile } from "./secret-file.ts";
 import { type Stack, type StackOptions, startStack } from "./stack.ts";
 
@@ -12,7 +13,7 @@ const SHUTDOWN_LIMIT_MS = 20_000;
 
 const reasonOf = (error: unknown) => (error instanceof Error ? error.message : "unknown reason");
 
-type Kept = "credentials" | "dataDir" | "agentsFile" | "textsFile" | "accountFile" | "consoleUrl";
+type Kept = "credentials" | "dataDir" | "agentsFile" | "textsFile" | "helperFile" | "helperHome" | "accountFile" | "phoneFiles" | "consoleUrl";
 
 export interface RunOptions {
   /** Purchases, credentials and connected agents are kept here. Practice purchases and real ones never share a database. */
@@ -59,13 +60,15 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
   process.on("SIGTERM", onSignal);
 
   function open(credentials: Credentials): Promise<Live | Stack> {
-    const kept: { credentials: Credentials; agentsFile: SecretFile; consoleUrl?: string } = {
+    const kept: { credentials: Credentials; agentsFile: SecretFile; phoneFiles: PhoneFiles; consoleUrl?: string } = {
       credentials,
       agentsFile: createSecretFile(file("agents.json")),
+      // The owner has one phone, for practice and for real stores.
+      phoneFiles: { account: createSecretFile(file("phone.json")), state: createSecretFile(file("phone-state.json")) },
       ...(consolePort !== null && { consoleUrl: `http://localhost:${consolePort}` }),
     };
-    if (mode.kind === "practice") return startStack({ ...mode, ...kept, dataDir: file("db"), textsFile: createSecretFile(file("practice-texts.json")) });
-    return startLive({ ...mode, ...kept, dataDir: file("live-db"), textsFile: createSecretFile(file("texts.json")), accountFile: createSecretFile(file("shop-account.json")) });
+    if (mode.kind === "practice") return startStack({ ...mode, ...kept, dataDir: file("db"), textsFile: createSecretFile(file("practice-texts.json")), helperFile: createSecretFile(file("practice-text-helper.json")), helperHome: file("practice-text-helper") });
+    return startLive({ ...mode, ...kept, dataDir: file("live-db"), textsFile: createSecretFile(file("texts.json")), helperFile: createSecretFile(file("text-helper.json")), helperHome: file("text-helper"), accountFile: createSecretFile(file("shop-account.json")) });
   }
 
   async function start(): Promise<void> {

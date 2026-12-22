@@ -1,4 +1,4 @@
-import { AgentNameSchema, type ConnectApproval, IncomingTextSchema } from "@browsernet/contracts";
+import { AgentNameSchema, type ConnectApproval, IncomingTextSchema, PhoneSetupSchema, TextHelperIdSchema } from "@browsernet/contracts";
 import { z } from "zod";
 import { desktopConfig } from "./agent-apps.ts";
 import { AgentIdSchema, type ApiProblem, type ApiResult, ConnectIdSchema, type OwnerApi } from "./api.ts";
@@ -35,6 +35,31 @@ export async function sendText(headers: HeaderReader, form: FormData, source: Ap
   const incoming = IncomingTextSchema.safeParse({ text: form.get("text") });
   if (!incoming.success) return refused("Write something of up to 500 characters.");
   return run(headers, source, (api) => api.sendText(incoming.data.text), () => null);
+}
+
+/** Its answer says in words for the owner why something was not done. */
+async function runAnswered(headers: HeaderReader, source: ApiSource, work: (api: OwnerApi) => Promise<ApiResult<{ problem: string | null }>>): Promise<ActionResult> {
+  const result = await run(headers, source, work, ({ problem }) => problem);
+  if (result.kind === "refused") return result;
+  return result.value === null ? { kind: "done", value: null } : refused(result.value);
+}
+
+export async function connectPhone(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
+  const setup = PhoneSetupSchema.safeParse({ projectId: form.get("projectId"), apiKey: form.get("apiKey"), owner: form.get("owner") });
+  if (!setup.success) return refused("Fill in all three fields.");
+  return runAnswered(headers, source, (api) => api.connectPhone(setup.data));
+}
+
+export const disconnectPhone = (headers: HeaderReader, source: ApiSource) => runAnswered(headers, source, (api) => api.disconnectPhone());
+
+/** Without an ID, BrowserNet answers by its own rules again. */
+export async function chooseHelper(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
+  const wanted = TextHelperIdSchema.nullable().safeParse(form.get("helper"));
+  if (!wanted.success) return refused("This request was incomplete, so it was not sent.");
+  return runAnswered(headers, source, async (api) => {
+    const chosen = await api.chooseTextHelper(wanted.data);
+    return chosen.ok ? { ok: true, data: { problem: chosen.data.available.find(({ id }) => id === wanted.data)?.problem ?? null } } : chosen;
+  });
 }
 
 export async function disconnectAgent(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {

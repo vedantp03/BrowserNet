@@ -492,6 +492,21 @@ blockquote::after {
   font: inherit;
 }
 
+.fields {
+  display: grid;
+  gap: 1rem;
+  justify-items: start;
+  margin-top: 1.25rem;
+}
+
+.fields > .field {
+  width: 100%;
+}
+
+.fields > [role="alert"]:empty {
+  display: none;
+}
+
 .field-row {
   display: flex;
   flex-wrap: wrap;
@@ -721,6 +736,10 @@ blockquote::after {
 
 .compose + .note {
   margin-top: 0.75rem;
+}
+
+.compose + .note + .sheet {
+  margin-top: 2.5rem;
 }
 
 /* Decision */
@@ -1038,6 +1057,7 @@ dd > .external:not(.button) {
   dd > .button,
   dd > .action,
   dd > .action .button,
+  .fields > .button,
   .field-row .field,
   .field-row > .button {
     width: 100%;

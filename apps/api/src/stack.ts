@@ -8,6 +8,7 @@ import { OWNER_ID } from "./auth.ts";
 import { createCardScanner } from "./card-scan.ts";
 import { createCredentials, type Credentials } from "./credentials.ts";
 import { createSandboxCatalog } from "./sandbox-catalog.ts";
+import type { PhoneFiles } from "./phone.ts";
 import { createSecretMemory, type SecretFile } from "./secret-file.ts";
 import { closeAll, DEFAULT_API_PORT, DEFAULT_CONSOLE_URL, serve } from "./serve.ts";
 
@@ -44,6 +45,13 @@ export interface StackOptions {
   /** Where the connected agents are kept. In memory when left out. */
   agentsFile?: SecretFile;
   textsFile?: SecretFile;
+  helperFile?: SecretFile;
+  /** Where an agent that answers texts keeps its files. Without it, fixed rules answer. */
+  helperHome?: string;
+  helperCommand?: string[];
+  /** The connection to the owner's phone. In memory when left out. */
+  phoneFiles?: PhoneFiles;
+  photonUrl?: string;
   /** Where the owner's browser is sent when an agent app asks to be connected. */
   consoleUrl?: string;
 }
@@ -100,6 +108,11 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
       limits: { perPurchase: policy.perPurchaseCap, perDay: policy.dailyCap, currency: policy.currency },
       agentsFile: options.agentsFile ?? createSecretMemory(),
       textsFile: options.textsFile ?? createSecretMemory(),
+      helperFile: options.helperFile ?? createSecretMemory(),
+      helperHome: options.helperHome ?? null,
+      ...(options.helperCommand && { helperCommand: options.helperCommand }),
+      phoneFiles: options.phoneFiles ?? { account: createSecretMemory(), state: createSecretMemory() },
+      ...(options.photonUrl !== undefined && { photonUrl: options.photonUrl }),
       consoleUrl: options.consoleUrl ?? DEFAULT_CONSOLE_URL,
       port: ports.api,
       closers,

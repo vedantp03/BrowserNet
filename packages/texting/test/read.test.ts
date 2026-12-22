@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readText, type Reading, refined } from "../src/read.ts";
+import { readPlainWord, readText, type Reading, refined } from "../src/read.ts";
 
 const read = (text: string, asked = false): Reading => readText(text, { asked, currency: "USD" });
 const search = (query: string, prices: { minPrice?: number; maxPrice?: number } = {}): Reading => ({ kind: "search", search: { query, ...prices } });
@@ -12,6 +12,11 @@ describe("answers", () => {
   it("never takes a sentence with a yes in it for one", () => {
     for (const text of ["is it a yes", "say yes to the dress", "yesterday's news mug", "yes".repeat(3)]) expect(read(text, true).kind).not.toBe("yes");
   });
+});
+
+describe("with an agent that answers", () => {
+  it.each([["YES", "yes"], [" Yes. ", "yes"], ["no", "no"], ["No, thanks!", "no"], ["👎", "no"], ["stop", "stop"], ["never mind", "done"], ["ok", "thanks"], ["?", "help"]] as const)("still acts on %j itself", (text, word) => expect(readPlainWord(text)).toBe(word));
+  it.each(["another one", "Next.", "get me another one too", "something else", "I don't like it", "too expensive", "cheaper", "options", "yes but in blue", "no, a bigger one", "stop looking at blue ones"])("leaves %j to it", (text) => expect(readPlainWord(text)).toBeNull());
 });
 
 describe("follow-ups", () => {

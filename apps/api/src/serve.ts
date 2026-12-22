@@ -6,8 +6,10 @@ import { openAgentRegistry } from "./agents.ts";
 import { createApi } from "./api.ts";
 import { OWNER_ID } from "./auth.ts";
 import type { Credentials } from "./credentials.ts";
+import { openPhone, type Phone, type PhoneFiles } from "./phone.ts";
 import type { SecretFile } from "./secret-file.ts";
 import { createSignIn } from "./sign-in.ts";
+import { openTextHelpers } from "./text-helpers.ts";
 
 export const DEFAULT_API_PORT = 4100;
 export const DEFAULT_CONSOLE_URL = "http://localhost:4200";
@@ -49,30 +51,47 @@ export interface ServeOptions {
   agentsFile: SecretFile;
   /** Where the conversation by text is kept. */
   textsFile: SecretFile;
+  /** Which of the owner's agents answers their texts. */
+  helperFile: SecretFile;
+  /** Where that agent keeps its own files. Null to do without one. */
+  helperHome: string | null;
+  /** How to start it. Only tests change it. */
+  helperCommand?: string[];
+  phoneFiles: PhoneFiles;
+  /** Where Photon is. Only tests change it. */
+  photonUrl?: string;
   consoleUrl: string;
   port: number;
   closers: Closer[];
 }
 
 /** Opens the API on this computer only, and returns its address. */
-export async function serve({ service, catalog, storeAccount, credentials, mode, limits, agentsFile, textsFile, consoleUrl, port, closers }: ServeOptions): Promise<string> {
+export async function serve({ service, catalog, storeAccount, credentials, mode, limits, agentsFile, textsFile, helperFile, helperHome, helperCommand, phoneFiles, photonUrl, consoleUrl, port, closers }: ServeOptions): Promise<string> {
   const agents = await openAgentRegistry({ file: agentsFile });
   closers.push(() => agents.close());
   await agents.adoptKey(LOCAL_AGENT.id, LOCAL_AGENT.name, credentials.agentKey);
+  const helpers = await openTextHelpers({ agents, file: helperFile, home: helperHome, limits, isPractice: mode === "sandbox", ...(helperCommand && { command: helperCommand }) });
+  let phone: Phone | null = null;
   const texts = await openTextShopper({
     service,
     catalog,
     owner: { kind: "owner", id: OWNER_ID },
     limit: { perPurchase: limits.perPurchase, currency: limits.currency },
     agentName: (id) => agents.list().find((agent) => agent.id === id)?.name ?? (id === TEXT_AGENT.id ? TEXT_AGENT.name : "One of your agents"),
+    helper: () => helpers.current(),
+    phone: () => phone?.status() ?? null,
     store: textsFile,
   });
   closers.push(() => texts.close());
+  phone = await openPhone({ texts, files: phoneFiles, conversation: mode, ...(photonUrl !== undefined && { baseUrl: photonUrl }) });
+  closers.push(phone.close);
   const api = createApi({
     service,
     catalog,
     storeAccount,
     texts,
+    helpers,
+    phone,
     agents,
     signIn: createSignIn({ agents, consoleUrl }),
     auth: { ownerToken: credentials.ownerToken, agentKeys: {}, findAgent: (credential) => agents.identify(credential) },
@@ -81,5 +100,7 @@ export async function serve({ service, catalog, storeAccount, credentials, mode,
   closers.push(() => api.close());
   await api.listen({ host: "127.0.0.1", port });
   // listen() resolved on a TCP port, so the address is never a pipe name or null.
-  return `http://localhost:${(api.server.address() as AddressInfo).port}`;
+  const { port: opened } = api.server.address() as AddressInfo;
+  helpers.open(`http://127.0.0.1:${opened}/mcp`);
+  return `http://localhost:${opened}`;
 }

@@ -6,8 +6,9 @@ AI agents can find things to buy, but an order can still fail at the checkout, o
 BrowserNet sits between your agent and the store to make those orders something you can count on.
 Your agent finds the item, and BrowserNet gets the exact total from the store's checkout, with shipping and tax.
 You approve that total and pay on the store's checkout page, and BrowserNet tracks the order from there.
+Once it is set up, all of this works by text message: you say what you want, get one item with its full price, and answer YES or NO.
 
-> **Status: early.** The flow is tested up to the payment page with a real Shop account at three real stores, but not yet with a real payment.
+> **Status: early.** The flow is tested up to the payment page with a real Shop account at three real stores, but not yet with a real payment. Texting from a real phone is new and has only been tested against a stand-in for Photon.
 
 - An agent can ask for a purchase. It can never approve or pay for one.
 - If the store's checkout no longer matches what you approved, BrowserNet stops before you pay. That covers the total, the item, the address, the delivery and the conditions of sale.
@@ -48,15 +49,25 @@ The purchase shows up in the console.
 
 ### Shop by text
 
-You can also shop without an agent.
-Open **Texts** in the console and write what you want, such as "quiet wireless keyboard under $70".
-BrowserNet answers with one item and its full price.
-YES gets you the link to pay, NO shows the next item, and OPTIONS lists other sizes and colors.
-It also texts you when one of your agents wants to buy something, and when an order is placed, shipped or cancelled.
+Open **Texts** in the console and write what you want, such as "a mug for my dad, not too pricey".
+You get one item with its full price.
+YES gets you the link to pay, and NO shows you the next one.
+BrowserNet also texts you when one of your other agents wants to buy something, and when an order is placed, shipped or cancelled.
 
-You can also reply with things like "cheaper", "under $20" or "in blue".
-It understands simple texts by fixed rules, so it needs no AI service and has no running costs.
-The page stands in for your phone: no real text messages are sent yet.
+**Let your own agent answer.**
+Press **Let Claude Code answer** on that page, and your own Claude Code answers every text and understands whole sentences, such as "is it dishwasher safe?" or "get me a candle too".
+BrowserNet starts it for each text, so nothing has to stay open.
+It has to be installed on this computer and signed in, and its answers count towards your own Claude plan.
+It can never approve a purchase: only your own YES can.
+Without it, BrowserNet answers by fixed rules, which know simple texts such as "wireless keyboard under $70", "cheaper" or "in blue".
+BrowserNet itself uses no AI service and has no running costs.
+
+**Text from your phone.**
+The same page connects Apple's Messages app, through a service called [Photon](https://photon.codes).
+You make a free Photon project, add the number you text from, and enter the project's ID and key.
+From then on you can leave the console closed, as long as BrowserNet is running.
+Photon can read these texts, including your address and payment links.
+BrowserNet answers no other number than yours.
 
 Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a browser, cannot reach a BrowserNet on your computer.
 
@@ -91,7 +102,8 @@ If BrowserNet has seen no order by then, it asks whether you paid and shows orde
 Without any sign of an order, it closes the purchase after a day.
 
 BrowserNet has to be running to notice any of this, and it catches up when it starts again.
-It does not send real text messages or other notifications yet, so a cancellation shows up in the console and when your agent asks.
+With your phone connected, you get a text about it.
+Without, a cancellation shows up in the console and when your agent asks.
 
 ## Practice without real stores
 
@@ -124,7 +136,8 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 ## Known limits
 
 - You pay at real stores yourself. BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
-- BrowserNet runs on your own computer for one owner. A hosted version for many people needs accounts, and a phone number to send texts from.
+- BrowserNet runs on your own computer for one owner, and answers texts only while it runs. A hosted version for many people needs accounts, and agents that fetch their texts themselves.
+- Claude Code is the only agent that can answer your texts so far. Other agents can still request purchases, and you can approve those by text.
 - When the practice shop's BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand. It cannot reach any site, because its proxy ends with BrowserNet.
 - Only one BrowserNet process may use a database at a time.
 - A program that can read your files can read BrowserNet's keys in `.data/`, and then approve purchases. Run agents that you do not trust in a sandbox without access to that folder.

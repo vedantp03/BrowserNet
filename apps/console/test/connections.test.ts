@@ -2,7 +2,7 @@ import { AgentNameSchema, Secret } from "@browsernet/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentApps, desktopConfig } from "../lib/agent-apps.ts";
 import { type ApiProblem, createOwnerApi, type OwnerApi } from "../lib/api.ts";
-import { type ApiSource, answerConnect, connectStore, createKey, disconnectAgent, disconnectStore } from "../lib/connections.ts";
+import { type ApiSource, answerConnect, chooseHelper, connectPhone, connectStore, createKey, disconnectAgent, disconnectPhone, disconnectStore, sendText } from "../lib/connections.ts";
 import { type FakeApi, NEW_KEY, startFakeApi } from "./fake-api.ts";
 import { APP_INFO } from "./fixtures.ts";
 
@@ -38,6 +38,27 @@ describe("connections against the API", () => {
     expect(fake.agents).toHaveLength(5);
   });
 
+  it("connects the owner's phone, and passes on what Photon says is wrong", async () => {
+    const setup = { projectId: "pho_prj_1", apiKey: "right", owner: "+1 415 555 0100" };
+    expect(await connectPhone(headers, form({ ...setup, apiKey: "wrong" }), source)).toEqual({ kind: "refused", message: "Photon does not accept the API key. Connect again with a new one." });
+    expect(await connectPhone(headers, form({ ...setup, owner: " " }), source)).toEqual({ kind: "refused", message: "Fill in all three fields." });
+    expect(fake.texts.phone).toBeNull();
+    expect(await connectPhone(headers, form(setup), source)).toEqual({ kind: "done", value: null });
+    expect(fake.texts.phone?.state).toBe("waiting");
+    expect(await disconnectPhone(headers, source)).toEqual({ kind: "done", value: null });
+    expect(fake.texts.phone).toBeNull();
+  });
+
+  it("changes who answers, and says why when that agent is not ready", async () => {
+    expect(await chooseHelper(headers, form({ helper: "claude-code" }), source)).toEqual({ kind: "done", value: null });
+    expect(fake.helpers.chosen).toBe("claude-code");
+    expect(await chooseHelper(headers, form({}), source)).toEqual({ kind: "done", value: null });
+    expect(fake.helpers.chosen).toBeNull();
+    fake.helpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", problem: "Claude Code is not signed in." }] };
+    expect(await chooseHelper(headers, form({ helper: "claude-code" }), source)).toEqual({ kind: "refused", message: "Claude Code is not signed in." });
+    expect((await chooseHelper(headers, form({ helper: "other" }), source)).kind).toBe("refused");
+  });
+
   it("disconnects an agent", async () => {
     expect((await disconnectAgent(headers, form({ agentId: "agt_codex" }), source)).kind).toBe("done");
     expect(fake.agents.find(({ id }) => id === "agt_codex")?.disconnectedAt).not.toBeNull();
@@ -70,8 +91,8 @@ describe("requests that must never reach the API", () => {
       throw new Error("the API was contacted");
     });
     const foreign = new Headers(values);
-    const good = form({ agentId: "agt_1", name: "Codex", requestId: "cr_new", answer: "connect" });
-    for (const result of [await connectStore(foreign, source), await disconnectStore(foreign, source), await createKey(foreign, good, source), await disconnectAgent(foreign, good, source), await answerConnect(foreign, good, source)]) {
+    const good = form({ agentId: "agt_1", name: "Codex", requestId: "cr_new", answer: "connect", text: "YES", helper: "claude-code", projectId: "pho_prj_1", apiKey: "k", owner: "+14155550177" });
+    for (const result of [await connectStore(foreign, source), await disconnectStore(foreign, source), await createKey(foreign, good, source), await disconnectAgent(foreign, good, source), await answerConnect(foreign, good, source), await sendText(foreign, good, source), await chooseHelper(foreign, good, source), await connectPhone(foreign, good, source), await disconnectPhone(foreign, source)]) {
       expect(result).toMatchObject({ kind: "refused", message: expect.stringContaining("did not come from") });
     }
     expect(source).not.toHaveBeenCalled();

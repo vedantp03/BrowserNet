@@ -37,6 +37,13 @@ export type Reading =
   | { kind: "empty" };
 
 const MEANING = new Map<string, Word>(Object.entries(WORDS).flatMap(([kind, words]) => words.map((word) => [word, kind as Word] as const)));
+/** They turn down what is shown only as far as fixed rules can tell. "Another one" can also mean one more. */
+const NOT_ONLY_NO: ReadonlySet<string> = new Set(["next", "another", "another one"]);
+
+/** In small letters, with everything out of it that does not change what it says. */
+const plainOf = (text: string): string => text.toLowerCase().replaceAll("’", "'").replace(/[\u{1F3FB}-\u{1F3FF}]/gu, "").replace(/\s+/g, " ").trim();
+const withoutMarks = (plain: string): string => plain.replace(/[\s.,!]+$/, "").replace(/,/g, "");
+const meaningOf = (plain: string): Word | undefined => MEANING.get(plain) ?? MEANING.get(withoutMarks(plain));
 
 const AMOUNT = String.raw`(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?`;
 const MARK = String.raw`[$€£]\s*`;
@@ -174,10 +181,17 @@ function readSearch(text: string, currency: string, asked: boolean, about: strin
   return { kind: "search", search: { query, ...prices } };
 }
 
+/** What BrowserNet acts on by itself even when the owner's agent answers everything else. Null for all but the plainest words. */
+export function readPlainWord(text: string): Exclude<Word, "options"> | null {
+  const plain = plainOf(text);
+  const known = meaningOf(plain);
+  return known === undefined || known === "options" || NOT_ONLY_NO.has(withoutMarks(plain)) ? null : known;
+}
+
 /** `asked` says whether a question is waiting for a yes or a no, and `query` what is being looked for, if anything. */
 export function readText(text: string, { asked, currency, query = "" }: { asked: boolean; currency: string; query?: string }): Reading {
-  const plain = text.toLowerCase().replaceAll("’", "'").replace(/[\u{1F3FB}-\u{1F3FF}]/gu, "").replace(/\s+/g, " ").trim();
-  const known = MEANING.get(plain) ?? MEANING.get(plain.replace(/[\s.,!]+$/, "").replace(/,/g, ""));
+  const plain = plainOf(text);
+  const known = meaningOf(plain);
   if (known !== undefined) return { kind: asked && known === "thanks" ? "unclear" : known };
   if (asked && /^(?:yes|yep|yeah|yup|ok|okay|sure|y)\b/.test(plain)) return { kind: "unclear" };
   const search = readSearch(text.replaceAll("’", "'"), currency, asked, query);

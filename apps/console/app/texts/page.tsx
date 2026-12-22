@@ -2,15 +2,18 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { ComposeText } from "@/components/compose-text.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
+import { PhoneRow } from "@/components/phone-row.tsx";
 import { ProblemPage } from "@/components/problem.tsx";
+import { Sheet } from "@/components/sheet.tsx";
+import { TextHelperRow } from "@/components/text-helper.tsx";
 import { TextThread } from "@/components/text-thread.tsx";
 import { textsVersion } from "@/lib/purchases.ts";
-import { loadStoreAccount, loadTexts } from "@/lib/server.ts";
+import { loadStoreAccount, loadTextHelpers, loadTexts } from "@/lib/server.ts";
 
 export const metadata: Metadata = { title: "Texts" };
 
 export default async function TextsPage() {
-  const [texts, account] = await Promise.all([loadTexts(), loadStoreAccount()]);
+  const [texts, account, helpers] = await Promise.all([loadTexts(), loadStoreAccount(), loadTextHelpers()]);
   if (!texts.ok) return <ProblemPage problem={texts.problem} />;
   const needsShop = account.ok && account.data !== null && account.data.state !== "connected";
   return (
@@ -27,7 +30,11 @@ export default async function TextsPage() {
       )}
       <TextThread conversation={texts.data} />
       <ComposeText />
-      <p className="note">This page stands in for your phone. No real text messages are sent yet.</p>
+      <p className="note">{texts.data.phone === null ? "This page stands in for your phone until you connect it below." : "The same conversation is on your phone. You can write in either place."}</p>
+      <Sheet>
+        <PhoneRow phone={texts.data.phone} />
+        {helpers.ok && <TextHelperRow helpers={helpers.data} />}
+      </Sheet>
     </>
   );
 }

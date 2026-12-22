@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
-import { type AgentConnection, type AppInfo, ConnectApprovalSchema, type ConnectRequest, type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode, type StoreAccountStatus, type TextConversation } from "@browsernet/contracts";
+import { type AgentConnection, type AppInfo, ConnectApprovalSchema, type ConnectRequest, type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode, type StoreAccountStatus, PhoneSetupSchema, type TextConversation, TextHelperChoiceSchema, type TextHelpers } from "@browsernet/contracts";
 import { consolePassword } from "@browsernet/contracts/console-key";
 import { APP_INFO, auditFor, EMPTY_METRICS, type Fixtures, hostilePurchase, makeAgents, makeConnectRequests, makeFixtures, METRICS, receiptFor, STORE_ACCOUNTS } from "./fixtures.ts";
 
@@ -17,6 +17,7 @@ export interface FakeApi {
   account: StoreAccountStatus;
   agents: AgentConnection[];
   texts: TextConversation;
+  helpers: TextHelpers;
   connectRequests: ConnectRequest[];
   find(id: string): Purchase;
   /** Changes the price behind a waiting purchase, as a new quote would. */
@@ -56,7 +57,8 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     info: APP_INFO,
     account: STORE_ACCOUNTS.connected,
     agents: makeAgents(),
-    texts: { messages: [], working: false },
+    texts: { messages: [], working: false, answeredBy: null, phone: null },
+    helpers: { chosen: null, available: [{ id: "claude-code", name: "Claude Code", problem: null }] },
     connectRequests: makeConnectRequests(),
     find(id) {
       const purchase = lookup(id);
@@ -103,9 +105,21 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     else if (path === "/v1/texts") {
       if (post) {
         const { text } = JSON.parse(body) as { text: string };
-        api.texts = { messages: [...api.texts.messages, { id: `txt_${api.texts.messages.length}`, at: new Date().toISOString(), from: "owner", text }], working: true };
+        api.texts = { ...api.texts, messages: [...api.texts.messages, { id: `txt_${api.texts.messages.length}`, at: new Date().toISOString(), from: "owner", text }], working: true };
       }
       json(response, post ? 202 : 200, api.texts);
+    } else if (path === "/v1/texts/phone" && post) {
+      const { apiKey } = PhoneSetupSchema.parse(JSON.parse(body));
+      const problem = apiKey === "wrong" ? "Photon does not accept the API key. Connect again with a new one." : null;
+      if (problem === null) api.texts = { ...api.texts, phone: { state: "waiting", owner: "the number ending in 0100", problem: null } };
+      json(response, 200, { problem });
+    } else if (path === "/v1/texts/phone/disconnect" && post) {
+      api.texts = { ...api.texts, phone: null };
+      json(response, 200, { problem: null });
+    } else if (path === "/v1/texts/helpers") {
+      const { id } = post ? TextHelperChoiceSchema.parse(JSON.parse(body)) : { id: api.helpers.chosen };
+      if (api.helpers.available.every((option) => option.id !== id || option.problem === null)) api.helpers = { ...api.helpers, chosen: id };
+      json(response, 200, api.helpers);
     } else if (path === "/v1/agents" && !post) json(response, 200, api.mode === "empty" ? [] : api.agents);
     else if (path === "/v1/agents") {
       const { name } = JSON.parse(body) as { name: string };

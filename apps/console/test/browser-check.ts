@@ -291,6 +291,12 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   api.account = STORE_ACCOUNTS.expired;
   await capture(browser, app.origin, { shopexpired: "/connections", homeexpired: "/", texts: "/texts" });
   api.account = STORE_ACCOUNTS.connected;
+  const owner = "the number ending in 0100";
+  api.helpers = { ...api.helpers, chosen: "claude-code" };
+  api.texts = { ...TEXTS, answeredBy: "Claude", phone: { state: "connected", owner, problem: null } };
+  await capture(browser, app.origin, { textsphone: "/texts" });
+  api.texts = { ...api.texts, phone: { state: "trouble", owner, problem: "Photon does not accept the API key. Connect again with a new one." } };
+  await capture(browser, app.origin, { textstrouble: "/texts" });
 }
 
 async function useIt(browser: Browser, { api, app }: World): Promise<void> {
@@ -497,6 +503,23 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await payLink.waitFor();
   check("the answer appears by itself, with links that are isolated", (await payLink.getAttribute("rel")) === "noopener noreferrer" && (await payLink.innerText()).startsWith("quietkiln.example"));
   check("the newest text is in view", await page.locator(".text").last().evaluate((text) => text.getBoundingClientRect().bottom <= (text.closest(".thread")?.getBoundingClientRect().bottom ?? 0)));
+
+  // Connecting the real phone. One mistake must not cost what was typed.
+  await page.getByLabel("Project ID").fill("pho_prj_1");
+  await page.getByLabel("API key").fill("wrong");
+  await page.getByLabel("The number you text from").fill("+1 415 555 0100");
+  await page.getByRole("button", { name: "Connect my phone" }).click();
+  await page.getByText("Photon does not accept the API key").waitFor();
+  check("a wrong key says so, and what was typed stays", (await page.getByLabel("Project ID").inputValue()) === "pho_prj_1" && (await page.getByLabel("The number you text from").inputValue()) === "+1 415 555 0100");
+  await page.getByLabel("API key").fill("right");
+  await page.getByRole("button", { name: "Connect my phone" }).click();
+  await page.getByText("Almost done. Text “hi” to your Photon number.").waitFor();
+  check("the key is gone from the page once the phone is connected", (await page.getByLabel("API key").count()) === 0 && !(await page.content()).includes("pho_prj_1"));
+  await page.getByRole("button", { name: "Let Claude Code answer" }).click();
+  await page.getByText("Claude Code, on this computer.").waitFor();
+  await page.getByRole("button", { name: "Use simple rules instead" }).click();
+  await page.getByText("BrowserNet, by simple rules.").waitFor();
+  check("the owner decides who answers", posts().at(-1)?.path === "/v1/texts/helpers" && api.helpers.chosen === null);
 
   // A key is shown once. An open section stays open while the page refreshes around it.
   await page.goto(`${app.origin}/connections`);

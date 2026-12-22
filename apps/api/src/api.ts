@@ -10,6 +10,9 @@ import {
   IncomingTextSchema,
   MetricsSchema,
   NewAgentKeySchema,
+  PhoneAnswerSchema,
+  type PhoneConnector,
+  PhoneSetupSchema,
   type ProductCatalog,
   ProductLookupSchema,
   ProductPageSchema,
@@ -23,6 +26,9 @@ import {
   type StoreAccount,
   StoreAccountStatusSchema,
   TextConversationSchema,
+  TextHelperChoiceSchema,
+  type TextHelperChooser,
+  TextHelpersSchema,
   type TextLine,
 } from "@browsernet/contracts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
@@ -69,6 +75,8 @@ export interface ApiOptions {
   /** Null when the stores need no account of the owner's. */
   storeAccount: StoreAccount | null;
   texts: TextLine;
+  helpers: TextHelperChooser;
+  phone: PhoneConnector;
   agents: AgentRegistry;
   signIn: SignIn;
   info: Pick<AppInfo, "mode" | "limits"> & { stdio: Omit<AppInfo["stdio"], "env"> };
@@ -100,7 +108,7 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export function createApi(options: ApiOptions): FastifyInstance {
-  const { service, catalog, storeAccount, texts, agents, signIn, info } = options;
+  const { service, catalog, storeAccount, texts, helpers, phone, agents, signIn, info } = options;
   const log = options.log ?? ((line: string) => void process.stderr.write(`${line}\n`));
   const authenticate = createAuthenticator(options.auth);
   const closing = new AbortController();
@@ -347,6 +355,29 @@ export function createApi(options: ApiOptions): FastifyInstance {
     parseInput(NoQuerySchema, request.query, "query");
     const { text } = parseInput(IncomingTextSchema, request.body, "body");
     return reply.code(202).send(TextConversationSchema.parse(await texts.receive(text)));
+  });
+
+  app.get("/v1/texts/helpers", { config: { access: "owner" } }, async (request) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    return TextHelpersSchema.parse(await helpers.list());
+  });
+
+  app.post("/v1/texts/helpers", { config: { access: "owner" } }, async (request) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    const { id } = parseInput(TextHelperChoiceSchema, request.body, "body");
+    return TextHelpersSchema.parse(await helpers.choose(id));
+  });
+
+  /** Whoever texts from the owner's number can approve purchases, so only the owner says which number that is. */
+  app.post("/v1/texts/phone", { config: { access: "owner" } }, async (request) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    return PhoneAnswerSchema.parse(await phone.connect(parseInput(PhoneSetupSchema, request.body, "body")));
+  });
+
+  app.post("/v1/texts/phone/disconnect", { config: { access: "owner" } }, async (request) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    parseInput(NoBodySchema, request.body, "body");
+    return PhoneAnswerSchema.parse(await phone.disconnect());
   });
 
   app.get("/v1/agents", { config: { access: "owner" } }, async (request) => {

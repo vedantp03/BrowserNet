@@ -55,10 +55,12 @@ export interface QuestionContext {
   options: { name: string; label: string }[];
   hasChoices: boolean;
   limit: number | undefined;
+  /** What the owner can reply besides YES and NO. */
+  also: "rules" | "helper" | null;
 }
 
 /** Everything that the owner's YES would cover. */
-export function questionText(purchase: Purchase, { agent, options, hasChoices, limit }: QuestionContext): string {
+export function questionText(purchase: Purchase, { agent, options, hasChoices, limit, also }: QuestionContext): string {
   const { quote, review, cautions } = purchase;
   if (quote === null) throw new Error("There is nothing to ask about without a quote");
   const { totals, currency } = quote;
@@ -76,8 +78,37 @@ export function questionText(purchase: Purchase, { agent, options, hasChoices, l
     ...notices.slice(0, MAX_NOTICES).map((notice) => `The store says: ${theirWords(notice, 300)}`),
     ...(notices.length > MAX_NOTICES ? ["The store says more on its page."] : []),
     ...(review?.productUrl ? [review.productUrl] : []),
-    `Buy it? Reply ${agent === null ? "YES, NO or CHEAPER" : "YES or NO"}.${hasChoices ? " Reply OPTIONS for other sizes, colors and so on." : ""}`,
+    `Buy it? Reply ${also === "rules" ? "YES, NO or CHEAPER" : also === "helper" ? "YES or NO, or say what you want instead" : "YES or NO"}.${hasChoices ? " Reply OPTIONS for other sizes, colors and so on." : ""}`,
   ].join("\n");
+}
+
+/** Short, because the owner has already had the whole question. */
+export function reminderText(purchase: Purchase): string {
+  const { quote } = purchase;
+  return `${itemOf(purchase)} for ${quote === null ? "an unknown price" : formatMoney(quote.totals.total, quote.currency)} is still waiting for your YES or NO.`;
+}
+
+/**
+ * What the owner's agent says. It reads what stores write, so it could be talked into anything: its name
+ * stands in front, and links only ever come from BrowserNet.
+ */
+export function helperText(name: string, text: string): string {
+  const lines = text
+    .replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, "$1")
+    .replace(/(\*\*|__|`)/g, "")
+    .split(/\r?\n/)
+    .map((line) => theirWords(line, 1_000))
+    .filter((line) => line !== "");
+  const whole = lines.join("\n");
+  return whole === "" ? "" : `${name}: ${whole.length <= 1_200 ? whole : `${whole.slice(0, 1_197).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}...`}`;
+}
+
+/** Tells the owner's agent what it cannot see: which purchase the owner is being asked about. */
+export function helperContext(purchase: Purchase, isTheirs: boolean): string {
+  const total = purchase.quote === null ? "" : `, ${formatMoney(purchase.quote.totals.total, purchase.quote.currency)}`;
+  return isTheirs
+    ? `[BrowserNet: the owner is being asked YES or NO about your purchase ${purchase.id} (${JSON.stringify(itemOf(purchase))}${total}).]`
+    : `[BrowserNet: the owner is being asked YES or NO about something that another agent requested (${JSON.stringify(itemOf(purchase))}${total}). You cannot change that one.]`;
 }
 
 export interface News {
@@ -142,6 +173,20 @@ export const nothingFor = (search: Search, currency: string): string => `I found
 /** An agent asked for the item, and it does not hear what the owner texts apart from a yes or a no. */
 export const tellTheAgent = (agent: string): string => `${theirWords(agent, 60)} asked for this one, so tell ${theirWords(agent, 60)} what you want instead. Here, reply YES to buy it or NO to turn it down.`;
 
+export const helpWith = (name: string): string => `Text what you want in your own words, and ${name} looks for it. I send you the full price, and nothing is bought before your YES. NO turns it down, DONE ends everything that is open, STOP ends all texts from me.`;
+
+/** What follows once the owner knows that their agent did not answer. */
+const AFTER_TROUBLE = {
+  /** BrowserNet answers by its own rules. */
+  rules: " I answer this one myself, and I only know simple words.",
+  /** Nobody can answer it now. */
+  again: " Text me again what you want.",
+  /** The agent had already found something, and the owner is about to be asked about it. */
+  found: "",
+} as const;
+
+export const helperTrouble = (name: string, reason: string, then: keyof typeof AFTER_TROUBLE): string => `${name} did not answer. ${reason}${AFTER_TROUBLE[then]}`;
+
 export const SAY = {
   help: "Text me what you want, such as: quiet wireless keyboard under $70. I send you one item with its full price. YES buys it, NO shows the next one, CHEAPER looks for a lower price, DONE ends the search. You can also say more about it, such as: in blue. I only buy after your YES.",
   unclear: "I only understand plain answers. Reply YES to buy it, NO to see the next one or CHEAPER for a lower price, or text a full new search such as: quiet wireless keyboard under $70.",
@@ -161,6 +206,7 @@ export const SAY = {
   expired: "Time ran out on that offer, so nothing was bought. Text me again if you still want it.",
   noPrice: "I could not get a final price for any of these. Try other words, or try again later.",
   tooMany: "That is a lot of prices for one hour. Try again a little later.",
+  onlyText: "I can only read words. Please type it.",
   cardNumber: "Please never text a card number. I removed it, and I never need one: you pay on the store's own page.",
   trouble: "Something went wrong on my side. Look in your console to see where things stand.",
 } as const;
