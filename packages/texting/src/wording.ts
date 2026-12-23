@@ -142,7 +142,7 @@ export const otherHoldContext = (purchase: Purchase, picker: string | null): str
 export const accountContext = (isConnected: boolean, linkMinutes: number | null): string =>
   isConnected
     ? "[BrowserNet: the owner's Shop account is connected.]"
-    : `[BrowserNet: the owner's Shop account is not connected. ${linkMinutes === null ? "No link is open. They get one when they text LINK." : `They were texted a link to Shop's own page, with a code that Shop shows there too. It works for ${linkMinutes} more minutes, and they get a new one when they text LINK.`}]`;
+    : `[BrowserNet: the owner's Shop account is not connected. ${linkMinutes === null ? "No link is open. When you pick something that needs the account, they are texted one right after your answer, without asking for it. At other times they get one when they text LINK." : `They were texted a link to Shop's own page, with a code that Shop shows there too. It works for ${linkMinutes} more minutes, and they get a new one when they text LINK.`}]`;
 export const pricingContext = (id: string): string => `[BrowserNet: the price of your purchase ${id} is still being worked out. The owner is asked about it next, so do not request it again.]`;
 
 export interface LinkContext {
