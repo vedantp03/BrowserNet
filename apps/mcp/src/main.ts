@@ -12,7 +12,7 @@ const EnvironmentSchema = z.object({
 
 const environment = EnvironmentSchema.safeParse(process.env);
 if (!environment.success) {
-  say("Set BROWSERNET_API_URL, normally http://localhost:4100, and BROWSERNET_AGENT_KEY, which is agentKey in .data/credentials.json once the API has run.");
+  say("Set BROWSERNET_API_URL, normally http://127.0.0.1:4100, and BROWSERNET_AGENT_KEY, which is agentKey in .data/credentials.json once the API has run.");
   process.exit(1);
 }
 

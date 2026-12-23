@@ -195,9 +195,9 @@ export async function openAgentRegistry({ file, clock = Date.now }: { file: Secr
 
     async adoptKey(id, name, key) {
       const known = state.agents.find((agent) => agent.id === id);
-      if (known?.keyHash === hashOf(key)) return;
+      if (known?.keyHash === hashOf(key) && known.name === name) return;
       if (known === undefined) addAgent({ id, name, via: "key", keyHash: hashOf(key) });
-      else known.keyHash = hashOf(key);
+      else Object.assign(known, { name, keyHash: hashOf(key) });
       await commit();
     },
 

@@ -36,6 +36,8 @@ export function purchase(overrides: Partial<Purchase> = {}): Purchase {
     state: "awaiting_approval",
     request: { merchantId: "sandbox-store", sku: "BN-OK", quantity: 1, maxTotal: 6000, reason: "The owner asked for it" },
     merchantName: "Sandbox Store",
+    hold: null,
+    listing: null,
     quote: QUOTE,
     payer: "browsernet",
     quoteHash: "c".repeat(64),

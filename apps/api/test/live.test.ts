@@ -1,4 +1,4 @@
-import { AppInfoSchema, AuditEventSchema, ProductPageSchema, type Purchase, PurchaseSchema, type PurchaseState, StoreAccountStatusSchema, TextConversationSchema } from "@browsernet/contracts";
+import { AppInfoSchema, AuditEventSchema, ProductPageSchema, type Purchase, PurchaseSchema, type PurchaseState, Secret, StoreAccountStatusSchema, TextConversationSchema } from "@browsernet/contracts";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { ADDRESS, FakeShop, KEY, STORE, TOKEN, VARIANT } from "../../../packages/shop/test/fake-shop.ts";
@@ -68,8 +68,6 @@ describe("real stores", () => {
   it("lets the owner say which order it was when the checkout is gone and two of them fit", async () => {
     const { shop, call, get, leaves, ask } = await open();
     const quoted = await ask();
-    await call("owner", "POST", `/v1/purchases/${quoted.id}/approve`, { quoteHash: quoted.quoteHash });
-    await leaves(quoted.id, ["awaiting_approval", "approved", "paying"]);
     const inHistory = (number: string) => ({
       id: number,
       label: `#${number}`,
@@ -80,11 +78,17 @@ describe("real stores", () => {
       totals: [{ type: "total", amount: 1_821 }],
       line_items: [{ item: { title: "Merino Wool Socks" }, quantity: { total: 1, fulfilled: 0 } }],
     });
+    // Before anybody looks, because Shop may only be asked again a minute later.
     shop.orders = [inHistory("9001"), inHistory("9002")];
-    shop.checkout = {};
+    await call("owner", "POST", `/v1/purchases/${quoted.id}/approve`, { quoteHash: quoted.quoteHash });
+    await leaves(quoted.id, ["awaiting_approval", "approved", "paying"]);
+    shop.checkouts.clear();
     await vi.waitFor(async () => {
       await call("owner", "POST", `/v1/purchases/${quoted.id}/check`);
-      expect((await get("owner", quoted.id)).candidates).toHaveLength(2);
+      const found = await get("owner", quoted.id);
+      expect(found.candidates).toHaveLength(2);
+      // A look that began before the checkout was gone can still find the orders.
+      expect(found.handoff?.reason).toBe("CHECKOUT_OVER");
     }, 10_000);
     expect(await get("agent", quoted.id)).toMatchObject({ state: "handed_off", handoff: { reason: "CHECKOUT_OVER" }, candidates: [] });
     const { candidates } = await get("owner", quoted.id);
@@ -121,6 +125,27 @@ describe("real stores", () => {
     expect(shop.received.map(({ tool }) => tool)).not.toContain("complete_checkout");
   });
 
+  it("texts a link for Shop when it is not connected, and goes on with the same item once the owner has used it", async () => {
+    const { shop, call } = await open({ playMoney: true, signedIn: false, shopRegistration: { clientId: "browsernet", clientSecret: new Secret("registration-secret") } });
+    const texts = async (): Promise<string[]> => TextConversationSchema.parse((await call("owner", "GET", "/v1/texts")).body).messages.map(({ text }) => text);
+    const text = (words: string) => call("owner", "POST", "/v1/texts", { text: words });
+    await text("wool socks under $30");
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toContain("Connect it here:\nhttps://accounts.shop.app/device?user_code=ABCD-EFGH\nOnly allow it if Shop shows the code ABCD-EFGH."), 10_000);
+    // Nothing is opened at a store before it is known where to deliver.
+    expect(shop.received.map(({ tool }) => tool)).not.toContain("create_checkout");
+    shop.device = "approved";
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toContain("Buy it?"), 10_000);
+    expect((await texts()).at(-2)).toMatch(/^Shop is connected\. It ends the connection in (?:59|60) minutes/);
+    expect((await texts()).at(-1)).toContain(`To Sam Lee, ${ADDRESS.street_address}`);
+    // One that comes this fast could still be about Shop.
+    await text("YES");
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toContain("reply YES again to buy Merino Wool Socks"), 10_000);
+    await text("YES");
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toMatch(/^Done with play money: Merino Wool Socks/), 10_000);
+    const all = JSON.stringify([await texts(), (await call("owner", "GET", "/v1/purchases")).body]);
+    for (const secret of ["device-secret", TOKEN, "registration-secret"]) expect(all).not.toContain(secret);
+  });
+
   it.each([
     ["TOTAL_MISMATCH", (checkout: Record<string, unknown>) => ({ ...checkout, totals: [{ type: "subtotal", amount: 999 }, { type: "fulfillment", amount: 5_000 }, { type: "total", amount: 5_999 }] })],
     ["TERMS_CHANGED", (checkout: Record<string, unknown>) => ({ ...checkout, messages: [{ type: "warning", code: "final_sale", content: "No returns on this item.", presentation: "disclosure" }] })],
@@ -141,17 +166,40 @@ describe("real stores", () => {
     expect((await call("agent", "POST", "/v1/purchases", { ...request, merchantId: "evil.example" }, "two")).status).toBe(400);
   });
 
-  it("asks for the Shop account first, and works as soon as it is connected", async () => {
-    const { shop, call, ask } = await open({ signedIn: false });
-    expect(await ask()).toMatchObject({ state: "failed", failure: { code: "ACCOUNT_NOT_READY" } });
+  it("asks for the Shop account first, and goes on by itself as soon as it is connected", async () => {
+    const { shop, call, ask, leaves } = await open({ signedIn: false });
+    const { id } = await ask();
+    expect((await call("owner", "GET", `/v1/purchases/${id}`)).body).toMatchObject({ state: "on_hold", hold: { message: expect.stringContaining("Shop account is not connected") }, merchantName: "Merinos", listing: { title: "Merino Wool Socks", price: 999, currency: "USD" }, failure: null });
+    // The owner hears of it by text as well, whichever agent it was.
+    const texts = async (): Promise<string[]> => TextConversationSchema.parse((await call("owner", "GET", "/v1/texts")).body).messages.map(({ text }) => text);
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toMatch(/ picked Merino Wool Socks, \$9\.99 before delivery and taxes\. I need your Shop account [^]*user_code=ABCD-EFGH/), 5_000);
+    expect((await call("agent", "POST", `/v1/purchases/${id}/retry`)).status).toBe(403);
 
     const status = async () => StoreAccountStatusSchema.parse((await call("owner", "GET", "/v1/store-account")).body);
-    expect((await status()).state).toBe("disconnected");
+    // Without a registration there is one kind of sign-in, so the console and the text lead to the same page.
     const connecting = await call("owner", "POST", "/v1/store-account/connect");
     expect(connecting.body).toMatchObject({ state: "connecting", signIn: { code: "ABCD-EFGH" } });
     expect(JSON.stringify(connecting.body)).not.toContain("device-secret");
     shop.device = "approved";
     await vi.waitFor(async () => expect(await status()).toMatchObject({ state: "connected", deliverTo: expect.stringContaining("Example Way") }), 5_000);
+    expect(await leaves(id, ["draft", "on_hold", "quoted"])).toMatchObject({ id, state: "awaiting_approval", hold: null });
     expect(await ask({}, "two")).toMatchObject({ state: "awaiting_approval" });
+  });
+
+  it("goes on with everything that waited for the Shop account, each with its own price", async () => {
+    const { shop, call, ask, leaves } = await open({ playMoney: true, signedIn: false });
+    const waiting = await Promise.all([ask({ quantity: 1 }, "one"), ask({ quantity: 2 }, "two")]);
+    expect(waiting.map(({ state }) => state)).toEqual(["on_hold", "on_hold"]);
+    shop.device = "approved";
+    await call("owner", "POST", "/v1/store-account/connect");
+    const quoted = await Promise.all(waiting.map(({ id }) => vi.waitFor(async () => {
+      const now = await leaves(id, ["draft", "on_hold", "quoted"]);
+      expect(now.state).toBe("awaiting_approval");
+      return now;
+    }, 10_000)));
+    expect(quoted.map(({ quote }) => quote?.totals.total)).toEqual([1_821, 2_820]);
+    await Promise.all(quoted.map(({ id, quoteHash }) => call("owner", "POST", `/v1/purchases/${id}/approve`, { quoteHash })));
+    const bought = await Promise.all(quoted.map(({ id }) => leaves(id, ["awaiting_approval", "approved", "paying", "submitted"])));
+    expect(bought).toMatchObject([{ state: "confirmed", order: { total: 1_821 } }, { state: "confirmed", order: { total: 2_820 } }]);
   });
 });

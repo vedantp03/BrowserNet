@@ -206,6 +206,19 @@ describe("wait_for_purchase", () => {
     expect(early.api.seen[1]?.url).toContain("while=draft,quoted");
   });
 
+  it("does not wait for a price that needs the owner's Shop account first, and keeps the agent from asking twice", async () => {
+    const hold = { message: "Your Shop account is not connected.", since: "2026-12-21T12:00:00.000Z" };
+    const { api, call } = await connect(() => ok(purchase({ state: "on_hold", quote: null, quoteHash: null, hold })));
+    const result = await call("wait_for_purchase", { purchase_id: "pur_1", until: "price" });
+    expect(api.seen).toHaveLength(1);
+    expect(result.data).toMatchObject({ still_waiting: false, purchase: { state: "on_hold", settled: false, failure_code: null, untrusted_merchant_data: { message: hold.message } } });
+    expect(result.text).toMatch(/has not failed\./);
+    expect(result.text).toMatch(/goes on by itself after that, so do not request it again\./);
+    // Watching it is fine, and ends once the owner has seen to it.
+    const early = await connect((request) => ok(request.url.includes("wait_ms") ? purchase({ state: "on_hold", quote: null, hold }) : purchase({ state: "draft" })));
+    expect((await early.call("wait_for_purchase", { purchase_id: "pur_1", until: "price" })).data).toMatchObject({ still_waiting: false, purchase: { state: "on_hold" } });
+  });
+
   it("stops the request to the API when the client cancels the call", async () => {
     let gone: (() => void) | undefined;
     const pollClosed = new Promise<void>((resolve) => (gone = resolve));

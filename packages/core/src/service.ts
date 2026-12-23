@@ -13,13 +13,14 @@ import {
   type FailureCode,
   type Merchant,
   type Order,
-  type Payer,
   type Purchase,
   type PurchaseService,
   type PurchaseState,
   type RouteAdapter,
   type RouteKind,
+  type StoreAccount,
   type WalletAdapter,
+  untilAborted,
 } from "@browsernet/contracts";
 import { z } from "zod";
 import { runBounded, sleep } from "./async.ts";
@@ -31,7 +32,7 @@ import { createKernel, isIn } from "./kernel.ts";
 import { summarize } from "./metrics.ts";
 import { failed, ordered } from "./outcomes.ts";
 import { allowsMerchant, DAY_MS, overCap, validatePolicy, type OwnerPolicy } from "./policy.ts";
-import { quoteDraft } from "./quoter.ts";
+import { leaveHold, quoteDraft } from "./quoter.ts";
 import { lookOnce, reconcile, watch } from "./reconciler.ts";
 import { AgentLimitError, type PurchaseRow, type Store } from "./store.ts";
 import { cleanText, describeError, hasCardNumber } from "./text.ts";
@@ -44,6 +45,8 @@ export interface PurchaseServiceDeps {
   findMerchant?: (id: string) => Merchant | null;
   routes: Partial<Record<RouteKind, RouteAdapter>>;
   wallet: WalletAdapter;
+  /** The account that the stores learn the owner's address from. A purchase waits while it is not ready. */
+  account?: Pick<StoreAccount, "status" | "onChange"> | null;
   owner: { id: string; buyer: Buyer };
   policy: OwnerPolicy;
   timing?: Partial<Timing>;
@@ -87,6 +90,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
   let stopping = new AbortController();
   let starting: Promise<void> | null = null;
   let running = false;
+  let unfollowAccount: (() => void) | undefined;
   const active = new Map<string, Work>();
   const tasks = new Set<Promise<void>>();
 
@@ -153,6 +157,8 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       case "draft":
         await quoteDraft(kernel, row, stop);
         return true;
+      case "on_hold":
+        return leaveHold(kernel, row, stop);
       case "quoted":
         await kernel.persist(id, (current) => (isIn(current, "quoted") ? { to: "awaiting_approval" } : null));
         return true;
@@ -198,11 +204,34 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     }
   }
 
+  /** Every purchase that waited for the account goes on by itself. */
+  async function accountChanged(): Promise<void> {
+    if (deps.account == null) return;
+    const { signal } = stopping;
+    try {
+      if ((await untilAborted(deps.account.status(), signal)).state !== "connected") return;
+      for (const { purchase } of await store.list({ states: ["on_hold"], limit: MAX_LIST_LIMIT })) await tryAgain(purchase.id, "system");
+    } catch (error) {
+      if (!signal.aborted) kernel.report("could not go on with what waited for the account", error);
+    }
+  }
+
+  async function tryAgain(id: string, actor: "owner" | "system"): Promise<Purchase> {
+    const { row } = await kernel.advance(id, (current) => (isIn(current, "on_hold") ? { to: "draft", actor } : null));
+    wake(id);
+    return row.purchase;
+  }
+
   async function expireQuotes(): Promise<void> {
     while (!stopping.signal.aborted && !store.closed) {
       try {
         for (const id of await store.expiredQuotes(kernel.now())) {
           await kernel.advance(id, (current) => (isIn(current, "awaiting_approval") && quoteExpired(current) ? failed(quoteExpiredFailure()) : null));
+        }
+        for (const id of await store.oldHolds(new Date(clock().getTime() - timing.holdTtlMs).toISOString())) {
+          await kernel.advance(id, (current) =>
+            isIn(current, "on_hold") ? failed({ code: "ACCOUNT_NOT_READY", message: current.purchase.hold?.message ?? "Your account was not ready in time." }) : null,
+          );
         }
       } catch (error) {
         kernel.report("could not expire old quotes", error);
@@ -244,19 +273,19 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
 
   /**
    * What an agent may see: nothing about other agents' purchases or the owner's other orders, and neither
-   * the owner's address nor a link that would open the checkout, the order or the parcel that the owner paid for.
+   * the owner's address nor a link that would open the checkout, the order or the parcel. That
+   * holds for play money too, because its checkouts are at real stores and carry the owner's real address.
    * How often a merchant cancels counts everybody's orders, because it says something about the merchant only.
    */
   function shownTo(actor: Actor, purchase: Purchase): Purchase {
     if (actor.kind === "owner") return purchase;
     const cautions = purchase.cautions.filter((caution) => caution.code !== "SIMILAR_PURCHASE" || caution.agentId === actor.id);
-    if (purchase.payer !== "owner") return { ...purchase, cautions, review: null, candidates: [] };
     return {
       ...purchase,
       cautions,
       review: null,
       candidates: [],
-      order: purchase.order === null ? null : orderShownTo(actor, purchase.payer, purchase.order),
+      order: purchase.order === null ? null : orderShownTo(actor, purchase.order),
       handoff: purchase.handoff === null ? null : withoutLink(purchase.handoff),
       failure: purchase.failure === null ? null : failureShown(purchase.failure),
     };
@@ -272,8 +301,8 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     return rest;
   }
 
-  function orderShownTo(actor: Actor, payer: Payer, order: Order): Order {
-    if (actor.kind === "owner" || payer !== "owner") return order;
+  function orderShownTo(actor: Actor, order: Order): Order {
+    if (actor.kind === "owner") return order;
     const { shipment, ...rest } = order;
     const { trackingUrl: _, ...parcel } = shipment ?? {};
     return { ...rest, permalinkUrl: new URL(order.permalinkUrl).origin, ...(shipment === undefined ? {} : { shipment: { ...parcel, status: shipment.status } }) };
@@ -299,6 +328,10 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     async start() {
       starting ??= (async () => {
         stopping = new AbortController();
+        // Before the look at what is on hold, so that a change in between is not missed.
+        unfollowAccount ??= deps.account?.onChange(() => {
+          if (running) track(accountChanged());
+        });
         await recover();
       })();
       try {
@@ -306,6 +339,8 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       } catch (error) {
         starting = null;
         running = false;
+        unfollowAccount?.();
+        unfollowAccount = undefined;
         throw error;
       }
     },
@@ -316,6 +351,8 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       await starting?.catch(() => undefined);
       starting = null;
       running = false;
+      unfollowAccount?.();
+      unfollowAccount = undefined;
       while (tasks.size > 0) await Promise.allSettled(tasks);
     },
 
@@ -344,6 +381,8 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         request: { ...parsed.data, reason },
         merchantName: merchant.name,
         payer: merchant.payer,
+        hold: null,
+        listing: null,
         quote: null,
         quoteHash: null,
         approval: null,
@@ -391,6 +430,12 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         ...(states.data === undefined ? {} : { states: [...new Set(states.data)] }),
       });
       return rows.map((row) => shownTo(actor, row.purchase));
+    },
+
+    async retry(actor, id) {
+      requireOwner(actor);
+      await visible(actor, id);
+      return tryAgain(id, "owner");
     },
 
     async approve(actor, id, approvedHash) {
@@ -480,7 +525,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       return {
         purchaseId: purchase.id,
         merchantName: purchase.merchantName,
-        order: orderShownTo(actor, purchase.payer, order),
+        order: orderShownTo(actor, order),
         lines: quote.lines,
         totals: quote.totals,
         currency: quote.currency,

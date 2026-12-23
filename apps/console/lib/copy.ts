@@ -21,6 +21,11 @@ export const STATE_COPY: Readonly<Record<PurchaseState, StateCopy>> = {
     sentence: "BrowserNet is asking the merchant for the exact price. Nothing can be paid yet.",
     tone: "working",
   },
+  on_hold: {
+    label: "Needs you",
+    sentence: "The store needs to know where to send this before it can name a price. BrowserNet takes that from your Shop account.",
+    tone: "attention",
+  },
   quoted: {
     label: "Checking the quote",
     sentence: "The merchant gave a price, and BrowserNet is checking it against your limits.",
@@ -78,7 +83,7 @@ const OWNER_PAYS: Partial<Record<PurchaseState, string>> = {
   awaiting_approval: "Approving does not pay. BrowserNet checks the store's live checkout first, and then you pay on the store's own page.",
   approved: "You approved this total. BrowserNet is checking the store's live checkout before it sends you there to pay.",
   paying: "BrowserNet is comparing the store's live checkout with what you approved. Nothing has been paid.",
-  confirmed: "The store has your order. BrowserNet keeps asking about it for 30 days, because stores sometimes cancel later.",
+  confirmed: "The store has your order. While your Shop account is connected, BrowserNet keeps asking about it for 30 days, because stores sometimes cancel later.",
 };
 
 export function stateSentence({ state, payer, payableSince = null }: Pick<Purchase, "state" | "payer"> & Partial<Pick<Purchase, "payableSince">>): string {

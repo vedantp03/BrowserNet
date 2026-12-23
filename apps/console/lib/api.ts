@@ -65,6 +65,7 @@ export interface OwnerApi {
   claim(id: string, orderId: string): Promise<ApiResult<Purchase>>;
   /** Looks at the store right away instead of at the next turn. */
   check(id: string): Promise<ApiResult<Purchase>>;
+  retry(id: string): Promise<ApiResult<Purchase>>;
 
   info(): Promise<ApiResult<AppInfo>>;
   storeAccount(): Promise<ApiResult<StoreAccountStatus>>;
@@ -155,6 +156,7 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
     cancel: (id) => call(PurchaseSchema, `${purchasePath(id)}/cancel`, { timeoutMs: cancelTimeoutMs }),
     claim: (id, orderId) => call(PurchaseSchema, `${purchasePath(id)}/claim`, { body: { orderId } }),
     check: (id) => call(PurchaseSchema, `${purchasePath(id)}/check`, {}),
+    retry: (id) => call(PurchaseSchema, `${purchasePath(id)}/retry`, {}),
 
     info: () => call(AppInfoSchema, "/v1/app"),
     storeAccount: () => call(StoreAccountStatusSchema, "/v1/store-account"),

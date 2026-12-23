@@ -1,9 +1,9 @@
 import { PURCHASE_STATES, type Purchase } from "@browsernet/contracts";
 import { describe, expect, it } from "vitest";
 import { stateSentence } from "../lib/copy.ts";
-import { cautionCopy, connectionsVersion, explanation, FINISHED_STATES, groupOpen, headline, inProgress, itemSummary, mayChange, OPEN_STATES, paymentFact, splitCancelled, versionOf } from "../lib/purchases.ts";
+import { cautionCopy, connectionsVersion, explanation, FINISHED_STATES, groupOpen, headline, inProgress, itemSummary, listVersion, mayChange, OPEN_STATES, paymentFact, splitCancelled, textsVersion, versionOf } from "../lib/purchases.ts";
 import { toTimeline } from "../lib/timeline.ts";
-import { auditFor, makeAgents, makeFixtures, STORE_ACCOUNTS } from "./fixtures.ts";
+import { auditFor, makeAgents, makeFixtures, STORE_ACCOUNTS, TEXTS } from "./fixtures.ts";
 
 const NOW = Date.parse("2026-12-21T17:00:00.000Z");
 const { purchases } = makeFixtures(NOW);
@@ -25,8 +25,8 @@ describe("grouping", () => {
 
   it("lists what needs the owner before what BrowserNet is doing", () => {
     const active = groupOpen(purchases).active;
-    const needsOwner = active.map((purchase) => purchase.state === "handed_off" || purchase.walletApprovalUrl !== null);
-    expect(needsOwner).toEqual([true, true, true, true, true, true, false, false, false, false]);
+    const needsOwner = active.map((purchase) => purchase.state === "handed_off" || purchase.state === "on_hold" || purchase.walletApprovalUrl !== null);
+    expect(needsOwner).toEqual([true, true, true, true, true, true, true, true, false, false, false, false]);
     expect(active.map(({ id }) => id)).toEqual(expect.arrayContaining(["pur_over", "pur_which"]));
   });
 
@@ -76,6 +76,7 @@ describe("orders after they were confirmed", () => {
   it("words what the owner should know before paying", () => {
     const similar = { code: "SIMILAR_PURCHASE", purchaseId: "pur_1", agentId: "a", at: "2026-12-20T17:00:00.000Z" } as const;
     expect(cautionCopy({ ...similar, state: "confirmed" }, "Shop").text).toMatch(/^You already bought this item here/);
+    expect(cautionCopy({ ...similar, state: "confirmed" }, "Shop", true).text).toMatch(/^You already tried this item with play money/);
     expect(cautionCopy({ ...similar, state: "handed_off" }, "Shop")).toMatchObject({ text: expect.stringMatching(/^You may already have paid/), purchaseId: "pur_1" });
     expect(cautionCopy({ code: "MERCHANT_CANCELS_ORDERS", cancelled: 2, orders: 5 }, "Shop").text).toBe("Shop cancelled 2 of the last 5 orders that BrowserNet placed there, after confirming them.");
     expect(cautionCopy({ code: "SECONDHAND" }, "Shop").text).toBe("Shop sells this item as used.");
@@ -119,6 +120,7 @@ describe("what the owner is told", () => {
   it("does not show a catalog's long ID as the item", () => {
     expect(itemSummary({ ...find("pur_store"), quote: null })).toBe("1 × item");
     expect(itemSummary({ ...find("pur_waiting"), quote: null })).toBe("1 × BN-OK");
+    expect(itemSummary(find("pur_hold"))).toBe("1 × Speckled bud vase");
   });
 
   it("never claims that nothing was paid once a payment was submitted", () => {
@@ -128,6 +130,24 @@ describe("what the owner is told", () => {
       else expect(fact).toMatch(/^A payment was submitted once/);
     }
     expect(paymentFact(find("pur_unknown"))).toContain("Nobody has confirmed");
+  });
+});
+
+describe("a purchase that waits for the Shop account", () => {
+  it("is open and first among the active ones, and is not called finished", () => {
+    const purchase = find("pur_hold");
+    expect(OPEN_STATES).toContain("on_hold");
+    expect(FINISHED_STATES).not.toContain("on_hold");
+    expect(inProgress([purchase])).toBe(true);
+    expect(headline(purchase)).toBe("Waiting for your Shop account");
+    expect(explanation(purchase)).toMatch(/from your Shop account\.$/);
+  });
+
+  it("changes the pages that ask for the account once that is connected", () => {
+    const list = [find("pur_hold")];
+    expect(listVersion(list, STORE_ACCOUNTS.disconnected)).not.toBe(listVersion(list, STORE_ACCOUNTS.connected));
+    expect(textsVersion(TEXTS, STORE_ACCOUNTS.disconnected)).not.toBe(textsVersion(TEXTS, STORE_ACCOUNTS.connected));
+    expect(textsVersion(TEXTS, null)).toBe(textsVersion(TEXTS, null));
   });
 });
 

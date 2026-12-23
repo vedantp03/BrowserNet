@@ -20,6 +20,7 @@ function cancelRemark(order: Order | null): string {
 
 function remark(purchase: Purchase): string {
   if (purchase.walletApprovalUrl !== null) return "Next step: approve it in your wallet";
+  if (purchase.state === "on_hold") return "Next step: see to your Shop account";
   if (purchase.candidates.length > 0) return "Next step: say whether an order that was found is this one";
   if (purchase.state === "handed_off" || purchase.state === "failed") return headline(purchase);
   if (purchase.state === "abandoned") return headline(purchase);

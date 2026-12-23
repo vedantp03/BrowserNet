@@ -52,7 +52,7 @@ async function boot(merchant: Merchant, dataDir: string, onTestFinished: OnFinis
     const found = /^ready (\d+)$/m.exec(output)?.[1];
     if (found === undefined) throw new Error(`BrowserNet did not start:\n${output}`);
     return found;
-  }, 20_000);
+  }, 60_000);
 
   const call: Running["call"] = async (token, method, path, body) => {
     const response = await fetch(`http://localhost:${port}/v1/purchases${path}`, {

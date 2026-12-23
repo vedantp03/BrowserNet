@@ -146,6 +146,8 @@ export async function startFake(options: FakeOptions) {
         state: "draft",
         request: wanted,
         merchantName: "Sandbox",
+        hold: null,
+        listing: null,
         quote: null,
         payer: "browsernet",
         quoteHash: null,

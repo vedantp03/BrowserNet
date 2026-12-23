@@ -147,6 +147,18 @@ const VIEWS = [
   { name: "mobile-dark", width: 375, height: 812, colorScheme: "dark" },
 ] as const;
 
+/** The narrowest phones, and a page that somebody has zoomed in on. */
+const NARROW = 320;
+
+/** What sticks out on the right, for the report. */
+const tooWide = (page: Page): Promise<string | null> =>
+  page.evaluate(() => {
+    const { scrollWidth, clientWidth } = document.documentElement;
+    if (scrollWidth <= clientWidth) return null;
+    const wide = [...document.querySelectorAll("body *")].filter((element) => element.getBoundingClientRect().right > clientWidth + 0.5);
+    return `${scrollWidth - clientWidth}px too wide: ${wide.slice(-3).map((element) => `<${element.tagName.toLowerCase()} class="${element.className}"> ${(element.textContent ?? "").slice(0, 40)}`).join(" | ")}`;
+  });
+
 /** One image per page with all four views side by side, so that a person can review them quickly. */
 async function contactSheet(browser: Browser, name: string): Promise<void> {
   const images = await Promise.all(VIEWS.map(async (view) => (await readFile(join(SHOTS, `${name}.${view.name}.png`))).toString("base64")));
@@ -169,10 +181,15 @@ async function capture(browser: Browser, origin: string, pages: Record<string, s
       await page.goto(`${origin}${path}`, { waitUntil: "load" });
       await prepare?.(page);
       await page.screenshot({ path: join(SHOTS, `${name}.${view.name}.png`), fullPage: true });
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-      if (overflow > 0) check(`${name} fits in ${view.name}`, false, `${overflow}px too wide`);
+      const overflow = await tooWide(page);
+      if (overflow !== null) check(`${name} fits in ${view.name}`, false, overflow);
       const contrast = await lowContrast(page);
       if (contrast.length > 0) check(`${name} contrast in ${view.name}`, false, contrast.join("; "));
+      if (view.name !== "mobile-light") continue;
+      await page.setViewportSize({ width: NARROW, height: view.height });
+      const narrow = await tooWide(page);
+      if (narrow !== null) check(`${name} fits in ${NARROW}px`, false, narrow);
+      await page.setViewportSize({ width: view.width, height: view.height });
     }
     await context.close();
   };
@@ -260,6 +277,7 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
     store: "/purchases/pur_store",
     topay: "/purchases/pur_topay",
     paid: "/purchases/pur_paid",
+    noaddress: "/purchases/pur_noaddress",
     play: "/purchases/pur_play",
     played: "/purchases/pur_played",
     calledoff: "/purchases/pur_calledoff",
@@ -291,7 +309,7 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   await capture(browser, app.origin, { shoplink: "/connections", textsnone: "/texts" });
   api.texts = TEXTS;
   api.account = STORE_ACCOUNTS.expired;
-  await capture(browser, app.origin, { shopexpired: "/connections", homeexpired: "/", texts: "/texts" });
+  await capture(browser, app.origin, { shopexpired: "/connections", homeexpired: "/", hold: "/purchases/pur_hold", texts: "/texts" });
   api.account = STORE_ACCOUNTS.connected;
   const phone = { owner: "the number ending in 0100", number: "+14155550199", problem: null };
   api.helpers = { ...api.helpers, chosen: "claude-code" };
@@ -467,6 +485,21 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   check("the tab's title follows, also on a page opened from the list", await titleBecomes(page, "This purchase was closed · BrowserNet"), await page.title());
   await page.goto(`${app.origin}/`);
   check("the list leads to the purchase, never past it", (await page.getByRole("heading", { name: "Ready for you to pay" }).count()) === 1 && !(await page.content()).includes(PAY_URL));
+
+  // The store has no price before it knows where to deliver, and only the owner can see to that.
+  api.account = STORE_ACCOUNTS.disconnected;
+  await page.goto(`${app.origin}/purchases/pur_hold`);
+  await page.getByRole("heading", { name: "Waiting for your Shop account" }).waitFor();
+  check("a waiting purchase leads to the account", (await page.getByRole("link", { name: "Go to Connections" }).getAttribute("href")) === "/connections");
+  check("it names the item and what the store asks for it", await page.getByText("The store lists it at $18.00, before delivery and taxes.").isVisible());
+  // Once the account is connected, connecting it is not what is missing.
+  api.account = STORE_ACCOUNTS.connected;
+  await page.goto(`${app.origin}/purchases/pur_noaddress`);
+  await page.getByText("Your Shop account has no delivery address.").waitFor();
+  check("nothing leads to a connection that is there already", (await page.getByRole("link", { name: "Go to Connections" }).count()) === 0);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await page.getByRole("heading", { name: /^Getting a price from/ }).waitFor();
+  check("trying again asks the API once", posts().filter(({ path }) => path === "/v1/purchases/pur_noaddress/retry").length === 1);
 
   // The payment page is gone, and two orders could be the one. Only the owner can say which.
   await page.goto(`${app.origin}/purchases/pur_which`);

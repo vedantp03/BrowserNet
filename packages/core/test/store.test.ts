@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import type { Purchase, PurchaseState } from "@browsernet/contracts";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,6 +21,8 @@ function draft(changes: Partial<NewPurchase> = {}): NewPurchase {
     state: "draft",
     request,
     merchantName: "Sandbox Shop",
+    hold: null,
+    listing: null,
     quote: null,
     payer: "browsernet",
     quoteHash: null,
@@ -181,6 +184,8 @@ describe("persistence and tampering", () => {
   it("creates missing parent directories and reads its data back after a reopen", async () => {
     const dataDir = join(await tempDir(), "deep", "db");
     const store = await openPgliteStore({ dataDir });
+    // Nobody else on this computer has to know what the owner buys.
+    expect((await stat(dirname(dataDir))).mode & 0o777).toBe(0o700);
     const row = await walk(store, "quoted");
     await store.close();
     await store.close();

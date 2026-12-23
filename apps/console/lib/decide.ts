@@ -10,7 +10,7 @@ export type DecisionResult =
   | { kind: "quote_changed"; quoteHash: string }
   | { kind: "refused"; message: string };
 
-type DecisionApi = Pick<OwnerApi, "approve" | "decline" | "cancel" | "check" | "claim">;
+type DecisionApi = Pick<OwnerApi, "approve" | "decline" | "cancel" | "check" | "retry" | "claim">;
 export type ApiSource = () => Promise<{ ok: true; api: DecisionApi } | { ok: false; problem: Problem }>;
 
 const ApproveForm = z.object({ purchaseId: PurchaseIdSchema, quoteHash: z.string().regex(/^[0-9a-f]{64}$/) });
@@ -62,8 +62,8 @@ export async function decline(headers: HeaderReader, form: FormData, source: Api
   return result.ok ? { kind: "done" } : { kind: "refused", message: explain(result.problem, "decline") };
 }
 
-/** For a purchase that the owner was going to pay at the store. */
-async function afterApproval(headers: HeaderReader, form: FormData, source: ApiSource, send: (api: DecisionApi, purchaseId: string) => Promise<ApiResult<unknown>>, tooLate: string): Promise<ActionResult> {
+/** For everything but the decision about a quote. */
+async function sendAction(headers: HeaderReader, form: FormData, source: ApiSource, send: (api: DecisionApi, purchaseId: string) => Promise<ApiResult<unknown>>, tooLate: string): Promise<ActionResult> {
   const refused = (message: string): ActionResult => ({ kind: "refused", message });
   if (!checkSameOrigin(headers).ok) return refused("This request did not come from the BrowserNet console, so it was refused.");
   const input = DeclineForm.safeParse({ purchaseId: form.get("purchaseId") });
@@ -79,13 +79,16 @@ async function afterApproval(headers: HeaderReader, form: FormData, source: ApiS
 const MOVED_ON = "This purchase has already moved on. Reload the page to see where it stands.";
 
 export const callOff = (headers: HeaderReader, form: FormData, source: ApiSource) =>
-  afterApproval(headers, form, source, (api, id) => api.cancel(id), "This was not called off, because the store has an order for it or it has ended. Reload the page to see which. Only the store can cancel an order.");
+  sendAction(headers, form, source, (api, id) => api.cancel(id), "This was not called off, because the store has an order for it or it has ended. Reload the page to see which. Only the store can cancel an order.");
 
-export const checkNow = (headers: HeaderReader, form: FormData, source: ApiSource) => afterApproval(headers, form, source, (api, id) => api.check(id), MOVED_ON);
+export const checkNow = (headers: HeaderReader, form: FormData, source: ApiSource) => sendAction(headers, form, source, (api, id) => api.check(id), MOVED_ON);
+
+/** The owner has seen to what a purchase waits for. */
+export const retry = (headers: HeaderReader, form: FormData, source: ApiSource) => sendAction(headers, form, source, (api, id) => api.retry(id), MOVED_ON);
 
 /** The owner says which order belongs to a purchase. */
 export async function claimOrder(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
   const orderId = OrderIdSchema.safeParse(form.get("orderId"));
   if (!orderId.success) return { kind: "refused", message: INCOMPLETE };
-  return afterApproval(headers, form, source, (api, id) => api.claim(id, orderId.data), "This order can no longer be chosen for this purchase. Reload the page to see the current ones.");
+  return sendAction(headers, form, source, (api, id) => api.claim(id, orderId.data), "This order can no longer be chosen for this purchase. Reload the page to see the current ones.");
 }

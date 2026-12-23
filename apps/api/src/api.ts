@@ -272,6 +272,13 @@ export function createApi(options: ApiOptions): FastifyInstance {
     return PurchaseSchema.parse(await service.checkNow(actorOf(request), id));
   });
 
+  app.post("/v1/purchases/:id/retry", { config: { access: "owner" } }, async (request) => {
+    const id = purchaseId(request);
+    parseInput(NoQuerySchema, request.query, "query");
+    parseInput(NoBodySchema, request.body, "body");
+    return PurchaseSchema.parse(await service.retry(actorOf(request), id));
+  });
+
   app.post("/v1/purchases/:id/claim", { config: { access: "owner" } }, async (request) => {
     const id = purchaseId(request);
     parseInput(NoQuerySchema, request.query, "query");
@@ -310,13 +317,13 @@ export function createApi(options: ApiOptions): FastifyInstance {
 
   app.get("/v1/app", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
-    const { origin } = new URL(`http://localhost:${portOf(request)}`);
+    const port = portOf(request);
     const { stdio, mode, limits, canTextPhones } = info;
     return AppInfoSchema.parse({
       mode,
       limits,
-      mcpUrl: `${origin}/mcp`,
-      stdio: { ...stdio, env: { BROWSERNET_API_URL: origin } },
+      mcpUrl: new URL("/mcp", `http://localhost:${port}`).href,
+      stdio: { ...stdio, env: { BROWSERNET_API_URL: new URL(`http://127.0.0.1:${port}`).origin } },
       hasStoreAccount: storeAccount !== null,
       canTextPhones,
     });

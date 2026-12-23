@@ -110,9 +110,9 @@ function items(lines: Line[]): Untrusted["items"] {
 }
 
 function untrustedFrom(purchase: Purchase): Untrusted | null {
-  const { quote, failure, handoff, order } = purchase;
-  if (quote === null && failure === null && handoff === null && order === null) return null;
-  const message = failure?.message ?? handoff?.message;
+  const { quote, hold, failure, handoff, order } = purchase;
+  if (quote === null && hold === null && failure === null && handoff === null && order === null) return null;
+  const message = failure?.message ?? handoff?.message ?? hold?.message;
   return {
     notice: UNTRUSTED_NOTICE,
     store: cleanText(purchase.merchantName),

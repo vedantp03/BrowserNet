@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type Caution, CheckoutHalt, type Failure, type InspectResult, type Order, type OrderCandidate, type QuoteResult, type RouteAdapter, type RouteContext } from "@browsernet/contracts";
+import { type Caution, CheckoutHalt, type Failure, type InspectResult, type Listing, type Order, type OrderCandidate, type QuoteResult, type RouteAdapter, type RouteContext } from "@browsernet/contracts";
 import { z } from "zod";
 import { conditionOf, ProductAnswerSchema } from "./catalog.ts";
 import { addressKey, amountPaid, asksMore, CheckoutSchema, deliversElsewhere, nextUpdate, observe, obstacle, paymentPage, reviewOf, UnreadableCheckout, type Checkout, type Destination } from "./checkout.ts";
@@ -10,11 +10,13 @@ import { plain, webUrl } from "./text.ts";
 
 /** What the route needs from the owner's Shop account. */
 export interface DeliveryAccount {
-  /** Undefined when the owner is not signed in. */
   /** Undefined when nobody is signed in. Throws ShopError when Shop cannot say. */
   token(): Promise<string | undefined>;
-  /** Shop no longer accepts this token. */
-  rejected(token: string): Promise<void>;
+  /**
+   * A call was refused with this token. That can be about one store only, so Shop is asked whether it still
+   * accepts the token, and the sign-in is only renewed or ended when it does not.
+   */
+  rejected(token: string, signal: AbortSignal): Promise<void>;
   /** Where orders go, or why that is not known. */
   delivery(signal: AbortSignal): Promise<{ destination: Destination } | Failure>;
 }
@@ -48,15 +50,22 @@ interface Item {
   site: string | null;
   productUrl: string | null;
   secondhand: boolean;
+  listing: Listing | null;
 }
 
-const failed = (failure: Failure): QuoteResult & { kind: "failed" } => ({ kind: "failed", failure });
+/** With the names of the store and the item once they are known, because the owner hears of some failures. */
+const failed = (failure: Failure, item: Item | null = null): QuoteResult & { kind: "failed" } => ({
+  kind: "failed",
+  failure,
+  ...(item !== null && { merchantName: item.name }),
+  ...(item?.listing != null && { listing: item.listing }),
+});
 
 /** What a failed call means for the purchase, before anything could have been paid. */
 function toFailure(error: unknown): Failure {
   if (error instanceof UnreadableCheckout) return { code: "PROTOCOL_ERROR", message: error.message };
   if (!(error instanceof ShopError)) throw error;
-  if (error.kind === "unauthorized") return { code: "ACCOUNT_NOT_READY", message: "Your Shop sign-in has ended. Connect Shop again in the BrowserNet console." };
+  if (error.kind === "unauthorized") return { code: "ACCOUNT_NOT_READY", message: "Shop has ended the connection to your account." };
   if (error.kind === "rate_limited") return { code: "MERCHANT_ERROR", message: "Shop is limiting how many checkouts BrowserNet may open. Try again in a few minutes." };
   if (error.kind === "unavailable") return { code: "MERCHANT_ERROR", message: "The store's checkout did not answer. Nothing was charged." };
   const said = error.messages.map(({ content }) => plain(content ?? "", 300)).find((text) => text !== "");
@@ -85,7 +94,7 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
       return CheckoutSchema.parse(await client.call("get_checkout", args, { signal, token }));
     } catch (error) {
       if (!(error instanceof ShopError && error.kind === "unauthorized") || token === undefined) throw error;
-      await account.rejected(token);
+      await account.rejected(token, signal);
       return CheckoutSchema.parse(await client.call("get_checkout", args, { signal }));
     }
   }
@@ -100,7 +109,15 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
     const variant = product.variants.find(({ id, seller }) => id === request.sku && seller.domain === merchant.id);
     if (variant === undefined) return { code: "OUT_OF_STOCK", message: "The store does not sell this item to your country any more." };
     if (variant.requires?.selling_plan === true) return { code: "MERCHANT_ERROR", message: "The store only sells this item as a subscription, and BrowserNet only buys things once." };
-    return { name: plain(variant.seller.name, 80) || merchant.id, site: siteHost(variant.seller.url), productUrl: webUrl(variant.url, true), secondhand: conditionOf(variant) === "secondhand" };
+    const title = plain(product.title, 200);
+    const { amount: price, currency } = variant.price;
+    return {
+      name: plain(variant.seller.name, 80) || merchant.id,
+      site: siteHost(variant.seller.url),
+      productUrl: webUrl(variant.url, true),
+      secondhand: conditionOf(variant) === "secondhand",
+      listing: title === "" ? null : { title, price, currency },
+    };
   }
 
   async function openCheckout(ctx: RouteContext, destination: Destination, token: string | undefined): Promise<Checkout> {
@@ -139,7 +156,7 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
       const answer = await client.call("search_orders", { orders: { query: query.slice(0, 200), filters: { status: "all", date: { from } }, pagination: { limit: 10 } } }, { signal, token });
       return OrderSearchSchema.parse(answer).orders;
     } catch (error) {
-      if (error instanceof ShopError && error.kind === "unauthorized") await account.rejected(token);
+      if (error instanceof ShopError && error.kind === "unauthorized") await account.rejected(token, signal);
       signal.throwIfAborted();
       return null;
     }
@@ -183,64 +200,89 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
     return true;
   }
 
+  /** Names the item, and nobody should have to see to their account for one that is not for sale. */
+  async function notReady(ctx: RouteContext, failure: Failure): Promise<QuoteResult> {
+    const found = await describeItem(ctx).catch((error: unknown) => {
+      if (error instanceof z.ZodError || (error instanceof ShopError && error.kind !== "refused")) return null;
+      throw error;
+    });
+    return found !== null && "code" in found ? failed(found) : failed(failure, found);
+  }
+
+  async function quote(ctx: RouteContext, isRetry = false): Promise<QuoteResult> {
+    const { merchant, signal } = ctx;
+    let token: string | undefined;
+    let item: Item | null = null;
+    try {
+      const delivery = await account.delivery(signal);
+      if ("code" in delivery) return delivery.code === "ACCOUNT_NOT_READY" ? await notReady(ctx, delivery) : failed(delivery);
+      const found = await describeItem(ctx);
+      if ("code" in found) return failed(found);
+      item = found;
+      const deliverTo = addressKey(delivery.destination);
+      if (deliverTo === null) return failed({ code: "ACCOUNT_NOT_READY", message: "Your address in Shop has no street. Complete it in Shop." }, item);
+      token = await account.token();
+      const checkout = await openCheckout(ctx, delivery.destination, token);
+      const problem = obstacle(checkout);
+      if (problem !== null) return failed(problem, item);
+      if (deliversElsewhere(checkout, deliverTo)) return failed({ code: "MERCHANT_ERROR", message: "The store's checkout would deliver to another address than yours." }, item);
+      const { lines, totals, currency } = observe(checkout, merchant.origin);
+      const now = clock();
+      const state: State = {
+        checkoutId: checkout.id,
+        shop: merchant.id,
+        site: item.site,
+        storeName: item.name,
+        title: lines[0]?.title ?? "",
+        quantity: ctx.request.quantity,
+        total: totals.total,
+        currency,
+        deliverTo,
+        openedAt: new Date(now).toISOString(),
+      };
+      if (paymentPage(checkout, hostsOf(state)) === null) return failed({ code: "PROTOCOL_ERROR", message: "The store gave no payment page that BrowserNet knows to be the store's or Shop's." }, item);
+      return {
+        kind: "quoted",
+        quote: {
+          merchantId: merchant.id,
+          merchantOrigin: merchant.origin,
+          route: "shop",
+          lines,
+          totals,
+          currency,
+          quotedAt: new Date(now).toISOString(),
+          expiresAt: new Date(Math.max(Date.parse(checkout.expires_at ?? "") || now + 6 * 60 * 60_000, now)).toISOString(),
+        },
+        routeState: state,
+        merchantName: item.name,
+        review: reviewOf(checkout, item.productUrl),
+        cautions: [...cautionsFor(checkout), ...(item.secondhand ? [{ code: "SECONDHAND" } as const] : [])],
+      };
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof z.ZodError) return failed({ code: "PROTOCOL_ERROR", message: "The store's checkout could not be read." }, item);
+      if (error instanceof ShopError && error.kind === "unauthorized" && token !== undefined) {
+        try {
+          await account.rejected(token, signal);
+          const next = await account.token();
+          // A connection that can be renewed has a new token by now, and the owner need not hear of it.
+          if (next !== undefined && next !== token && !isRetry) return quote(ctx, true);
+          // Shop is fine with the sign-in, so connecting it again would not help.
+          if (next !== undefined) return failed({ code: "MERCHANT_ERROR", message: "This store did not accept your Shop sign-in, although Shop does." }, item);
+        } catch (problem) {
+          signal.throwIfAborted();
+          if (!(problem instanceof ShopError)) throw problem;
+          return failed(toFailure(problem), item);
+        }
+      }
+      return failed(toFailure(error), item);
+    }
+  }
+
   return {
     route: "shop",
     inspectEvery: { checkoutMs: 15_000, orderMs: SEARCH_GAP_MS },
-
-    async quote(ctx) {
-      const { merchant, signal } = ctx;
-      let token: string | undefined;
-      try {
-        const delivery = await account.delivery(signal);
-        if ("code" in delivery) return failed(delivery);
-        const deliverTo = addressKey(delivery.destination);
-        if (deliverTo === null) return failed({ code: "ACCOUNT_NOT_READY", message: "Your address in Shop has no street. Complete it in Shop." });
-        const item = await describeItem(ctx);
-        if ("code" in item) return failed(item);
-        token = await account.token();
-        const checkout = await openCheckout(ctx, delivery.destination, token);
-        const problem = obstacle(checkout);
-        if (problem !== null) return failed(problem);
-        if (deliversElsewhere(checkout, deliverTo)) return failed({ code: "MERCHANT_ERROR", message: "The store's checkout would deliver to another address than yours." });
-        const { lines, totals, currency } = observe(checkout, merchant.origin);
-        const now = clock();
-        const state: State = {
-          checkoutId: checkout.id,
-          shop: merchant.id,
-          site: item.site,
-          storeName: item.name,
-          title: lines[0]?.title ?? "",
-          quantity: ctx.request.quantity,
-          total: totals.total,
-          currency,
-          deliverTo,
-          openedAt: new Date(now).toISOString(),
-        };
-        if (paymentPage(checkout, hostsOf(state)) === null) return failed({ code: "PROTOCOL_ERROR", message: "The store gave no payment page that BrowserNet knows to be the store's or Shop's." });
-        return {
-          kind: "quoted",
-          quote: {
-            merchantId: merchant.id,
-            merchantOrigin: merchant.origin,
-            route: "shop",
-            lines,
-            totals,
-            currency,
-            quotedAt: new Date(now).toISOString(),
-            expiresAt: new Date(Math.max(Date.parse(checkout.expires_at ?? "") || now + 6 * 60 * 60_000, now)).toISOString(),
-          },
-          routeState: state,
-          merchantName: item.name,
-          review: reviewOf(checkout, item.productUrl),
-          cautions: [...cautionsFor(checkout), ...(item.secondhand ? [{ code: "SECONDHAND" } as const] : [])],
-        };
-      } catch (error) {
-        signal.throwIfAborted();
-        if (error instanceof z.ZodError) return failed({ code: "PROTOCOL_ERROR", message: "The store's checkout could not be read." });
-        if (error instanceof ShopError && error.kind === "unauthorized" && token !== undefined) await account.rejected(token);
-        return failed(toFailure(error));
-      }
-    },
+    quote: (ctx) => quote(ctx),
 
     async execute(ctx, _quote, routeState, hooks) {
       const { merchant, signal } = ctx;

@@ -22,14 +22,14 @@ export default async function TextsPage() {
   const needsShop = account.ok && account.data !== null && account.data.state !== "connected";
   return (
     <>
-      <LiveRefresh version={textsVersion(texts.data)} active watching source="/live?texts" />
+      <LiveRefresh version={textsVersion(texts.data, account.ok ? account.data : null)} active watching source="/live?texts" />
       <header className="page-head">
         <h1>Texts</h1>
         <p className="lede">Text what you want. BrowserNet answers with one item and its full price. Nothing is bought without your YES.</p>
       </header>
       {needsShop && (
         <p className="callout notice">
-          Connect your Shop account first, so that stores know where to deliver. <Link href="/connections">Go to Connections</Link>
+          Your Shop account is not connected. Text LINK and you get a link for it here, or do it now. <Link href="/connections">Go to Connections</Link>
         </p>
       )}
       <TextThread conversation={texts.data} />

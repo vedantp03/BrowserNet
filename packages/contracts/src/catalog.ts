@@ -112,11 +112,21 @@ export const SignInAnswerSchema = z.union([
 export type SignInAnswer = z.infer<typeof SignInAnswerSchema>;
 
 /** The owner's account at a shopping platform. It supplies the delivery address and the order history. */
+/** `link_ended` when a sign-in for any device is over and led to no connection, unless a new one took its place. */
+export type StoreAccountEvent = "connected" | "disconnected" | "link_ended";
+
 export interface StoreAccount {
   status(): Promise<StoreAccountStatus>;
-  /** Starts a sign-in and returns at once. Only the owner can finish it, on the platform's own page. */
-  connect(): Promise<StoreAccountStatus>;
+  /**
+   * Starts a sign-in and returns at once. Only the owner can finish it, on the platform's own page. That page
+   * may only work on the computer that BrowserNet runs on. With `onAnyDevice` it also works on the owner's
+   * phone, and the platform may end such a connection sooner. A sign-in that is still open is returned again,
+   * unless the owner wants a new one because that one is of no use to them.
+   */
+  connect(options?: { onAnyDevice: boolean; isNew?: boolean }): Promise<StoreAccountStatus>;
   /** Ends a sign-in that sends the owner back here. An answer to any other sign-in changes nothing. */
   finish(answer: SignInAnswer): Promise<StoreAccountStatus>;
   disconnect(): Promise<StoreAccountStatus>;
+  /** Calls back after each of these. The status then says more. Returns how to stop it. */
+  onChange(listener: (event: StoreAccountEvent) => void): () => void;
 }

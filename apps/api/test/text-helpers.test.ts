@@ -105,6 +105,9 @@ describe("Claude Code", () => {
     expect(play).toContain("play money at real stores");
     expect(real).not.toMatch(/practice|play money/);
     expect(real).toContain("50000 ($500.00)");
+    // There is nothing to pay in the other two.
+    expect(real).toContain("payment link");
+    for (const other of [practice, play]) expect(other).not.toContain("payment link");
   });
 
   it("starts over when the conversation is gone", async () => {

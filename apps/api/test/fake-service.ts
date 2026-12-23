@@ -36,6 +36,8 @@ export const PURCHASE: Purchase = {
   state: "awaiting_approval",
   request: REQUEST,
   merchantName: "Sandbox Store",
+  hold: null,
+  listing: null,
   quote: QUOTE,
   payer: "browsernet",
   quoteHash: QUOTE_HASH,
@@ -162,6 +164,10 @@ export function createFakeService(): FakeService {
     },
     async cancel(actor, id) {
       record("cancel", actor, id);
+      return current();
+    },
+    async retry(actor, id) {
+      record("retry", actor, id);
       return current();
     },
     async claimOrder(actor, id, orderId) {

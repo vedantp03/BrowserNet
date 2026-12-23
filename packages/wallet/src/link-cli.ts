@@ -11,13 +11,18 @@ export interface CommandResult {
   stdout: string;
 }
 
+/** What BrowserNet is set up with, by the start of the name. Some of it is secret, and Link has no use for any of it. */
+const OWN_SETTINGS = /^(?:BROWSERNET|SHOP|PHOTON)_/i;
+
 /** Runs a program from an argument array. Implementations must not use a shell or log the output. */
 export type CommandRunner = (file: string, args: readonly string[], options: CommandOptions) => Promise<CommandResult>;
 
 export const runCommand: CommandRunner = (file, args, { timeoutMs, maxOutputBytes }) =>
   new Promise((resolve, reject) => {
     // stderr is discarded by the kernel, so nothing the CLI prints there can enter this process.
-    const child = spawn(file, [...args], { shell: false, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    const env = { ...process.env };
+    for (const name of Object.keys(env)) if (OWN_SETTINGS.test(name)) delete env[name];
+    const child = spawn(file, [...args], { env, shell: false, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     const chunks: Buffer[] = [];
     let size = 0;
     let stopped: string | null = null;

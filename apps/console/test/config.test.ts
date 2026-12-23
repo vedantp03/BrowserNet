@@ -30,7 +30,7 @@ describe("loadConfig", () => {
     for (const from of [consoleDir, root]) {
       const loaded = await loadConfig({}, from);
       if (!loaded.ok) throw new Error(loaded.problem.kind);
-      expect(loaded.config.apiUrl).toBe("http://localhost:4100");
+      expect(loaded.config.apiUrl).toBe("http://127.0.0.1:4100");
       expect(loaded.config.ownerToken.reveal()).toBe(TOKEN);
     }
   });
@@ -39,8 +39,17 @@ describe("loadConfig", () => {
     await writeCredentials(good);
     const loaded = await loadConfig({ BROWSERNET_API_URL: "http://localhost:4555/", BROWSERNET_OWNER_TOKEN: "from-env" }, consoleDir);
     if (!loaded.ok) throw new Error(loaded.problem.kind);
-    expect(loaded.config.apiUrl).toBe("http://localhost:4555");
+    expect(loaded.config.apiUrl).toBe("http://127.0.0.1:4555");
     expect(loaded.config.ownerToken.reveal()).toBe("from-env");
+  });
+
+  it.each([
+    ["http://localhost", "http://127.0.0.1"],
+    ["HTTP://LocalHost:4100/", "http://127.0.0.1:4100"],
+    ["https://localhost.example", "https://localhost.example"],
+  ])("never looks up a name that another program could answer to: %s", async (url, expected) => {
+    const loaded = await loadConfig({ BROWSERNET_API_URL: url, BROWSERNET_OWNER_TOKEN: "t" }, consoleDir);
+    expect(loaded).toMatchObject({ ok: true, config: { apiUrl: expected } });
   });
 
   it("reads the file it was told to read, and no other", async () => {

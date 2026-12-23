@@ -1,7 +1,7 @@
 import type { Caution, InspectResult, Merchant, ObservedCheckout, Order, OrderCandidate, Purchase, PurchaseRequest, PurchaseService, Quote, QuoteResult, Review, RouteContext } from "@browsernet/contracts";
 import { MerchantSchema } from "@browsernet/contracts";
 import { afterEach, describe, expect, it } from "vitest";
-import { agent, ask, auditOf, cleanUp, eventually, FakeRoute, harness, orderFor, otherAgent, owner, reach, request, totals, type Execute, type Harness, type HarnessOptions } from "./fakes.ts";
+import { agent, ask, auditOf, cleanUp, eventually, FakeRoute, harness, merchant, orderFor, otherAgent, owner, reach, request, totals, type Execute, type Harness, type HarnessOptions } from "./fakes.ts";
 
 afterEach(cleanUp);
 
@@ -255,6 +255,18 @@ describe("what an agent sees of it", () => {
     await reach(refused.service, failedId, "failed");
     expect((await refused.service.getPurchase(agent, failedId)).failure).toEqual({ code: "MERCHANT_ERROR", message: "The store refused." });
     expect((await refused.service.getPurchase(owner, failedId)).failure?.observed).toContain("Main St");
+  });
+});
+
+describe("play money at a real store", () => {
+  it("hides from agents what the real checkout says, as it does where the owner pays", async () => {
+    const failure = { code: "MERCHANT_ERROR", message: "The store refused.", observed: "No delivery to 1 Main St", continueUrl: `${MerchantSchema.parse(merchant).origin}/cart/c/abc?key=opens-the-checkout` } as const;
+    const { service } = await harness({ script: { quote: () => ({ kind: "failed", failure }) } });
+    const { id, payer } = await ask(service);
+    expect(payer).toBe("browsernet");
+    await reach(service, id, "failed");
+    expect((await service.getPurchase(agent, id)).failure).toEqual({ code: "MERCHANT_ERROR", message: "The store refused." });
+    expect((await service.getPurchase(owner, id)).failure).toEqual(failure);
   });
 });
 

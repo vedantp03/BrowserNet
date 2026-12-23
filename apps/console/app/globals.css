@@ -224,13 +224,15 @@ h2 {
 
 .mark {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 0.5rem;
   font-weight: 600;
 }
 
+/* Beside the first line, also where the words take two. */
 .mark svg {
   flex: none;
+  margin-top: calc((1lh - 14px) / 2);
 }
 
 .mark-asks {
@@ -875,6 +877,8 @@ dd > .external:not(.button) {
   position: relative;
   display: grid;
   grid-template-columns: 13rem minmax(0, 1fr) auto;
+  /* The date stays right under the amount, however long the middle is. */
+  grid-template-rows: auto 1fr;
   column-gap: 1.5rem;
   padding: 0.875rem 0;
   border-bottom: 1px solid var(--rule);
@@ -930,6 +934,7 @@ dd > .external:not(.button) {
 /* Rows that are not links as a whole, because each has its own button. */
 .ledger-plain li {
   grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: none;
   align-items: center;
 }
 
@@ -1014,6 +1019,8 @@ dd > .external:not(.button) {
   nav {
     order: 1;
     flex-basis: 100%;
+    /* 1.25rem wherever there is room for it. All four links have to fit next to each other at 320px. */
+    column-gap: min(1.25rem, 5vw);
   }
 
   nav a {
@@ -1065,6 +1072,7 @@ dd > .external:not(.button) {
 
   .ledger:not(.ledger-plain) li {
     grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: none;
   }
 
   .ledger .mark {

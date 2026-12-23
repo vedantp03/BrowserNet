@@ -18,10 +18,13 @@ export type ConfigProblem =
 
 export type ConfigResult = { ok: true; config: ConsoleConfig } | { ok: false; problem: ConfigProblem };
 
-/** The token travels to this address, so it must be HTTPS or on this machine. */
+/**
+ * The token travels to this address, so it must be HTTPS or on this machine. There, the API is at 127.0.0.1.
+ * The name localhost could also lead to another program, which listens at [::1].
+ */
 const ApiUrlSchema = z
   .string()
-  .transform((value) => value.replace(/\/$/, ""))
+  .transform((value) => value.replace(/\/$/, "").replace(/^http:\/\/localhost(?=:\d+$|$)/i, "http://127.0.0.1"))
   .pipe(OriginSchema);
 
 const TokenSchema = z.string().regex(/^[\x21-\x7e]+$/);

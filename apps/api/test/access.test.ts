@@ -26,6 +26,7 @@ const ROUTES: Route[] = [
   { method: "GET", pattern: "/v1/purchases/:id/receipt", path: "/v1/purchases/pur_1/receipt", agent: 200, owner: 200 },
   { method: "GET", pattern: "/v1/purchases/:id/audit", path: "/v1/purchases/pur_1/audit", agent: 403, owner: 200 },
   { method: "GET", pattern: "/v1/metrics", path: "/v1/metrics", agent: 403, owner: 200 },
+  { method: "POST", pattern: "/v1/purchases/:id/retry", path: "/v1/purchases/pur_1/retry", agent: 403, owner: 200 },
   { method: "POST", pattern: "/v1/purchases/:id/check", path: "/v1/purchases/pur_1/check", agent: 403, owner: 200 },
   { method: "POST", pattern: "/v1/purchases/:id/claim", path: "/v1/purchases/pur_1/claim", agent: 403, owner: 200, body: { orderId: "1" } },
   { method: "POST", pattern: "/v1/products/search", path: "/v1/products/search", agent: 200, owner: 200, body: { query: "socks" } },

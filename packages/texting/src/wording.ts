@@ -1,21 +1,39 @@
-import { type Caution, formatMoney, isPlayMoney, type Purchase } from "@browsernet/contracts";
+import { type Caution, formatMoney, isPlayMoney, type Listing, type Purchase } from "@browsernet/contracts";
 import type { Search } from "./read.ts";
 
 const MAX_NOTICES = 3;
 
+/** The dots that browsers take for one in an address. */
+const DOT = "[.\u2024\u3002\uFF0E\uFF61]";
+/** With "://", with "www." or with a path. */
+const ADDRESS = new RegExp(String.raw`[a-zA-Z][a-zA-Z0-9+.-]*://\S*|\b[wW]{3}${DOT}\S*|[^\s/]*${DOT}(?:[a-z]{2,}|\p{Ll}{2,}|xn--[a-z0-9-]+)(?::\d+)?[/?#]\S*`, "gu");
+/** Addresses that open another app. */
+const APP_ADDRESS = /(?<![\p{L}\p{N}])(?:sms|imessage|tel|mailto|facetime(?:-audio)?|webcal|itms(?:-\w+)?|maps):\S+/giu;
+/** Any app can have an address of its own, and none works with a space after the colon. */
+const LINKING_COLON = /(?<=\p{L}):(?=[^\s\d)])/gu;
+/** A dot that would make a name such as "shop.example" a link. A space after it does not, and reads well in "27in.Black" too. */
+const LINKING_DOT = new RegExp(String.raw`(?<=\S)(${DOT})(?=\p{L}[\p{L}\p{M}])`, "gu");
+
 /**
- * One line of a store's or an agent's words. Without addresses, because phones turn them into links. The
- * replacements keep a text in the alphabet that fits twice as much into one message.
+ * One line of a store's or an agent's words. Without anything that a phone would turn into a link, because
+ * the owner takes a link in this conversation for one of BrowserNet's. The replacements keep a text in the
+ * alphabet that fits twice as much into one message.
  */
 export function theirWords(text: string, maxLength: number): string {
   const line = text
-    .replace(/\b(?:https?:\/\/|www\.)\S+/gi, "")
+    .slice(0, maxLength * 4 + 1_000)
+    // First, so that a character that nobody sees cannot hide an address.
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
+    // Before the look for addresses, because it can complete one.
     .replace(/[‘’‚]/g, "'")
     .replace(/[“”„]/g, '"')
     .replace(/[\u2010-\u2015]/g, "-")
     .replaceAll("…", "...")
     .replaceAll("×", "x")
+    .replace(ADDRESS, "")
+    .replace(APP_ADDRESS, "")
+    .replace(LINKING_COLON, ": ")
+    .replace(LINKING_DOT, "$1 ")
     .replace(/\s+/g, " ")
     .trim();
   return line.length <= maxLength ? line : `${line.slice(0, maxLength - 3).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}...`;
@@ -29,13 +47,13 @@ function theirSentence(text: string, maxLength: number): string {
 
 const storeOf = (purchase: Purchase): string => theirWords(purchase.merchantName, 60);
 
-export function itemOf({ quote }: Purchase): string {
+export function itemOf({ quote, listing, request }: Purchase): string {
   const [first, ...rest] = quote?.lines ?? [];
-  if (first === undefined) return "your item";
+  if (first === undefined) return listing === null ? "your item" : `${request.quantity > 1 ? `${request.quantity} x ` : ""}${theirWords(listing.title, 80)}`;
   return `${first.quantity > 1 ? `${first.quantity} x ` : ""}${theirWords(first.title, 100)}${rest.length > 0 ? ` and ${rest.length} more` : ""}`;
 }
 
-function cautionText(caution: Caution): string {
+function cautionText(caution: Caution, isPlay: boolean): string {
   switch (caution.code) {
     case "SECONDHAND":
       return "This one is used.";
@@ -46,7 +64,7 @@ function cautionText(caution: Caution): string {
     case "MERCHANT_CANCELS_ORDERS":
       return `Careful: this store cancelled ${caution.cancelled} of your last ${caution.orders} orders there.`;
     case "SIMILAR_PURCHASE":
-      if (caution.state === "confirmed") return "Careful: you already bought this there.";
+      if (caution.state === "confirmed") return isPlay ? "You already tried this one with play money." : "Careful: you already bought this there.";
       return caution.state === "handed_off" || caution.state === "submitted" ? "Careful: you may already have paid for this there." : "Careful: another purchase of this is already under way.";
   }
 }
@@ -69,14 +87,17 @@ export function questionText(purchase: Purchase, { agent, options, hasChoices, l
   const money = (amount: number): string => formatMoney(amount, currency);
   const parts = [`item ${money(totals.subtotal)}`, totals.shipping === 0 ? "free delivery" : `delivery ${money(totals.shipping)}`, `tax ${money(totals.tax)}`, ...(totals.discount > 0 ? [`discount -${money(totals.discount)}`] : [])];
   const notices = review?.notices ?? [];
+  // Many stores put the options into the title already.
+  const title = itemOf(purchase).toLowerCase();
+  const unnamed = options.filter(({ label }) => !title.includes(theirWords(label, 60).toLowerCase()));
   return [
     ...(agent === null ? [] : [`${theirWords(agent, 60)} wants to buy this for you:`]),
     itemOf(purchase),
-    ...(options.length > 0 ? [options.map(({ name, label }) => `${theirWords(name, 40)}: ${theirWords(label, 60)}`).join(", ")] : []),
+    ...(unnamed.length > 0 ? [options.map(({ name, label }) => `${theirWords(name, 40)}: ${theirWords(label, 60)}`).join(", ")] : []),
     `${money(totals.total)} from ${storeOf(purchase)} (${parts.join(", ")})`,
     ...(limit !== undefined && totals.total > limit ? [`With delivery and tax, that is over your ${money(limit)}.`] : []),
     ...(review?.shipTo ? [`To ${theirWords(review.shipTo, 200)}`] : []),
-    ...cautions.map(cautionText),
+    ...cautions.map((caution) => cautionText(caution, isPlayMoney(purchase))),
     ...notices.slice(0, MAX_NOTICES).map((notice) => `The store says: ${theirWords(notice, 300)}`),
     ...(notices.length > MAX_NOTICES ? ["The store says more on its page."] : []),
     ...(review?.productUrl ? [review.productUrl] : []),
@@ -113,14 +134,119 @@ export function helperContext(purchase: Purchase, isTheirs: boolean): string {
     : `[BrowserNet: the owner is being asked YES or NO about something that another agent requested (${JSON.stringify(itemOf(purchase))}${total}). You cannot change that one.]`;
 }
 
+/** Tells the owner's agent about its purchase that has no price yet, or it would request the same again. */
+export const holdContext = (id: string, isConnected: boolean): string => `[BrowserNet: your purchase ${id} is on hold until the owner has seen to their Shop account. ${isConnected ? "It is connected, and something else is missing there. They have been texted what, and it goes on once they text DONE" : "They have been texted how, and it goes on by itself after that"}, so do not request it again. If they want something else INSTEAD, call cancel_purchase for it first. If they want something AS WELL, leave it alone.]`;
+/** So that the agent can answer when the owner asks about it. */
+export const otherHoldContext = (purchase: Purchase, picker: string | null): string => `[BrowserNet: something that ${picker === null ? "BrowserNet itself found" : `another agent (${JSON.stringify(theirWords(picker, 60))}) picked`} for the owner also waits for their Shop account (${JSON.stringify(itemOf(purchase))}). You cannot change that one.]`;
+/** What the agent would otherwise only know from texts that it cannot see. */
+export const accountContext = (isConnected: boolean, linkMinutes: number | null): string =>
+  isConnected
+    ? "[BrowserNet: the owner's Shop account is connected.]"
+    : `[BrowserNet: the owner's Shop account is not connected. ${linkMinutes === null ? "No link is open. They get one when they text LINK." : `They were texted a link to Shop's own page, with a code that Shop shows there too. It works for ${linkMinutes} more minutes, and they get a new one when they text LINK.`}]`;
+export const pricingContext = (id: string): string => `[BrowserNet: the price of your purchase ${id} is still being worked out. The owner is asked about it next, so do not request it again.]`;
+
+export interface LinkContext {
+  signIn: { url: string; code: string | null };
+  minutes: number;
+  /** What was picked, for an owner who has not heard of it. */
+  intro: string;
+  /** Why it is needed now. */
+  why: "first" | "ended" | "asked" | "trouble" | "not_yet" | "restarted";
+  /** What waits for it, the newest first. */
+  items: Purchase[];
+}
+
+const beforeDelivery = ({ price, currency }: Listing, quantity: number): string => `${formatMoney(price, currency)} ${quantity > 1 ? "each " : ""}before delivery and taxes`;
+
+/** What was found, before there is a full price. `picker` is the agent that chose it, or null for BrowserNet itself. */
+export function pickedText(purchase: Purchase, picker: string | null): string {
+  const { listing, request } = purchase;
+  const price = listing === null ? "" : `, ${beforeDelivery(listing, request.quantity)}`;
+  return `${picker === null ? "I found" : `${theirWords(picker, 60)} picked`} ${listing === null ? "something for you" : itemOf(purchase)}${price}.`;
+}
+
+const capital = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1);
+
+function namesOf(items: Purchase[]): string {
+  if (items.length > 1 && items.some(({ quote, listing }) => quote === null && listing === null)) return `${items.length} items`;
+  const names = items.map(itemOf);
+  return names.length <= 1 ? (names[0] ?? "your item") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+const are = (items: Purchase[]): string => (items.length === 1 ? "is" : "are");
+
+/** What a NO would drop: always the newest, so it has to be named when there are more. */
+const droppable = ([newest, ...others]: Purchase[]): string => (newest === undefined || others.length === 0 ? "the item" : newest.quote === null && newest.listing === null ? "the last one" : itemOf(newest));
+
+/** `missing` is what the account still lacks once it is connected. `search` is what the owner may have meant to look for. */
+export function waitingText(items: Purchase[], pickerOf: (purchase: Purchase) => string | null, missing: string | null, search: string | null = null): string {
+  const [only, ...others] = items;
+  const picker = only === undefined || others.length > 0 ? null : pickerOf(only);
+  const price = only === undefined || others.length > 0 || only.listing === null ? null : beforeDelivery(only.listing, only.request.quantity);
+  const details = [...(picker === null ? [] : [`picked by ${theirWords(picker, 60)}`]), ...(price === null ? [] : [price])];
+  const what = `${capital(namesOf(items))}${details.length === 0 ? "" : ` (${details.join(", ")})`}`;
+  const choices = [missing === null ? "LINK for a new link" : "DONE when I should try again", `NO to drop ${droppable(items)}`, ...(search === null ? [] : [`SEARCH to look for "${theirWords(search, 60)}" instead`])];
+  return `${what} ${are(items)} waiting for your Shop account.${missing === null ? "" : ` ${theirSentence(missing, 300)}`} Text ${choices.slice(0, -1).join(", ")}, or ${choices.at(-1)}.`;
+}
+
+/** For what lacks something in an account that is connected. */
+export const missingText = (intro: string, missing: string, items: Purchase[]): string => `${intro}${intro === "" ? "" : " "}${theirSentence(missing, 300)} Text DONE when I should try again, or NO to drop ${droppable(items)}.`;
+
+/** For another item while the owner has a link already. */
+export const sameLinkText = (intro: string, items: Purchase[]): string => `${intro}${intro === "" ? "" : " "}My last link for Shop works for that too. Text LINK for a new one, or NO to drop ${droppable(items)}.`;
+
+export const stillWaiting = (items: Purchase[]): string => `${capital(namesOf(items))} ${are(items)} still waiting for your Shop account.`;
+
+export function droppedText(item: Purchase, others: Purchase[]): string {
+  const dropped = `OK, I dropped ${itemOf(item)}.`;
+  return others.length === 0 ? `${dropped} Text me whenever you want something.` : `${dropped} ${capital(namesOf(others))} ${are(others)} still open. Text NO to drop ${others.length === 1 ? "that" : droppable(others)} too.`;
+}
+
+export const helpWhileWaiting = (items: Purchase[], helper: string | null): string =>
+  `${capital(namesOf(items))} ${are(items)} waiting for your Shop account. LINK gets you a new link for it, DONE has me look again, and NO drops ${droppable(items)}. STOP ends all texts from me.${helper === null ? "" : ` Text anything else in your own words, and ${helper} answers.`} Nothing is bought before your YES.`;
+
+const WHY_LINK: Record<LinkContext["why"], string> = {
+  first: "I need your Shop account to know where to deliver and what it costs in full. Connect it here:",
+  ended: "Shop has ended our connection. Connect it again here:",
+  asked: "Connect your Shop account here:",
+  trouble: "Here is a new link, in case it was that one. Connect your Shop account here:",
+  not_yet: "Shop is not connected yet. Do it here:",
+  restarted: "I was restarted, so my last link does not work any more. Connect Shop here:",
+};
+
+const inMinutes = (minutes: number): string => (minutes === 1 ? "1 minute" : `${minutes} minutes`);
+
+const orDrop = (items: Purchase[]): string => (items.length === 0 ? "" : `, or NO to drop ${droppable(items)}`);
+
+/** Asks the owner to connect Shop. The link is on a line of its own, and the code tells it from a stranger's. */
+export function linkText({ signIn: { url, code }, minutes, intro, why, items }: LinkContext): string {
+  return [
+    `${intro}${intro === "" ? "" : " "}${WHY_LINK[why]}`,
+    url,
+    ...(code === null ? [] : [`Only allow it if Shop shows the code ${theirWords(code, 40)}.`]),
+    `${items.length === 0 ? "" : `I then go on with your ${items.length === 1 ? "item" : "items"} by myself. `}The link works for ${inMinutes(minutes)}. Text LINK for a new one${orDrop(items)}.`,
+  ].join("\n");
+}
+
+/** `minutes` is how long Shop keeps the connection. Null when it lasts. */
+export function connectedText(minutes: number | null, then: "price" | "question" | "nothing"): string {
+  const ends = minutes === null ? "" : ` It ends the connection in ${inMinutes(minutes)}, and I ask again when I need it.`;
+  return `Shop is connected.${ends}${then === "price" ? " I am getting the full price now." : then === "nothing" ? " Text me what you want." : ""}`;
+}
+
+/** What the owner hears when a link is over before they have used it. */
+export const linkOverText = (reason: string | null, items: Purchase[]): string => `${theirSentence(reason ?? "My link for Shop has run out.", 200)} Text LINK for a new one${orDrop(items)}.`;
+
+/** Ends everything that is open, and names what the owner had been asked about, because "done" can also mean something else. */
+export const doneText = (asked: Purchase | null): string => (asked === null ? SAY.done : `OK, I turned down ${itemOf(asked)}. Text me whenever you want something.`);
+
 export interface News {
   /** The same news about the same purchase always has the same key, and is told once. */
   key: string;
   text: string;
 }
 
-/** What the owner should hear about a purchase in its current state, oldest first. */
-export function newsOf(purchase: Purchase): News[] {
+/** What the owner should hear about a purchase in its current state, oldest first. `canFollow` is whether later changes to an order can be seen. */
+export function newsOf(purchase: Purchase, canFollow = true): News[] {
   const { state, order, handoff, failure, approval } = purchase;
   const store = storeOf(purchase);
   const item = itemOf(purchase);
@@ -148,7 +274,7 @@ export function newsOf(purchase: Purchase): News[] {
     if (isPlayMoney(purchase)) return [{ key: "ordered", text: `Done with play money: ${item} from ${store} for ${total}. The store got no order, so nothing was really bought.` }];
     if (state === "confirmed" || state === "cancelled") {
       const other = approval !== null && (approval.total !== order.total || approval.currency !== order.currency) ? ` That is not the ${formatMoney(approval.total, approval.currency)} you said yes to.` : "";
-      news.push({ key: "ordered", text: `Ordered: ${item} from ${store} for ${total}, order ${label}.${other} I will text you if anything changes.` });
+      news.push({ key: "ordered", text: `Ordered: ${item} from ${store} for ${total}, order ${label}.${other} ${canFollow ? "I will text you if anything changes." : "I am not connected to Shop, so I cannot see if anything changes. Text LINK to connect me again."}` });
     }
     if (order.shipment !== undefined && state === "confirmed") {
       const { status, carrier, trackingUrl } = order.shipment;
@@ -171,7 +297,7 @@ export function searchText({ query, minPrice, maxPrice }: Search, currency: stri
   return `"${theirWords(query, 100)}"${range}`;
 }
 
-export const nothingFor = (search: Search, currency: string): string => `I found nothing for ${searchText(search, currency)}. Reply YES or NO for the one I showed you, or try other words.`;
+export const nothingFor = (search: Search, currency: string): string => `I found nothing for ${searchText(search, currency)}.`;
 
 /** An agent asked for the item, and it does not hear what the owner texts apart from a yes or a no. */
 export const tellTheAgent = (agent: string): string => `${theirWords(agent, 60)} asked for this one, so tell ${theirWords(agent, 60)} what you want instead. Here, reply YES to buy it or NO to turn it down.`;
@@ -196,7 +322,11 @@ export const SAY = {
   question: "I cannot answer questions about an item. The store's page has the details. Reply YES to buy it, NO to see the next one or CHEAPER for a lower price.",
   unclearForAgent: "I only understand plain answers. Reply YES to buy it or NO to turn it down.",
   thanks: "Any time. Text me whenever you want something.",
-  noneCheaper: "I found nothing cheaper. Reply YES or NO for the one I showed you, or try other words.",
+  noneCheaper: "I found nothing cheaper.",
+  stillOffered: "Reply YES or NO for the one I showed you, or try other words.",
+  takeYourTime: "Take your time. Text me when you are ready.",
+  onIt: "I am on it. Give me a moment.",
+  hello: "This is BrowserNet, your shopper by text.",
   empty: "What should I look for? Text me the item, such as: wireless keyboard under $70.",
   nothingAsked: "There is nothing to answer right now. Text me what you want, or HELP.",
   stillLooking: "I am still getting a price. Text DONE to stop.",
@@ -209,6 +339,16 @@ export const SAY = {
   expired: "Time ran out on that offer, so nothing was bought. Text me again if you still want it.",
   noPrice: "I could not get a final price for any of these. Try other words, or try again later.",
   tooMany: "That is a lot of prices for one hour. Try again a little later.",
+  connected: "Shop is connected. Text me what you want.",
+  connectedAlready: "Shop is connected.",
+  gettingPrice: "Shop is connected, and I am getting the full price. Give me a moment.",
+  waitsForShop: "OK. I go on by myself as soon as Shop is connected. Text LINK for a new link.",
+  aboutShop: "Many online stores use Shop for their checkout. I need your account there to know where to deliver and what it costs. My link opens Shop's own page, and I never see your password. No account yet? Make one in the Shop app first. Text LINK for a new link, or NO to drop the item.",
+  waitedTooLong: "Your Shop account was not ready for a whole day, so I dropped the item. Text me again if you still want it.",
+  noLink: "I could not get a link from Shop just now. Text LINK to try again.",
+  shopFirst: "I need your Shop account for that. Text LINK for a new link, or NO to drop the item.",
+  otherCode: "Then do not allow it. Somebody else may be behind that page. Text LINK for a new link, and only allow it if Shop shows the code from my text.",
+  blind: "Shop has ended our connection, so I cannot see news about your orders, such as a cancellation. Text LINK to connect it again.",
   onlyText: "I can only read words. Please type it.",
   cardNumber: "Please never text a card number. I removed it, and I never need one: you pay on the store's own page.",
   trouble: "Something went wrong on my side. Look in your console to see where things stand.",

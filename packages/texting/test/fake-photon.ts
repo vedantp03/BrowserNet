@@ -89,7 +89,7 @@ export async function startFakePhoton() {
       return seat;
     },
     /** The owner writes a text. Gives its ID. */
-    receive(text: string, changes: { from?: string; content?: unknown; id?: string; at?: number; kind?: string; withoutReceiver?: boolean } = {}): string {
+    receive(text: string, changes: { from?: string; content?: unknown; id?: string; at?: number; kind?: string; transport?: string | null; withoutReceiver?: boolean } = {}): string {
       const id = changes.id ?? `pho_msg_in_${events.length + 1}`;
       const at = new Date(changes.at ?? (photon.now += 10_000)).toISOString();
       photon.push("message.received", {
@@ -101,7 +101,7 @@ export async function startFakePhoton() {
         createdAt: at,
         updatedAt: at,
         deletedAt: null,
-        metadata: {},
+        metadata: changes.transport === null ? {} : { transport: changes.transport ?? "imessage" },
         sentBy: user("pho_usr_owner", changes.from ?? OWNER_NUMBER),
         ...(!changes.withoutReceiver && { receivedBy: user(AGENT, LINE_NUMBER) }),
         space: space(changes.kind ?? "direct"),

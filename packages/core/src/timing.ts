@@ -3,6 +3,8 @@ export interface Timing {
   approvalTtlMs: number;
   /** Budget for one route's quote, and the upper limit for one inspection. */
   quoteTimeoutMs: number;
+  /** How long a purchase waits for the owner to see to their account. */
+  holdTtlMs: number;
   executeTimeoutMs: number;
   walletPollMs: number;
   walletTimeoutMs: number;
@@ -22,6 +24,7 @@ export const DEFAULT_TIMING: Timing = {
   // Long enough for an owner who also has to approve on their phone. The checkout is compared with the exact approval in any case.
   approvalTtlMs: 30 * 60_000,
   quoteTimeoutMs: 60_000,
+  holdTtlMs: 24 * 60 * 60_000,
   executeTimeoutMs: 120_000,
   walletPollMs: 1_000,
   // Link keeps a request open for 30 minutes. This ends just before that and before the approval does.

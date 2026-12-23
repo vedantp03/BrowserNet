@@ -1,6 +1,6 @@
+import type { StoreAccountStatus } from "@browsernet/contracts";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Suspense } from "react";
 import { Countdown } from "@/components/countdown.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
 import { ProblemPage } from "@/components/problem.tsx";
@@ -8,7 +8,7 @@ import { PurchaseList } from "@/components/purchase-list.tsx";
 import { QuoteRows } from "@/components/quote-rows.tsx";
 import { Row, Sheet } from "@/components/sheet.tsx";
 import { plural } from "@/lib/format.ts";
-import { groupOpen, headline, inProgress, mayChange, splitCancelled, versionOf } from "@/lib/purchases.ts";
+import { groupOpen, headline, inProgress, listVersion, mayChange, splitCancelled } from "@/lib/purchases.ts";
 import { agentName, FINISHED_LIMIT, loadPurchases, loadStoreAccount } from "@/lib/server.ts";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -34,25 +34,26 @@ function HowToStart() {
   );
 }
 
-/** Without this account no store knows where to deliver, so every request would fail. */
-async function StoreAccountNotice() {
-  const account = await loadStoreAccount();
-  if (!account.ok || account.data === null || account.data.state === "connected") return null;
+/** Without this account no store knows where to deliver, so everything that agents ask for has to wait. */
+function StoreAccountNotice({ account }: { account: StoreAccountStatus | null }) {
+  if (account === null || account.state === "connected") return null;
   return (
     <p className="callout notice">
-      {account.data.state === "expired" ? "Your Shop sign-in has ended, so your agents cannot buy anything." : "Your agents cannot buy anything until you connect your Shop account."}{" "}
+      {account.state === "expired" ? "Your Shop sign-in has ended, so your agents cannot buy anything." : "Your agents cannot buy anything until you connect your Shop account."}{" "}
       <Link href="/connections">Go to Connections</Link>
     </p>
   );
 }
 
 export default async function PurchasesPage() {
-  const loaded = await loadPurchases();
+  const [loaded, storeAccount] = await Promise.all([loadPurchases(), loadStoreAccount()]);
   if (!loaded.ok) return <ProblemPage problem={loaded.problem} />;
 
+  const account = storeAccount.ok ? storeAccount.data : null;
   const { open, finished } = loaded.data;
   const { waiting, toPay, active } = groupOpen(open);
   const asks = waiting.length + toPay.length;
+  const onHold = open.filter(({ state }) => state === "on_hold").length;
   const agents = new Map(await Promise.all(waiting.map(async ({ agentId }) => [agentId, await agentName(agentId)] as const)));
   const now = Date.now();
   const { cancelled, rest } = splitCancelled(finished, now);
@@ -60,25 +61,29 @@ export default async function PurchasesPage() {
 
   return (
     <>
-      <LiveRefresh version={versionOf([...open, ...finished])} active={inProgress(open)} watching={mayChange([...open, ...finished])} source="/live" />
+      <LiveRefresh version={listVersion([...open, ...finished], account)} active={inProgress(open)} watching={mayChange([...open, ...finished]) || (account !== null && account.state !== "connected")} source="/live" />
       <header className="page-head">
         <h1>
           {asks > 0
             ? `${plural(asks, "purchase")} ${asks === 1 ? "is" : "are"} waiting for you`
-            : empty
-              ? "No purchases yet"
-              : "Nothing is waiting for you"}
+            : onHold > 0
+              ? `${plural(onHold, "purchase")} ${onHold === 1 ? "waits" : "wait"} for your Shop account`
+              : empty
+                ? "No purchases yet"
+                : "Nothing is waiting for you"}
         </h1>
         <p className="lede">
-          {asks > 0
+          {waiting.length > 0
             ? "Nothing is paid until you approve the exact total."
-            : "When an agent wants to buy something, you decide here before anything is paid."}
+            : toPay.length > 0
+              ? "You approved the total. Nothing is paid before you do that yourself, on the store's own page."
+              : onHold > 0
+                ? "There is no price before the store knows where to deliver. Nothing is bought until you approve the exact total."
+                : "When an agent wants to buy something, you decide here before anything is paid."}
         </p>
       </header>
 
-      <Suspense fallback={null}>
-        <StoreAccountNotice />
-      </Suspense>
+      <StoreAccountNotice account={account} />
 
       {toPay.length > 0 && (
         <section aria-labelledby="to-pay-heading" className="block">

@@ -3,6 +3,7 @@ import type {
   Buyer,
   Caution,
   Line,
+  Listing,
   Merchant,
   Metrics,
   Order,
@@ -53,7 +54,8 @@ export type QuoteResult =
       review?: Review;
       cautions?: Caution[];
     }
-  | { kind: "failed"; failure: Failure }
+  /** The store's name and what it says about the item are given when they were found out before the failure. */
+  | { kind: "failed"; failure: Failure; merchantName?: string; listing?: Listing }
   /** This route cannot serve the merchant at all. Core tries the merchant's next route. */
   | { kind: "unsupported"; detail: string };
 
@@ -200,6 +202,11 @@ export interface PurchaseService {
   requestPurchase(actor: Actor, request: PurchaseRequest, idempotencyKey: string): Promise<Purchase>;
   getPurchase(actor: Actor, id: string): Promise<Purchase>;
   listPurchases(actor: Actor, filter?: { states?: PurchaseState[]; limit?: number }): Promise<Purchase[]>;
+  /**
+   * Looks again whether a purchase that is `on_hold` can go on. The owner says that they have seen to what it
+   * waits for. It goes on without this when their account becomes connected. Changes nothing in any other state. Owner only.
+   */
+  retry(actor: Actor, id: string): Promise<Purchase>;
   approve(actor: Actor, id: string, quoteHash: string): Promise<Purchase>;
   decline(actor: Actor, id: string): Promise<Purchase>;
   /**

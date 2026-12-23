@@ -8,7 +8,7 @@ Your agent finds the item, and BrowserNet gets the exact total from the store's 
 You approve that total and pay on the store's checkout page, and BrowserNet tracks the order from there.
 Once it is set up, all of this works by text message: you say what you want, get one item with its full price, and answer YES or NO.
 
-> **Status: early.** The flow is tested up to the payment page with a real Shop account at three real stores, but not yet with a real payment. Texting from a real iPhone works, but no purchase has been made that way yet.
+> **Status: early.** The flow is tested up to the payment page with a real Shop account at three real stores, but not yet with a real payment. Shopping by text from a real iPhone works from the first text to the YES, so far only with [play money](#try-it-with-play-money).
 
 - An agent can ask for a purchase. It can never approve or pay for one.
 - If the store's checkout no longer matches what you approved, BrowserNet stops before you pay. That covers the total, the item, the address, the delivery and the conditions of sale.
@@ -53,6 +53,7 @@ Open **Texts** in the console and write what you want, such as "a mug for my dad
 You get one item with its full price.
 YES gets you the link to pay, and NO shows you the next one.
 BrowserNet also texts you when one of your other agents wants to buy something, and when an order is placed, shipped or cancelled.
+You answer a request of another agent with YES or NO, because that agent does not read your texts.
 
 **Let your own agent answer.**
 Press **Let Claude Code answer** on that page, and your own Claude Code answers every text and understands whole sentences, such as "is it dishwasher safe?" or "get me a candle too".
@@ -69,6 +70,17 @@ A service called [Photon](https://photon.codes) carries the texts, and whoever r
 Photon can read these texts, including your address and payment links.
 BrowserNet answers no other number than yours.
 
+**Connect Shop from your phone.**
+You can also skip Shop in the console.
+A store only names its full price once it knows where to deliver, so your item waits for your Shop account, for up to a day.
+BrowserNet texts you a link and a code for that, also when another agent picked the item.
+Once you have allowed the connection on Shop's page, it goes on with the same item by itself.
+Text LINK when you need a new link, NO to drop the item, and DONE when you have added something that was missing, such as an address.
+Shop ends a connection from a phone after about an hour.
+Until you connect it again, BrowserNet cannot get prices or see news about your orders, so it texts you when that happens while an order is under way.
+A connection that you make in the console lasts, if this BrowserNet has [its own registration with Shop](#settings).
+Without a registration, that one ends after about an hour too.
+
 Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a browser, cannot reach a BrowserNet on your computer.
 
 ### Settings
@@ -79,7 +91,7 @@ Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a brow
 | `BROWSERNET_CURRENCY` | `USD` | The currency of your limits. Offers in another one are left out |
 | `BROWSERNET_MAX_PURCHASE` | `2000` | The most one purchase may cost, in whole units of the currency |
 | `BROWSERNET_MAX_DAY` | `5000` | The most you can approve in 24 hours |
-| `SHOP_CLIENT_ID`, `SHOP_CLIENT_SECRET` | none | Your own registration with Shop. Without it, you connect Shop again every hour |
+| `SHOP_CLIENT_ID`, `SHOP_CLIENT_SECRET` | none | Your own registration with Shop. With it, Shop stays connected once you have connected it in the console |
 | `PHOTON_PROJECT_ID`, `PHOTON_API_KEY` | none | Your project at Photon. Without it, nobody can text from their phone |
 
 You can also put them in a file called `.env` in this folder, which git ignores.
@@ -103,6 +115,8 @@ PHOTON_API_KEY=...
 Photon's free plan has room for 25 phones.
 Whoever has the key can read all the texts and answer them, so keep it out of the code.
 
+BrowserNet only acts on texts that come over iMessage, because the sender of an SMS can be faked.
+
 `npm start -- --no-console` leaves the console out, and `npm start -- --no-open` does not open it in your browser.
 Keys, connected agents and purchases are kept in `.data/`, readable by you only.
 
@@ -117,9 +131,10 @@ Before you approve, it warns you when the same item was requested from the same 
 
 The store's payment page closes at some point.
 If BrowserNet has seen no order by then, it asks whether you paid and shows orders from your Shop history that could be this one.
+If two orders fit, you say in the console which one it was.
 Without any sign of an order, it closes the purchase after a day.
 
-BrowserNet has to be running to notice any of this, and it catches up when it starts again.
+BrowserNet has to be running and connected to your Shop account to notice any of this, and it catches up when it is again.
 With your phone connected, you get a text about it.
 Without, a cancellation shows up in the console and when your agent asks.
 
@@ -168,6 +183,8 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 - You pay at real stores yourself. BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
 - BrowserNet runs on your own computer for one owner, and answers texts only while it runs. A hosted version for many people needs accounts, and agents that fetch their texts themselves.
 - Claude Code is the only agent that can answer your texts so far. Other agents can still request purchases, and you can approve those by text.
+- Connecting Shop from a phone lasts about an hour, because Shop only lets a registered app stay connected through a page with a public address. A hosted version will not have this limit.
 - When the practice shop's BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand. It cannot reach any site, because its proxy ends with BrowserNet.
 - Only one BrowserNet process may use a database at a time.
 - A program that can read your files can read BrowserNet's keys in `.data/`, and then approve purchases. Run agents that you do not trust in a sandbox without access to that folder.
+- While BrowserNet runs, no other program can answer in its place at `localhost`. While it does not run, another program can, so do not type the console's password when BrowserNet is off.

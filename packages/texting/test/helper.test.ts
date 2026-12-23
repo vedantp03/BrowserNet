@@ -96,7 +96,7 @@ describe("the owner's own agent", () => {
     await vi.waitFor(() => expect(helper.heard).toHaveLength(2));
     await receive("never mind");
     await quiet();
-    expect(heard().at(-1)).toContain("I stopped looking");
+    expect(heard().at(-1)).toBe("OK, I turned down Keyboard one. Text me whenever you want something.");
     expect((await purchases())[0]?.state).toBe("abandoned");
     expect(await text("hello again")).toEqual(["Claude: Nothing to say."]);
   });

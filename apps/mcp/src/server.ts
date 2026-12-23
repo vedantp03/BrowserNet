@@ -231,7 +231,7 @@ export function createMcpServer(options: { apiUrl: string; agentKey: string }): 
     "wait_for_purchase",
     {
       title: "Wait for a purchase",
-      description: `Waits for news about one of your purchases: the quote, the owner's decision, or the outcome. Returns as soon as there is news, or after timeout_seconds with still_waiting set to true. Owners can take minutes or hours to approve, so still waiting is normal. Call it again to keep watching. With until set to "price" it only waits for the quote, and returns at once when that is there.`,
+      description: `Waits for news about one of your purchases: the quote, the owner's decision, or the outcome. Returns as soon as there is news, or after timeout_seconds with still_waiting set to true. Owners can take minutes or hours to approve, so still waiting is normal. Call it again to keep watching. With until set to "price" it only waits for the quote, and returns at once when that is there or when the purchase is on hold.`,
       inputSchema: z.strictObject({
         purchase_id: PurchaseIdSchema,
         until: z.enum(["price", "news"]).default("news").describe('"price" right after request_purchase, to learn the total or that there is none. "news" to watch for what happens next, such as the owner\'s decision'),

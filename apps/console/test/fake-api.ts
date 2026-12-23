@@ -176,6 +176,10 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
       return receipt ? json(response, 200, receipt) : fail(response, "WRONG_STATE");
     }
     if (action === "check") return json(response, 200, purchase);
+    if (action === "retry") {
+      if (purchase.state === "on_hold") api.move(id, "draft", { hold: null });
+      return json(response, 200, api.find(id));
+    }
     if (action === "claim") {
       const { orderId } = JSON.parse(body) as { orderId: string };
       const chosen = purchase.candidates.find(({ order }) => order.id === orderId);
@@ -183,8 +187,8 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
       api.move(id, "confirmed", { order: chosen.order, handoff: null, candidates: [] });
       return json(response, 200, api.find(id));
     }
-    if (action === "cancel" && purchase.state === "handed_off") {
-      api.move(id, "abandoned", { handoff: null });
+    if (action === "cancel" && (purchase.state === "handed_off" || purchase.state === "on_hold")) {
+      api.move(id, "abandoned", { handoff: null, hold: null });
       return json(response, 200, api.find(id));
     }
     if (purchase.state !== "awaiting_approval" || !purchase.quote || !purchase.quoteHash) return fail(response, "WRONG_STATE");

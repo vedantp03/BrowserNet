@@ -5,6 +5,7 @@ import { readdir, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { CONSOLE_CHALLENGE } from "@browsernet/contracts/console-key";
+import { listenOnLocalhost } from "./loopback.ts";
 import { withoutSecrets } from "./settings.ts";
 
 const CONSOLE_DIR = resolve(import.meta.dirname, "../../console");
@@ -29,29 +30,24 @@ async function isBuilt(): Promise<boolean> {
   return Math.max(...changes) < built.mtimeMs;
 }
 
-/** Browsers try both addresses for localhost, so another program on either of them could answer in the console's place. */
+/** Fails like the console's own server would, but at once and with an error that says why. */
 async function requireFree(port: number): Promise<void> {
-  for (const host of ["127.0.0.1", "::1"]) {
-    const probe = createServer();
-    const code = await new Promise<string | null>((done) => {
-      probe.once("error", (error) => done("code" in error ? String(error.code) : "unknown"));
-      probe.listen({ port, host, exclusive: true }, () => done(null));
-    });
-    if (code === null) await new Promise<void>((done) => probe.close(() => done()));
-    // Some computers have no IPv6. Then nothing can answer there either.
-    else if (code === "EADDRINUSE") throw new Error(`Another program already uses port ${port}, where the console should run. Maybe BrowserNet is running already.`);
-  }
+  const probe = createServer();
+  await new Promise<void>((resolve, reject) => {
+    probe.once("error", reject);
+    probe.listen({ port, host: "127.0.0.1", exclusive: true }, resolve);
+  });
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
 }
 
 /** Whether the console answers. It is not told the password, because this asks whatever is on that port. */
-const isUp = (url: string): Promise<boolean> =>
-  fetch(url, { signal: AbortSignal.timeout(2_000) }).then(
+const isUp = (port: number): Promise<boolean> =>
+  fetch(`http://127.0.0.1:${port}`, { signal: AbortSignal.timeout(2_000) }).then(
     (response) => response.status === 401 && response.headers.get("www-authenticate") === CONSOLE_CHALLENGE,
     () => false,
   );
 
 export interface ConsoleProcess {
-  url: string;
   /** Settles when the console has ended, whoever ended it. */
   ended: Promise<void>;
   stop(): Promise<void>;
@@ -99,23 +95,29 @@ export async function startConsole({ port, apiUrl, credentialsFile, signal, say 
     if (build.child.exitCode !== 0) throw new Error(`The console could not be built.\n${build.output()}`);
   }
 
-  await requireFree(port);
-  const server = run(["start", "-H", "127.0.0.1", "-p", String(port)]);
-  const stop = async (): Promise<void> => {
-    server.child.kill("SIGTERM");
-    await server.ended;
-  };
-  const url = `http://localhost:${port}`;
-  const deadline = performance.now() + START_LIMIT_MS;
-  while (!(await isUp(url))) {
-    const why = signal.aborted ? "It was stopped" : server.child.exitCode !== null ? `The console could not start.\n${server.output()}` : performance.now() > deadline ? "The console did not start in time." : null;
-    if (why !== null) {
-      await stop();
-      throw new Error(why);
+  const { opened: server, close } = await listenOnLocalhost(port, async () => {
+    await requireFree(port);
+    const started = run(["start", "-H", "127.0.0.1", "-p", String(port)]);
+    const deadline = performance.now() + START_LIMIT_MS;
+    while (!(await isUp(port))) {
+      const why = signal.aborted ? "It was stopped" : started.child.exitCode !== null ? `The console could not start.\n${started.output()}` : performance.now() > deadline ? "The console did not start in time." : null;
+      if (why !== null) {
+        started.child.kill("SIGTERM");
+        await started.ended;
+        throw new Error(why);
+      }
+      await new Promise((done) => setTimeout(done, 100));
     }
-    await new Promise((done) => setTimeout(done, 100));
-  }
-  // Another program may have answered on this port, while the console itself could not have it.
-  if (server.child.exitCode !== null) throw new Error(`The console could not start.\n${server.output()}`);
-  return { url, ended: server.ended, stop };
+    // Another program may have answered on this port, while the console itself could not have it.
+    if (started.child.exitCode !== null) throw new Error(`The console could not start.\n${started.output()}`);
+    return started;
+  });
+  return {
+    ended: server.ended,
+    async stop() {
+      server.child.kill("SIGTERM");
+      await server.ended;
+      await close();
+    },
+  };
 }

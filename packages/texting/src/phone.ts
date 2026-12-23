@@ -7,8 +7,11 @@ const ThreadSchema = z.object({ spaceId: z.string(), senderId: z.string() });
 export type Thread = z.infer<typeof ThreadSchema>;
 
 export type PhoneEvent =
-  /** The text is null when it was a picture, a voice message or the like. The time is by the service's clock. */
-  | { kind: "text"; id: string; from: string; thread: Thread; text: string | null; at: number }
+  /**
+   * The text is null when it was a picture, a voice message or the like. The time is by the service's clock.
+   * `isForgeable` when it did not come over iMessage: anybody can send an SMS that names another sender.
+   */
+  | { kind: "text"; id: string; from: string; isForgeable: boolean; thread: Thread; text: string | null; at: number }
   | { kind: "undelivered"; id: string; reason: string }
   /** Something came that could not be read. It is passed over, or nothing after it would ever be read. */
   | { kind: "unreadable"; error: unknown };
@@ -135,6 +138,7 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
   let listenProblem: string | null = null;
   let sendProblem: string | null = null;
   let stranger: string | null = null;
+  let hasForgeable = false;
   /** Ends the wait before the next attempt to send. */
   let hurry: () => void = () => undefined;
   let sending: Promise<void> | null = null;
@@ -149,6 +153,8 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
   stopped.catch(() => undefined);
 
   function pause(attempt: number, error: unknown, onStart: (end: () => void) => void = () => undefined): Promise<void> {
+    // The end of a connection can be the end of everything, and then nothing would cut the wait short.
+    if (closing.signal.aborted) return Promise.resolve();
     const wanted = error instanceof PhoneError ? (error.retryAfterMs ?? 0) : 0;
     const wait = Math.max(wanted, Math.min(retryMs * 2 ** attempt, MAX_RETRY_MS));
     return new Promise((resolve) => {
@@ -251,8 +257,13 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
     isListening = true;
     listenProblem = null;
     if (event?.kind === "text") {
-      if (owner === (readOwner(event.from) ?? event.from)) {
+      if (owner !== (readOwner(event.from) ?? event.from)) {
+        stranger = hintAt(event.from);
+      } else if (event.isForgeable) {
+        hasForgeable = true;
+      } else {
         stranger = null;
+        hasForgeable = false;
         state.thread = event.thread;
         startHere();
         const { id, text, at } = event;
@@ -262,8 +273,6 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
         // The owner has just shown that texts can be sent to them again.
         hurry();
         startSending();
-      } else {
-        stranger = hintAt(event.from);
       }
     } else if (event?.kind === "undelivered") {
       noteUndelivered(event.id, event.reason);
@@ -304,7 +313,11 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
       const problem = listenProblem ?? sendProblem;
       if (problem !== null) return { state: "trouble", ...known, problem };
       if (!isListening) return { state: "connecting", ...known, problem: null };
-      const hint = stranger === null ? null : `Somebody texted from ${stranger} and got no answer. If that was you, disconnect and connect again with that number or address.`;
+      const hint = hasForgeable
+        ? "A text in your name came as an SMS and not over iMessage, so I did not act on it: anybody can fake the sender of an SMS. If it was you, turn on iMessage in your phone's settings, and send it again as a blue message."
+        : stranger === null
+          ? null
+          : `Somebody texted from ${stranger} and got no answer. If that was you, disconnect and connect again with that number or address.`;
       return { state: state.thread === null ? "waiting" : "connected", ...known, problem: hint };
     },
     async close() {

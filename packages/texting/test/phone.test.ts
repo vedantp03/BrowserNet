@@ -10,9 +10,10 @@ interface Setup {
   /** The saved state of the connection. */
   memory?: { value: unknown };
   photon?: Awaited<ReturnType<typeof startFakePhoton>>;
+  retryMs?: number;
 }
 
-async function open({ world = new World(), helper, memory = { value: null }, photon: given }: Setup = {}) {
+async function open({ world = new World(), helper, memory = { value: null }, photon: given, retryMs = 5 }: Setup = {}) {
   const photon = given ?? (await startFakePhoton());
   let line: PhoneLine | null = null;
   const talk = await openTexts(world, { phone: () => line?.status() ?? null, ...(helper && { helper }) });
@@ -25,7 +26,7 @@ async function open({ world = new World(), helper, memory = { value: null }, pho
       number: LINE_NUMBER,
       conversation,
       store: { load: async () => structuredClone(memory.value), save: async (value) => void (memory.value = JSON.parse(JSON.stringify(value))) },
-      retryMs: 5,
+      retryMs,
       report: (context, error) => reports.push(context, error),
     });
   };
@@ -70,6 +71,13 @@ describe("the owner's phone", () => {
     expect(new Set(texts.map(({ key }) => key)).size).toBe(texts.length);
   });
 
+  it("hangs up at once, however long it would wait before it tries again", async () => {
+    // Longer than this test may take.
+    const { isUp, hangUp } = await open({ retryMs: 3_600_000 });
+    await isUp();
+    await hangUp();
+  });
+
   it("answers nobody but the owner, and says that somebody tried", async () => {
     const { photon, isUp, status, until, conversation, text } = await open();
     await isUp();
@@ -81,6 +89,18 @@ describe("the owner's phone", () => {
     expect(await text("hi")).toHaveLength(1);
     expect(conversation().messages.map(({ text: said }) => said)).toEqual(["hi", expect.anything()]);
     expect(status()).toMatchObject({ state: "connected", problem: null });
+  });
+
+  it.each(["sms", "rcs"])("does not act on a text that came as %s, because its sender can be made up", async (transport) => {
+    const { photon, isUp, status, until, conversation, text } = await open();
+    await isUp();
+    photon.receive("YES", { transport });
+    await until(() => expect(status()).toMatchObject({ state: "waiting", problem: expect.stringMatching(/came as an SMS and not over iMessage, so I did not act on it/) }));
+    expect(await text("hi")).toHaveLength(1);
+    expect(conversation().messages.map(({ text: said }) => said)).toEqual(["hi", expect.anything()]);
+    expect(status()).toMatchObject({ state: "connected", problem: null });
+    await text("help", { transport: null });
+    expect(conversation().messages).toHaveLength(4);
   });
 
   it("goes on where it was after the connection was cut, and deals with each text once", async () => {
@@ -221,7 +241,8 @@ describe("the owner's phone", () => {
       await until(() => expect(status()).toMatchObject({ state: "trouble", problem: "My last text did not reach your phone. Photon says: RECIPIENT_UNREACHABLE." }));
       world.now += 60_000;
       expect(await text("yes"), `attempt ${attempt}`).toEqual(["Our texts crossed. Keyboard one for $56.00 is still waiting for your YES or NO."]);
-      expect(status()?.state).toBe("connected");
+      // The phone has the text a moment before the answer to the request is back.
+      await until(() => expect(status()?.state).toBe("connected"));
     }
     await text("yes");
     await phoneHears(/^Pay \$56/);
@@ -325,7 +346,7 @@ describe("a place at Photon", () => {
 
   it("says so when Photon cannot be reached", async () => {
     const { service } = await openService();
-    await expect(service.seat(OWNER_NUMBER, AbortSignal.timeout(0))).rejects.toThrow("I cannot reach Photon. Check the internet connection.");
+    await expect(service.seat(OWNER_NUMBER, AbortSignal.abort(new DOMException("It took too long", "TimeoutError")))).rejects.toThrow("I cannot reach Photon. Check the internet connection.");
   });
 });
 

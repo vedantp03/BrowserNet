@@ -2,7 +2,7 @@ import { SERVICE_ERROR_CODES } from "@browsernet/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Secret } from "@browsernet/contracts";
 import { type ApiProblem, createOwnerApi, type OwnerApi } from "../lib/api.ts";
-import { type ApiSource, approve, callOff, checkNow, claimOrder, decline } from "../lib/decide.ts";
+import { type ApiSource, approve, callOff, checkNow, claimOrder, decline, retry } from "../lib/decide.ts";
 import { type FakeApi, startFakeApi } from "./fake-api.ts";
 
 const headers = new Headers({ host: "localhost:4200", origin: "http://localhost:4200" });
@@ -127,9 +127,9 @@ describe("every way the API can turn a decision down", () => {
 
   it.each(problems)("%o is never reported as done", async (problem) => {
     const refuse = async () => ({ ok: false, problem }) as const;
-    const source: ApiSource = async () => ({ ok: true, api: { approve: refuse, decline: refuse, cancel: refuse, check: refuse, claim: refuse } });
+    const source: ApiSource = async () => ({ ok: true, api: { approve: refuse, decline: refuse, cancel: refuse, check: refuse, retry: refuse, claim: refuse } });
     const values = form({ purchaseId: "pur_1", quoteHash: "a".repeat(64), orderId: "1" });
     expect((await approve(headers, values, source)).kind).not.toBe("done");
-    for (const send of [decline, callOff, checkNow, claimOrder]) expect((await send(headers, values, source)).kind).not.toBe("done");
+    for (const send of [decline, callOff, checkNow, retry, claimOrder]) expect((await send(headers, values, source)).kind).not.toBe("done");
   });
 });

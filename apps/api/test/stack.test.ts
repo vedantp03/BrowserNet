@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { connect } from "node:net";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { text } from "node:stream/consumers";
@@ -157,8 +157,22 @@ describe("the real stack", { timeout: 60_000 }, () => {
   it("releases every port when a later part cannot start", async () => {
     const first = await open({ routes: ["ucp"] });
     const port = Number(new URL(first.apiUrl).port);
-    await expect(startStack({ routes: ["ucp"], ports: { ...FREE_PORTS, api: port } })).rejects.toThrow(/EADDRINUSE/);
+    await expect(startStack({ routes: ["ucp"], ports: { ...FREE_PORTS, api: port } })).rejects.toThrow(`Another program already uses port ${port}.`);
     expect((await fetch(`${first.apiUrl}/healthz`)).status).toBe(200);
+  });
+
+  it("leaves no address of localhost to another program", async () => {
+    const stack = await open({ routes: ["ucp"] });
+    const port = Number(new URL(stack.apiUrl).port);
+    for (const host of ["127.0.0.1", "::1"]) {
+      const other = createServer();
+      other.listen({ host, port, exclusive: true });
+      await expect(once(other, "listening"), host).rejects.toThrow("EADDRINUSE");
+    }
+    const { status, body } = await clientFor(stack).call("owner", "GET", "/v1/app");
+    expect(status).toBe(200);
+    // Agents look the name up, so it has to lead here. BrowserNet's own programs do not depend on that.
+    expect(body).toMatchObject({ mcpUrl: `http://localhost:${port}/mcp`, stdio: { env: { BROWSERNET_API_URL: `http://127.0.0.1:${port}` } } });
   });
 
   it("keeps purchases in the data directory", async () => {

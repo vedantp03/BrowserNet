@@ -93,6 +93,7 @@ export async function startLive(options: LiveOptions = {}): Promise<Live> {
       findMerchant: (id) => (playMoney ? findPlayMerchant(id, currency) : findShopMerchant(id, currency)),
       routes: { shop: playMoney ? withPlayMoney(route) : route },
       wallet: playMoney ? createSandboxWallet() : NO_WALLET,
+      account,
       owner: { id: OWNER_ID, buyer: NO_BUYER },
       policy: { perPurchaseCap, dailyCap, currency, allowedMerchants: [], ...(playMoney ? { anyTestMerchant: true } : { anyMerchantPaidByOwner: true }), maxWaitingPerAgent: 20, maxRequestsPerHour: MAX_REQUESTS_PER_HOUR },
       // An owner may look at it in the evening. The live checkout is compared again before they are sent there.

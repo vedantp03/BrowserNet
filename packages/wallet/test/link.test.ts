@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 import { CredentialAlreadyUsedError, type SpendStatus } from "@browsernet/contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createLinkTestWallet, type CommandRunner } from "../src/index.ts";
 import { linkArgs, runCommand } from "../src/link-cli.ts";
 import { createFakeLinkCli, type FakeBehavior } from "./fake-link-cli.ts";
@@ -53,6 +53,16 @@ describe("command line", () => {
     expect(() => linkArgs({ action: "create", test: false })).toThrow(/--test/);
     expect(linkArgs({ action: "retrieve", id: "lsrq_1", test: true })).toEqual(["spend-request", "retrieve", "lsrq_1", "--format", "json"]);
     expect(linkArgs({ action: "create", test: true })).toEqual(["spend-request", "create", "--format", "json", "--test"]);
+  });
+
+  it("does not hand on what BrowserNet itself is set up with", async () => {
+    const names = ["BROWSERNET_OWNER_TOKEN", "SHOP_CLIENT_SECRET", "PHOTON_API_KEY", "LINK_SETTING"];
+    for (const name of names) vi.stubEnv(name, "a value");
+    onTestFinished(() => void vi.unstubAllEnvs());
+    const { stdout } = await runCommand(process.execPath, ["-p", "JSON.stringify(Object.keys(process.env))"], { timeoutMs: 10_000, maxOutputBytes: 100_000 });
+    const passed: unknown = JSON.parse(stdout);
+    expect(passed).toEqual(expect.arrayContaining(["LINK_SETTING", "PATH"]));
+    for (const name of names.slice(0, 3)) expect(passed).not.toContain(name);
   });
 
   it("refuses values that look like options", () => {

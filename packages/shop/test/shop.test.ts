@@ -82,7 +82,8 @@ function hooks(): ExecuteHooks & { seen: ObservedCheckout[]; terms: Terms[]; hal
   return recorder;
 }
 
-const failure = (code: string) => ({ kind: "failed", failure: expect.objectContaining({ code }) });
+const LISTED = { kind: "failed", merchantName: "Merinos", listing: { title: "Merino Wool Socks", price: 999, currency: "USD" } };
+const failure = (code: string) => expect.objectContaining({ kind: "failed", failure: expect.objectContaining({ code }) });
 
 describe("store domains", () => {
   it("only accepts names that Shopify gives out", () => {
@@ -403,6 +404,23 @@ describe("quoting", () => {
   ])("fails when %s", async (_name, code, secrets, prepare) => {
     prepare();
     expect(await route(secrets?.()).quote(context())).toEqual(failure(code));
+  });
+
+  it("names the item for an owner whose account is not ready, unless it is not for sale", async () => {
+    const signedOut = route(memory());
+    expect(await signedOut.quote(context())).toEqual({ ...LISTED, failure: expect.objectContaining({ code: "ACCOUNT_NOT_READY" }) });
+    withVariant({ requires: { selling_plan: true } });
+    expect(await signedOut.quote(context())).toEqual(failure("MERCHANT_ERROR"));
+    shop.products = [];
+    expect(await signedOut.quote(context())).toEqual(failure("OUT_OF_STOCK"));
+    // It still waits when nobody can name it just now.
+    shop.override = ({ tool }) => (tool === "get_product" ? { status: 503 } : undefined);
+    expect(await signedOut.quote(context())).toEqual({ kind: "failed", failure: expect.objectContaining({ code: "ACCOUNT_NOT_READY" }) });
+  });
+
+  it("names the item when the store itself is in the way", async () => {
+    withMessage("merchandise_out_of_stock");
+    expect(await route().quote(context())).toEqual({ ...LISTED, failure: expect.objectContaining({ code: "OUT_OF_STOCK" }) });
   });
 
   function withMethod(checkout: Record<string, unknown>, changes: object): Record<string, unknown> {
@@ -767,6 +785,76 @@ describe("the Shop account", () => {
     expect(shop.tokens.has(TOKEN)).toBe(false);
   });
 
+  it("says when it becomes connected and when it no longer is, and nothing in between", async () => {
+    const connection = account(memory());
+    const states: string[] = [];
+    const stop = connection.onChange(() => void connection.status().then(({ state }) => states.push(state)));
+    shop.device = "approved";
+    await connection.connect();
+    await eventually(() => states.length === 1);
+    await connection.status();
+    now += 61 * 60_000;
+    await connection.token();
+    await eventually(() => states.length === 2);
+    expect(states).toEqual(["connected", "expired"]);
+    stop();
+    await connection.connect();
+    expect(await settled(connection)).toMatchObject({ state: "connected" });
+    expect(states).toHaveLength(2);
+  });
+
+  it("gives a link that is about to run out to nobody", async () => {
+    const connection = account(memory());
+    const first = await connection.connect({ onAnyDevice: true });
+    expect(await connection.connect({ onAnyDevice: true })).toEqual(first);
+    now += 6 * 60_000;
+    const next = await connection.connect({ onAnyDevice: true });
+    expect(Date.parse(next.signIn?.expiresAt ?? "") - Date.parse(first.signIn?.expiresAt ?? "")).toBe(6 * 60_000);
+  });
+
+  it("gives a new link to an owner who has no use for the one that is out", async () => {
+    const connection = account(memory());
+    const events: string[] = [];
+    connection.onChange((event) => events.push(event));
+    const asked = (): number => shop.forms.filter(({ path }) => path === "/oauth/device").length;
+    await connection.connect({ onAnyDevice: true });
+    await connection.connect({ onAnyDevice: true });
+    expect(asked()).toBe(1);
+    expect(await connection.connect({ onAnyDevice: true, isNew: true })).toMatchObject({ state: "connecting" });
+    expect(asked()).toBe(2);
+    shop.device = "approved";
+    expect(await settled(connection)).toMatchObject({ state: "connected" });
+    // The end of the first one is no news.
+    expect(events).toEqual(["connected"]);
+  });
+
+  it("notices the end of a connection when it comes, without being asked", async () => {
+    const connection = account(memory({ state: "connected", accessToken: TOKEN, connectedAt: new Date(now).toISOString(), expiresAt: new Date(now + 50).toISOString() }));
+    const events: string[] = [];
+    connection.onChange((event) => events.push(event));
+    now += 60;
+    await eventually(() => events.length > 0);
+    expect(events).toEqual(["disconnected"]);
+    expect((await connection.status()).state).toBe("expired");
+  });
+
+  it("says when a link is over that led to nothing, but not when a new one takes its place", async () => {
+    const connection = account(memory());
+    const events: string[] = [];
+    connection.onChange((event) => events.push(event));
+    await connection.connect({ onAnyDevice: true });
+    now += 11 * 60_000;
+    await connection.connect({ onAnyDevice: true });
+    expect(events).toEqual([]);
+    shop.device = "denied";
+    await eventually(() => events.length > 0);
+    expect(await connection.status()).toMatchObject({ state: "disconnected", problem: expect.stringContaining("declined") });
+    shop.device = "limited";
+    await connection.connect({ onAnyDevice: true });
+    await connection.disconnect();
+    expect(events).toEqual(["link_ended", "link_ended"]);
+  });
+
   it("starts over when the saved file is damaged", async () => {
     expect((await account(memory({ state: "?" })).status()).state).toBe("disconnected");
   });
@@ -775,15 +863,26 @@ describe("the Shop account", () => {
     const REDIRECT = "http://localhost:4200/connections/shop/callback";
     const MINUTE = 60_000;
 
-    function registered(secrets: SecretStore = memory(), clientSecret = shop.registration.clientSecret): ShopAccount {
+    function registered(secrets: SecretStore = memory(), clientSecret = shop.registration.clientSecret, send: typeof fetch = fetch): ShopAccount {
       const registration = { clientId: shop.registration.clientId, clientSecret: new Secret(clientSecret), redirectUri: REDIRECT };
-      const created = createShopAccount({ client: client(), secrets, registration, authUrl: shop.url, clock: () => now });
+      const created = createShopAccount({ client: client(), secrets, registration, authUrl: shop.url, fetch: send, clock: () => now });
       accounts.push(created);
       return created;
     }
     const urlOf = async (connection: ShopAccount): Promise<string> => (await connection.connect()).signIn?.url ?? "";
-    async function signIn(secrets = memory()) {
-      const connection = registered(secrets);
+    /** Holds back Shop's answers to one kind of request for a token until it is told to let them through. */
+    function holdBack(grant: string) {
+      let letThrough = (): void => undefined;
+      const open = new Promise<void>((resolve) => (letThrough = resolve));
+      const send: typeof fetch = async (url, init) => {
+        const answer = await fetch(url, init);
+        if (new URLSearchParams(String(init?.body)).get("grant_type") === grant) await open;
+        return answer;
+      };
+      return { send, letThrough: () => letThrough() };
+    }
+    async function signIn(secrets = memory(), send: typeof fetch = fetch) {
+      const connection = registered(secrets, undefined, send);
       await connection.finish(shop.allow(await urlOf(connection)));
       return { connection, secrets };
     }
@@ -801,6 +900,138 @@ describe("the Shop account", () => {
       expect(await connection.finish(answer)).toMatchObject({ state: "connected" });
       expect(shop.forms).toHaveLength(1);
       expect(shop.forms[0]?.form).toMatchObject({ redirect_uri: REDIRECT });
+    });
+
+    it("can be connected from the owner's phone, where a page that leads back to this computer is no use", async () => {
+      const connection = registered();
+      expect(new URL(await urlOf(connection)).pathname).toBe("/oauth/authorize");
+      const onThisComputer = await connection.status();
+      const { signIn: link } = await connection.connect({ onAnyDevice: true });
+      // The console goes on showing its own sign-in, which lasts.
+      expect(await connection.status()).toEqual(onThisComputer);
+      expect(link).toMatchObject({ url: "https://accounts.shop.app/device?user_code=ABCD-EFGH", code: "ABCD-EFGH" });
+      expect(shop.forms.at(-1)?.form).not.toHaveProperty("client_secret");
+      shop.device = "approved";
+      // The owner is told when it ends, because it cannot be renewed.
+      expect(await settled(connection)).toMatchObject({ state: "connected", expiresAt: new Date(now + 60 * MINUTE).toISOString() });
+      now += 61 * MINUTE;
+      expect(await connection.status()).toMatchObject({ state: "expired" });
+      // On this computer it can then be connected so that it lasts.
+      await connection.finish(shop.allow(await urlOf(connection)));
+      expect(await connection.status()).toMatchObject({ state: "connected", expiresAt: null });
+    });
+
+    it("lets the owner finish on this computer while a link is out, and ends the link with that", async () => {
+      const connection = registered();
+      const events: string[] = [];
+      connection.onChange((event) => events.push(event));
+      await connection.connect({ onAnyDevice: true });
+      const url = await urlOf(connection);
+      expect(new URL(url).pathname).toBe("/oauth/authorize");
+      // A link that goes out while Shop is still completing the sign-in must not cut that off.
+      const [finished] = await Promise.all([connection.finish(shop.allow(url)), connection.connect({ onAnyDevice: true })]);
+      expect(finished).toMatchObject({ state: "connected", expiresAt: null });
+      expect(events).toEqual(["connected"]);
+      shop.device = "approved";
+      const asked = shop.forms.length;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(shop.forms.slice(asked).filter(({ path }) => path === "/oauth/token")).toEqual([]);
+      expect(await connection.status()).toMatchObject({ state: "connected", expiresAt: null });
+    });
+
+    it("gets a price with a new token when Shop refuses the old one early", async () => {
+      const { connection } = await signIn();
+      now += 5 * MINUTE;
+      shop.override = ({ tool }) => {
+        // Between the look at the account and the checkout.
+        if (tool === "create_checkout" && shop.calls(tool).length === 1) shop.tokens.clear();
+        return undefined;
+      };
+      const result = await createShopRoute({ client: client(), account: connection, country: "US" }).quote(context());
+      expect(result).toMatchObject({ kind: "quoted" });
+      expect(shop.calls("create_checkout")).toHaveLength(2);
+      expect(await connection.status()).toMatchObject({ state: "connected" });
+    });
+
+    it("renews a refused token once for all purchases that find out at the same moment", async () => {
+      const { connection } = await signIn();
+      const prices = createShopRoute({ client: client(), account: connection, country: "US" });
+      for (let round = 1; round <= 5; round += 1) {
+        now += 5 * MINUTE;
+        shop.tokens.clear();
+        const results = await Promise.all([1, 2, 3].map((n) => prices.quote(context({ purchaseId: `pur_${n}` }))));
+        expect(results.map(({ kind }) => kind)).toEqual(["quoted", "quoted", "quoted"]);
+        expect(shop.forms.filter(({ form }) => form["grant_type"] === "refresh_token")).toHaveLength(round);
+      }
+      expect(await connection.status()).toMatchObject({ state: "connected" });
+    });
+
+    it("keeps the connection when only one store does not accept it", async () => {
+      const { connection } = await signIn();
+      const lasting = { connection, wants: "registered-token-1" };
+      const fromPhone = { connection: account(), wants: TOKEN };
+      now += 5 * MINUTE;
+      shop.override = ({ tool }) => (tool === "create_checkout" ? { body: { jsonrpc: "2.0", id: 1, result: { isError: true, content: [], _meta: { "com.shopify/error": { code: "sign_in_required" } } } } } : undefined);
+      for (const { connection: used, wants } of [lasting, fromPhone]) {
+        const before = shop.calls("create_checkout").length;
+        const result = await createShopRoute({ client: client(), account: used, country: "US" }).quote(context());
+        expect(result).toMatchObject({ kind: "failed", failure: { code: "MERCHANT_ERROR", message: expect.stringContaining("although Shop does") } });
+        expect(shop.calls("create_checkout")).toHaveLength(before + 1);
+        expect(await used.status()).toMatchObject({ state: "connected" });
+        expect(await used.token()).toBe(wants);
+      }
+    });
+
+    it.each(["works", "fails"])("says that it is connected by the link while Shop still completes the other sign-in, which then %s", async (how) => {
+      const { send, letThrough } = holdBack("authorization_code");
+      const connection = registered(memory(), undefined, send);
+      const states: string[] = [];
+      connection.onChange(() => void connection.status().then(({ state }) => states.push(state)));
+      const answer = shop.allow(await urlOf(connection));
+      await connection.connect({ onAnyDevice: true });
+      if (how === "fails") shop.codes.clear();
+      const finishing = connection.finish(answer);
+      shop.device = "approved";
+      await eventually(() => states.length > 0);
+      // Whoever waits for the account goes by this, and is not told again.
+      expect(states).toEqual(["connected"]);
+      letThrough();
+      expect(await finishing).toMatchObject({ state: "connected" });
+      expect((await connection.status()).expiresAt === null).toBe(how === "works");
+    });
+
+    it("does not keep a caller waiting for a renewal longer than it has time", async () => {
+      const { send, letThrough } = holdBack("refresh_token");
+      const { connection } = await signIn(memory(), send);
+      now += 59 * MINUTE;
+      const patience = new AbortController();
+      const asked = connection.delivery(patience.signal);
+      await eventually(() => shop.forms.some(({ form }) => form["grant_type"] === "refresh_token"));
+      patience.abort(new Error("no more time"));
+      await expect(asked).rejects.toThrow("no more time");
+      // The renewal itself goes on, because the old refresh token is used up.
+      letThrough();
+      expect(await connection.token()).toBe("registered-token-2");
+    });
+
+    it("tells about a sign-in by redirect once it is over", async () => {
+      const fresh = registered();
+      const states: string[] = [];
+      fresh.onChange(() => void fresh.status().then(({ state }) => states.push(state)));
+      await fresh.finish(shop.allow(await urlOf(fresh)));
+      await eventually(() => states.length === 1);
+      expect(states).toEqual(["connected"]);
+    });
+
+    it("tells nobody about a renewal", async () => {
+      const { connection } = await signIn();
+      let changes = 0;
+      connection.onChange(() => (changes += 1));
+      now += 59 * MINUTE;
+      expect(await connection.token()).toBe("registered-token-2");
+      expect(changes).toBe(0);
+      await connection.disconnect();
+      expect(changes).toBe(1);
     });
 
     it("renews the sign-in by itself before it ends, once for all calls that need it", async () => {
@@ -834,7 +1065,7 @@ describe("the Shop account", () => {
       now += 5 * MINUTE;
       await expect(connection.token()).rejects.toMatchObject({ kind: "unavailable" });
       expect(await connection.status()).toMatchObject({ state: "connected", problem: expect.stringContaining("could not be asked") });
-      expect(await connection.delivery(signal)).toMatchObject({ code: "ACCOUNT_NOT_READY", message: expect.stringContaining("just now") });
+      expect(await connection.delivery(signal)).toMatchObject({ code: "MERCHANT_ERROR", message: expect.stringContaining("just now") });
       shop.refreshFails = { status: 400, body: { error: "invalid_grant" } };
       expect(await connection.token()).toBeUndefined();
       expect(await connection.status()).toMatchObject({ state: "expired" });

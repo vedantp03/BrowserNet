@@ -294,7 +294,7 @@ describe("the conversation", () => {
     await text("keyboard");
     await text("quiet keyboard");
     expect((await purchases()).map(({ state }) => state).toSorted()).toEqual(["abandoned", "awaiting_approval"]);
-    expect(await text("done")).toEqual([expect.stringContaining("stopped looking")]);
+    expect(await text("done")).toEqual(["OK, I turned down Keyboard one. Text me whenever you want something."]);
     expect((await purchases()).every(({ state }) => state === "abandoned")).toBe(true);
   });
 

@@ -34,6 +34,8 @@ const ReceivedSchema = z.object({
       receivedBy: z.object({ id: z.string().min(1) }),
       space: z.object({ id: z.string().min(1) }),
       timestamps: z.object({ receivedAt: z.iso.datetime({ offset: true }) }),
+      /** An iMessage line takes SMS and RCS too. Messages from before Photon noted this do not say. */
+      metadata: z.object({ transport: z.string().optional() }).optional(),
     }),
   }),
 });
@@ -69,10 +71,10 @@ function eventOf(value: unknown): PhoneEvent | null {
   if (!DirectSchema.safeParse(value).success) return null;
   const received = ReceivedSchema.safeParse(value);
   if (!received.success) return { kind: "unreadable", error: received.error };
-  const { id, content, sentBy, receivedBy, space, timestamps } = received.data.data.object;
+  const { id, content, sentBy, receivedBy, space, timestamps, metadata } = received.data.data.object;
   if (!SAYS_SOMETHING.has(content.type)) return null;
   const texts = [content, ...(content.parts ?? [])].flatMap(({ type, format, text }) => (type === "text" && text !== undefined ? [wordsOf(format, text)] : []));
-  return { kind: "text", id, from: sentBy.handle, thread: { spaceId: space.id, senderId: receivedBy.id }, text: texts.length === 0 ? null : texts.join("\n"), at: Date.parse(timestamps.receivedAt) };
+  return { kind: "text", id, from: sentBy.handle, isForgeable: (metadata?.transport ?? "imessage") !== "imessage", thread: { spaceId: space.id, senderId: receivedBy.id }, text: texts.length === 0 ? null : texts.join("\n"), at: Date.parse(timestamps.receivedAt) };
 }
 
 const codeOf = (error: ApiError): string | undefined => z.object({ code: z.string().regex(/^[A-Z_]{1,60}$/) }).safeParse(error.body).data?.code;

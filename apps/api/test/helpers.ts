@@ -48,7 +48,7 @@ export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, 
       return PRODUCT;
     },
   };
-  const storeAccount: StoreAccount = { status: answer("status", STATUS), connect: answer("connect", STATUS), disconnect: answer("disconnect", STATUS), finish: answer("finish", STATUS) };
+  const storeAccount: StoreAccount = { status: answer("status", STATUS), connect: answer("connect", STATUS), disconnect: answer("disconnect", STATUS), finish: answer("finish", STATUS), onChange: () => () => undefined };
   const texts: TextLine = {
     conversation: () => {
       calls.push("conversation");

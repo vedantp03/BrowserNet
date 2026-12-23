@@ -145,14 +145,14 @@ async function connect(app: App, page: Page, name: string, agent: AgentApp): Pro
   return { tools, close: () => client.close(), refused: () => tools("list_purchases", {}).then(({ isError }) => isError, () => true) };
 }
 
-/** Searches, asks for the first offer, and gives the ID of the purchase once it waits for the owner. */
-async function ask(tools: Tools, query: string): Promise<string> {
+/** Searches, asks for the first offer, and gives the ID of the purchase once it waits for the owner or for their account. */
+async function ask(tools: Tools, query: string, until = "awaiting_approval"): Promise<string> {
   const [offer] = ProductsSchema.parse((await tools("search_products", { query })).data).products.flatMap(({ offers }) => offers);
   if (offer === undefined) throw new Error("no offer");
   const asked = await tools("request_purchase", { merchant_id: offer.merchant_id, sku: offer.sku, quantity: 1, max_total: offer.price * 3, reason: "You asked me to buy one of these.", request_id: `e2e-${query.replaceAll(" ", "-")}` });
   if (asked.isError) throw new Error(asked.text);
   const { purchase_id: id } = PurchaseViewSchema.parse(asked.data).purchase;
-  await settle(tools, id, ["awaiting_approval"]);
+  await settle(tools, id, [until]);
   return id;
 }
 
@@ -212,7 +212,16 @@ async function live(browser: Browser, app: App, shop: FakeShop): Promise<void> {
   const agent = new AgentApp("Live Agent", await freePort());
   const { tools, close } = await connect(app, page, "Live Agent", agent);
   try {
+    // The agent is faster than the owner, who has not connected Shop yet.
+    const id = await ask(tools, "wool socks", "on_hold");
+    await page.goto(`${app.consoleUrl}/texts`);
+    await page.getByText(/^BrowserNet: Live Agent picked Merino Wool Socks, \$9\.99 before delivery and taxes\. I need your Shop account/).waitFor({ timeout: 20_000 });
+    check("live: the owner gets a link for Shop by text", ((await page.locator(".text a").last().getAttribute("href")) ?? "").startsWith("https://accounts.shop.app/"));
+    await page.goto(`${app.consoleUrl}/purchases/${id}`);
+    await page.getByRole("heading", { name: "Waiting for your Shop account" }).waitFor();
+    await page.screenshot({ path: "/tmp/browsernet-console/e2e-hold.png", fullPage: true });
     await page.goto(app.consoleUrl);
+    await page.getByRole("heading", { name: "1 purchase waits for your Shop account" }).waitFor();
     await page.getByRole("link", { name: "Go to Connections" }).click();
     await page.getByRole("button", { name: "Connect Shop" }).click();
     const opened = page.waitForEvent("popup");
@@ -224,7 +233,8 @@ async function live(browser: Browser, app: App, shop: FakeShop): Promise<void> {
     await page.getByText(ADDRESS.street_address).waitFor({ timeout: 20_000 });
     check("live: the first page notices the finished sign-in by itself", true);
 
-    const id = await ask(tools, "wool socks");
+    await settle(tools, id, ["awaiting_approval"]);
+    check("live: the same purchase goes on by itself after that", true);
     await page.goto(`${app.consoleUrl}/purchases/${id}`);
     await page.getByRole("heading", { name: "Buy this from Merinos for $18.21?" }).waitFor();
     check("live: the owner sees where it goes", await page.getByText(ADDRESS.street_address).first().isVisible());
@@ -292,6 +302,20 @@ async function play(browser: Browser, app: App, shop: FakeShop): Promise<void> {
   check("play: no errors in the browser", problems.length === 0, problems.join(" | "));
 }
 
+/** Browsers and agents take either address for "localhost", so a stranger on one of them would get the owner's password. */
+async function strangersCanListen({ apiUrl, consoleUrl }: App): Promise<string[]> {
+  const open: string[] = [];
+  for (const { port } of [new URL(apiUrl), new URL(consoleUrl)]) {
+    for (const host of ["127.0.0.1", "::1"]) {
+      const stranger = createServer();
+      const got = await new Promise<boolean>((resolve) => stranger.once("error", () => resolve(false)).listen({ host, port: Number(port), exclusive: true }, () => resolve(true)));
+      if (got) open.push(`${host}:${port}`);
+      await new Promise((resolve) => (got ? stranger.close(resolve) : resolve(null)));
+    }
+  }
+  return open;
+}
+
 /** Everything BrowserNet keeps is for the owner's eyes only. */
 async function checkFiles(app: App): Promise<void> {
   const names = (await readdir(app.dataDir)).filter((name) => name.endsWith(".json"));
@@ -317,12 +341,16 @@ try {
   apps.push(playApp);
   await Promise.all([practice(browser, practiceApp), live(browser, liveApp, shop), play(browser, playApp, playShop)]);
   await Promise.all(apps.map(checkFiles));
+  const open = (await Promise.all(apps.map(strangersCanListen))).flat();
+  check("no other program can listen where BrowserNet and its console are", open.length === 0, open.join());
 } catch (error) {
   check("the run reached its end", false, error instanceof Error ? error.message : String(error));
 } finally {
   await browser.close();
   const codes = await Promise.all(apps.map((app) => app.stop()));
   check("BrowserNet and its console stop cleanly", codes.every((code) => code === 0), codes.join());
+  const free = (await Promise.all(apps.map(strangersCanListen))).flat();
+  check("and leave their addresses free again", free.length === apps.length * 4, free.join());
   await Promise.all(apps.map(({ dataDir }) => rm(dataDir, { recursive: true, force: true })));
   await Promise.all([shop.stop(), playShop.stop()]);
 }

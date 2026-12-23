@@ -3,6 +3,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { DecisionPanel } from "@/components/decision-panel.tsx";
+import { HoldStep } from "@/components/hold-step.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
 import { FailureSheet, HandoffSheet, OrderSheet, WalletStep } from "@/components/outcome.tsx";
 import { CheckoutOver, OrderChoice } from "@/components/order-choice.tsx";
@@ -14,7 +15,7 @@ import { StateMark } from "@/components/state-mark.tsx";
 import { Timeline } from "@/components/timeline.tsx";
 import { PurchaseIdSchema } from "@/lib/api.ts";
 import { amountOf, explanation, headline, inProgress, isToPay, mayChange, paymentFact, versionOf } from "@/lib/purchases.ts";
-import { agentName, connect, loadPurchase } from "@/lib/server.ts";
+import { agentName, connect, loadPurchase, loadStoreAccount } from "@/lib/server.ts";
 
 interface Props {
   params: Promise<{ id: string }>;
@@ -54,6 +55,8 @@ export default async function PurchasePage({ params }: Props) {
   const toPay = isToPay(purchase);
   const checkoutOver = state === "handed_off" && handoff?.reason === "CHECKOUT_OVER";
   const agent = await agentName(purchase.agentId);
+  const account = state === "on_hold" ? await loadStoreAccount() : null;
+  const mustConnect = account !== null && account.ok && account.data !== null && account.data.state !== "connected";
 
   return (
     <>
@@ -74,6 +77,7 @@ export default async function PurchasePage({ params }: Props) {
         </p>
       )}
       {purchase.walletApprovalUrl !== null && <WalletStep url={purchase.walletApprovalUrl} purchase={purchase} />}
+      {state === "on_hold" && <HoldStep purchase={purchase} isConnected={!mustConnect} />}
       {/* When the payment page is gone, an order that was found is the first thing to look at. */}
       {checkoutOver && <OrderChoice purchase={purchase} />}
       {state === "handed_off" && handoff && (toPay ? <PayStep purchase={purchase} handoff={handoff} /> : checkoutOver ? <CheckoutOver purchase={purchase} /> : <HandoffSheet purchase={purchase} handoff={handoff} />)}

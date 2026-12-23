@@ -2,17 +2,20 @@ import {
   CautionSchema,
   CheckoutHalt,
   LineSchema,
+  ListingSchema,
   quoteHash,
   QuoteSchema,
   ReviewSchema,
   TotalsSchema,
   type Caution,
   type Failure,
+  type Listing,
   type Merchant,
   type Quote,
   type QuoteResult,
   type RouteKind,
   type RouteState,
+  untilAborted,
 } from "@browsernet/contracts";
 import { z } from "zod";
 import { runBounded } from "./async.ts";
@@ -31,10 +34,33 @@ const LooseQuoteSchema = QuoteSchema.extend({
   totals: TotalsSchema.extend({ total: PlausibleMoneySchema }),
 });
 
-/** Gets a quote for a draft and records it, or records why there is none. Leaves the draft alone when stopped. */
+/**
+ * Gets a quote for a draft and records it, or records why there is none. Leaves the draft alone when stopped.
+ * When only the owner's account is in the way, the purchase waits for the owner instead of failing.
+ */
 export async function quoteDraft(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): Promise<void> {
-  const change = await findQuote(kernel, row, stop);
-  if (change !== null) await kernel.persist(row.purchase.id, (current) => (isIn(current, "draft") ? change : null));
+  const since = kernel.now();
+  const found = await findQuote(kernel, row, stop);
+  if (found === null) return;
+  const { failure = null, ...known } = found.fields ?? {};
+  const change: Change =
+    failure?.code === "ACCOUNT_NOT_READY" && kernel.account != null
+      ? { to: "on_hold", fields: { ...known, hold: { message: failure.message, since } }, data: { message: failure.message } }
+      : found;
+  await kernel.persist(row.purchase.id, (current) => (isIn(current, "draft") ? change : null));
+}
+
+/** Has a purchase on hold tried again when the owner has connected their account since it was last tried. */
+export async function leaveHold(kernel: Kernel, { purchase }: PurchaseRow, stop: AbortSignal): Promise<boolean> {
+  if (kernel.account == null || purchase.hold === null) return false;
+  const status = await untilAborted(kernel.account.status(), stop).catch((error: unknown) => {
+    if (stop.aborted) return null;
+    throw error;
+  });
+  if (status === null) return false;
+  const { state, connectedAt } = status;
+  if (state !== "connected" || connectedAt === null || Date.parse(connectedAt) <= Date.parse(purchase.hold.since)) return false;
+  return (await kernel.advance(purchase.id, (current) => (isIn(current, "on_hold") ? { to: "draft" } : null))).changed;
 }
 
 async function findQuote(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): Promise<Change | null> {
@@ -71,7 +97,10 @@ async function findQuote(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): P
       );
     }
     const result = run.settled.value;
-    if (result.kind === "failed") return failed(cleanFailure(result.failure, purchase));
+    if (result.kind === "failed") {
+      const change = failed(cleanFailure(result.failure, purchase));
+      return { ...change, fields: { ...change.fields, ...nameOfStore(result), ...listingOf(result) } };
+    }
     if (result.kind === "quoted") return acceptQuote(kernel, row, merchant, route, result);
     await kernel.record(purchase.id, [{ actor: "system", type: "quote.route_unsupported", data: { route, detail: cleanText(String(result.detail), 300) } }]);
   }
@@ -79,6 +108,17 @@ async function findQuote(kernel: Kernel, row: PurchaseRow, stop: AbortSignal): P
 }
 
 type Quoted = Extract<QuoteResult, { kind: "quoted" }>;
+
+function nameOfStore({ merchantName }: { merchantName?: string }): { merchantName?: string } {
+  const name = merchantName === undefined ? "" : cleanText(merchantName, 80);
+  return name === "" ? {} : { merchantName: name };
+}
+
+function listingOf({ listing }: { listing?: Listing }): { listing?: Listing } {
+  const { data } = ListingSchema.extend({ title: z.string() }).safeParse(listing);
+  const title = cleanText(data?.title ?? "", 200);
+  return data === undefined || title === "" ? {} : { listing: { ...data, title } };
+}
 
 async function acceptQuote(kernel: Kernel, row: PurchaseRow, merchant: Merchant, route: RouteKind, result: Quoted): Promise<Change> {
   const { request } = row.purchase;
@@ -120,11 +160,10 @@ async function acceptQuote(kernel: Kernel, row: PurchaseRow, merchant: Merchant,
   }
   const hash = quoteHash(quote);
   const cautions = [...(await findCautions(kernel, row)), ...extras.data.cautions];
-  const merchantName = result.merchantName === undefined ? "" : cleanText(result.merchantName, 80);
   return {
     to: "quoted",
     actor: "merchant",
-    fields: { quote, quoteHash: hash, cautions, review, ...(merchantName === "" ? {} : { merchantName }) },
+    fields: { quote, quoteHash: hash, cautions, review, ...nameOfStore(result) },
     data: { route, quoteHash: hash, total: quote.totals.total, currency: quote.currency, ...(cautions.length > 0 && { cautions: cautions.map(({ code }) => code) }) },
     route,
     routeState,

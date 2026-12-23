@@ -85,7 +85,7 @@ const LOCK_SPACE_AGENTS = 4208;
 const COUNTED_STATES: readonly PurchaseState[] = ["approved", "paying", "submitted", "handed_off", "confirmed"];
 
 /** States in which the owner has the item, may have it, or is about to buy it. Requests made at the same moment count too. */
-const MAYBE_BOUGHT_STATES: readonly PurchaseState[] = ["draft", "quoted", "awaiting_approval", "approved", "paying", "submitted", "handed_off", "confirmed"];
+const MAYBE_BOUGHT_STATES: readonly PurchaseState[] = ["draft", "on_hold", "quoted", "awaiting_approval", "approved", "paying", "submitted", "handed_off", "confirmed"];
 
 type Param = string | number | boolean | null;
 
@@ -111,7 +111,7 @@ export interface PurchaseRow {
   auditHead: ChainHead;
 }
 
-type PurchaseFields = Partial<Pick<Purchase, "quote" | "quoteHash" | "approval" | "walletApprovalUrl" | "walletMaxCharge" | "card" | "order" | "candidates" | "payableUntil" | "merchantName" | "cautions" | "review" | "failure" | "handoff">>;
+type PurchaseFields = Partial<Pick<Purchase, "hold" | "listing" | "quote" | "quoteHash" | "approval" | "walletApprovalUrl" | "walletMaxCharge" | "card" | "order" | "candidates" | "payableUntil" | "merchantName" | "cautions" | "review" | "failure" | "handoff">>;
 
 /** One atomic step: at most one state transition, the fields that go with it, and its audit events. */
 export interface Change {
@@ -191,6 +191,8 @@ export interface Store {
   /** Everything that still needs work, including what was confirmed, cancelled or abandoned after `watchSince`. */
   unfinished(watchSince: string): Promise<{ id: string; state: PurchaseState }[]>;
   expiredQuotes(now: string): Promise<string[]>;
+  /** What has been on hold since then or longer. */
+  oldHolds(since: string): Promise<string[]>;
   counts(): Promise<{ states: StateCount[]; medianApprovalToConfirmedMs: number | null }>;
 }
 
@@ -293,6 +295,7 @@ function nextPurchase(current: Purchase, change: Change, at: string): Purchase {
   if (change.to === "submitted") next.submittedAt = at;
   if (isSettled(change.to)) next.settledAt = at;
   if (next.handoff?.reason === "OWNER_PAYMENT" && change.to === "handed_off") next.payableSince ??= at;
+  if (change.to !== "on_hold") next.hold = null;
   if (change.to !== "approved") next.walletApprovalUrl = null;
   if (change.to !== "handed_off") {
     next.handoff = null;
@@ -337,7 +340,7 @@ class SqlStore implements Store {
         const row = await findExisting();
         if (row !== null) return { row, created: false };
         const [counts] = await sql.query(
-          `SELECT (count(*) FILTER (WHERE state IN ('draft', 'quoted', 'awaiting_approval')))::int AS waiting,
+          `SELECT (count(*) FILTER (WHERE state IN ('draft', 'on_hold', 'quoted', 'awaiting_approval')))::int AS waiting,
                   (count(*) FILTER (WHERE (body::json->>'createdAt')::timestamptz > $2::timestamptz))::int AS recent
            FROM purchases WHERE agent_id = $1`,
           [purchase.agentId, recent?.since ?? purchase.createdAt],
@@ -485,7 +488,7 @@ class SqlStore implements Store {
   async unfinished(watchSince: string): Promise<{ id: string; state: PurchaseState }[]> {
     const rows = await this.#open().query(
       `SELECT id, state FROM purchases
-       WHERE state IN ('draft', 'quoted', 'approved', 'paying', 'submitted', 'handed_off')
+       WHERE state IN ('draft', 'on_hold', 'quoted', 'approved', 'paying', 'submitted', 'handed_off')
           OR spend_release_due
           OR (state IN ('confirmed', 'cancelled') AND settled_at >= $1::timestamptz)
           OR (state = 'abandoned' AND body::json->>'payableSince' IS NOT NULL AND settled_at >= $1::timestamptz)
@@ -497,6 +500,11 @@ class SqlStore implements Store {
 
   async expiredQuotes(now: string): Promise<string[]> {
     const rows = await this.#open().query("SELECT id FROM purchases WHERE state = 'awaiting_approval' AND quote_expires_at <= $1::timestamptz", [now]);
+    return rows.map((row) => z.object({ id: z.string() }).parse(row).id);
+  }
+
+  async oldHolds(since: string): Promise<string[]> {
+    const rows = await this.#open().query("SELECT id FROM purchases WHERE state = 'on_hold' AND (body::json->>'updatedAt')::timestamptz <= $1::timestamptz", [since]);
     return rows.map((row) => z.object({ id: z.string() }).parse(row).id);
   }
 
@@ -637,7 +645,7 @@ function schemaStatements(): string[] {
 /** In memory without `dataDir`. PGlite runs without fsync: commits survive a process crash, not a power cut. */
 export async function openPgliteStore(options: { dataDir?: string } = {}): Promise<Store> {
   const { dataDir } = options;
-  if (dataDir !== undefined && !dataDir.includes("://")) await mkdir(dirname(dataDir), { recursive: true });
+  if (dataDir !== undefined && !dataDir.includes("://")) await mkdir(dirname(dataDir), { recursive: true, mode: 0o700 });
   return openStore(pgliteDriver(await PGlite.create(dataDir === undefined ? {} : { dataDir })));
 }
 

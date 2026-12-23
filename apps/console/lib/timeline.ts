@@ -19,6 +19,7 @@ export const ACTOR_COPY: Readonly<Record<AuditEvent["actor"], string>> = {
 
 export const STATE_EVENT_COPY: Readonly<Record<PurchaseState, string>> = {
   draft: "The agent asked for this purchase.",
+  on_hold: "The purchase had to wait for your Shop account.",
   quoted: "The merchant gave a quote.",
   awaiting_approval: "BrowserNet asked you to approve the quote.",
   approved: "You approved the exact total.",
@@ -111,6 +112,7 @@ function describe(event: AuditEvent, approved: boolean, isPlay: boolean): string
   const state = PurchaseStateSchema.safeParse(event.type.slice("state.".length));
   if (!state.success) return null;
   if (state.data === "confirmed" && event.actor === "owner") return "You said which order this is.";
+  if (state.data === "draft" && event.data.from === "on_hold") return event.actor === "owner" ? "You had BrowserNet try again." : "Your Shop account was ready, so BrowserNet tried again.";
   if (state.data === "abandoned" && event.actor === "owner" && approved) return "You called the purchase off.";
   return (state.data === "abandoned" && WHO_CALLED_IT_OFF[event.actor]) || STATE_EVENT_COPY[state.data];
 }

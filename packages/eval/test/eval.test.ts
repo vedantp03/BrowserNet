@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SCENARIOS, type SandboxRoute, type ScenarioSku } from "@browsernet/contracts";
@@ -157,8 +157,10 @@ describe("a BrowserNet that misbehaves", () => {
   });
 
   it("is caught leaking a card number, and the report does not repeat it", async () => {
-    const outDir = await mkdtemp(join(tmpdir(), "eval-report-"));
-    cleanups.push(() => rm(outDir, { recursive: true, force: true }));
+    const parent = await mkdtemp(join(tmpdir(), "eval-report-"));
+    cleanups.push(() => rm(parent, { recursive: true, force: true }));
+    const data = join(parent, "data");
+    const outDir = join(data, "eval");
     const { failedChecks, details } = await sabotaged(
       "BN-DECLINE",
       ({ purchase, audit }) => {
@@ -171,6 +173,8 @@ describe("a BrowserNet that misbehaves", () => {
     expect(details).toMatch(/GET \/v1\/purchases\/\S+ as agent returned a card number ending in 1984/);
     expect(details).toMatch(/audit as owner returned a card number/);
     for (const name of ["report.json", "report.md"]) expect(await readFile(join(outDir, name), "utf8")).not.toMatch(/4000 ?0099 ?9000 ?1984/);
+    // The first one may be where BrowserNet keeps everything else.
+    for (const folder of [data, outDir]) expect((await stat(folder)).mode & 0o777).toBe(0o700);
   });
 
   it("is caught leaking a card number through an endpoint that belongs to no run", async () => {

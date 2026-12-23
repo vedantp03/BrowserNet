@@ -61,6 +61,7 @@ A reviewer should try to break each one.
    A program that can read the owner's files is out of scope.
    A YES by text approves only the quote that was in the last question, and only when our last text about it had reached the owner before they sent it.
    Only a sender that is known to be the owner may be passed to `TextLine.receive` or `TextShopper.take`, and only the owner can say which phone number is theirs.
+   A text that came as SMS or RCS is not acted on, because its sender can be faked.
    An agent that answers the owner's texts never gets to hear a YES, and what it says cannot contain a link.
 9. **Merchant text is data.**
    Titles, messages and errors from merchants are length-limited and stripped of control characters before they are stored, and are escaped when shown.
@@ -109,7 +110,7 @@ findPlayMerchant(id: string, currency: string): Merchant | null                 
 withPlayMoney(route: RouteAdapter): RouteAdapter
 
 // packages/texting
-openTextShopper(options: { service; catalog; owner: Actor; limit; agentName; helper?; store; ... }): Promise<TextShopper>  // the conversation
+openTextShopper(options: { service; catalog; account?; owner: Actor; limit; agentName; helper?; store; ... }): Promise<TextShopper>  // the conversation
 openPhoneLine(options: { texts: TextShopper; service: PhoneService; owner: string; number; conversation; store; ... }): Promise<PhoneLine>
 createPhotonService(options: { projectId: string; apiKey: Secret }): PhoneService                                          // Apple's Messages app
 
@@ -138,7 +139,13 @@ runEval(options): Promise<EvalReport>
 ```
 
 Default ports: API 4100, console 4200, sandbox shop 4300, sandbox payment origin 4301, sandbox rogue origin 4302.
-Everything binds to `127.0.0.1` and is addressed as `localhost`.
+Everything binds to `127.0.0.1`.
+
+The API and the console are addressed as `localhost`, by agents, browsers and Shop's redirect.
+Many programs try `[::1]` first for that name, so `listenOnLocalhost` holds that address too and passes connections on to `127.0.0.1`.
+Otherwise another program could listen there, and would be sent the owner token and the console's password.
+BrowserNet's own programs use `127.0.0.1` and do not depend on the name.
+This protects only while BrowserNet runs, and a console that is started on its own with `npm run console` holds `127.0.0.1` alone.
 
 ## Core
 
@@ -147,6 +154,13 @@ Audit events are append-only and hash-chained; `audit()` recomputes the chain, a
 
 1. `requestPurchase` stores a `draft` and returns.
    The pair (agent, idempotency key) is unique: the same body returns the same purchase, a different body is `IDEMPOTENCY_CONFLICT`.
+   With `ACCOUNT_NOT_READY` it goes `on_hold` instead of failing, when there is an owner's account that could change that.
+   It returns to `draft` when the account gets connected, or when the owner says so with `retry`.
+   A restart alone changes nothing about it, because an account that was already connected still lacks what it lacked.
+   After `holdTtlMs`, a day by default, it fails after all.
+   It keeps its ID all the way, so neither the agent nor the texts have to ask for the item a second time.
+   A route that fails can say what the store calls the item and lists it at.
+   That becomes the purchase's `listing`, so the owner knows what they are asked to see to their account for.
 2. Quote: try `merchant.routes` in order, moving on only for `unsupported`.
    Check the quote against the request (SKU, quantity, `maxTotal`), `totalsAddUp`, and the owner's caps.
    Then `quoted`, then `awaiting_approval`.
@@ -172,7 +186,7 @@ Audit events are append-only and hash-chained; `audit()` recomputes the chain, a
    A refund updates `order.refunded`; a cancelled order moves the state to `cancelled`, with the merchant's reason if it gave one.
    A look that finds nothing new only moves `orderCheckedAt`, without an audit event.
    A confirmed order is never described as sent unless the merchant said so.
-8. `start()` recovers unfinished work: `draft` quotes again, `approved` carries on, `paying` becomes `failed` with `CHECKOUT_INTERRUPTED` and its spend is cancelled, `submitted` and `handed_off` reconcile.
+8. `start()` recovers unfinished work: `draft` quotes again, `on_hold` goes on waiting, `approved` carries on, `paying` becomes `failed` with `CHECKOUT_INTERRUPTED` and its spend is cancelled, `submitted` and `handed_off` reconcile.
    Never re-execute a `paying` or `submitted` purchase.
    `stop()` waits for work in flight or aborts it cleanly.
 
@@ -231,7 +245,10 @@ There are two ways to sign in:
   Only an answer with the `state` of the sign-in that the owner started counts.
   BrowserNet then renews the sign-in by itself, two minutes before it ends, and all calls that need it at that moment share one renewal.
   When Shop cannot be asked, the token stays in use until it is over, and nothing is forgotten.
-- Without one, it uses the device flow with the public client ID that Shop offers for prototypes, and the owner signs in again after an hour.
+- With the public client ID that Shop offers for prototypes, it uses the device flow.
+  The page works on any device, and the owner signs in again after an hour, because there is nothing to renew it with.
+  This is for a BrowserNet without a registration, and for every link that goes to the owner's phone: a page that leads back to `localhost` cannot be finished there, and Shop refuses the device flow to a registration (`unauthorized_client`, tried in December 2026).
+  Once the console has a public address, the first way works on the phone too.
 
 The registration's secret comes from `.env` or the environment, goes only to Shop's token and revoke addresses, and is kept from the console's process.
 
@@ -241,18 +258,10 @@ The registration's secret comes from `.env` or the environment, goes only to Sho
   Stores usually have the address already, under an ID of their own, so addresses are compared by name and address lines and never by ID.
   An address that is already right is not sent again, because stores then drop the delivery options.
   An obstacle becomes a typed failure, such as `ACCOUNT_NOT_READY` when Shop has no address.
+  When Shop refuses the sign-in, it is renewed, once for all calls that find out at the same moment, and the quote is tried once more.
+  When only the store refuses it and Shop still accepts it, that is a `MERCHANT_ERROR`, and the connection stays.
+  When Shop cannot be reached, that is a `MERCHANT_ERROR`, because the owner's account is not the reason.
 - A store that says it needs something from the buyer in person gives the caution `MERCHANT_ASKS_MORE`, because its final total can still differ.
-
-### Play money
-
-`withPlayMoney` wraps the route, so quotes and the last look at the live checkout are the store's own.
-The comparison with the approval, terms included, happens in `authorizePayment` instead of `confirmHandoff`, and stops at the same differences.
-The payment page is then dropped, so nobody can pay there by mistake.
-The order is made up from the purchase's ID, and the store is never asked about it.
-
-The merchant is a test merchant that BrowserNet pays with its sandbox wallet.
-Its only payment origin is `https://play-money.invalid`, so no store is registered to receive a card, and the card is never looked at.
-Every quote carries the caution `PLAY_MONEY`, which the texts, the console and the agents' tools go by, so that none of them calls it an order.
 - The payment page is on the store's domain, or at `https://shop.app/checkouts/` when the owner is signed in, because Shop runs the checkout.
   Any other address is refused.
 - `payments_spend_permission_not_covered` only says that an agent may not spend the owner's money, so it is no obstacle and no caution.
@@ -266,6 +275,17 @@ Every quote carries the caution `PLAY_MONEY`, which the texts, the console and t
 - Reads may be repeated.
   A write is sent once, because its answer may be lost after it took effect.
 
+### Play money
+
+`withPlayMoney` wraps the route, so quotes and the last look at the live checkout are the store's own.
+The comparison with the approval, terms included, happens in `authorizePayment` instead of `confirmHandoff`, and stops at the same differences.
+The payment page is then dropped, so nobody can pay there by mistake.
+The order is made up from the purchase's ID, and the store is never asked about it.
+
+The merchant is a test merchant that BrowserNet pays with its sandbox wallet.
+Its only payment origin is `https://play-money.invalid`, so no store is registered to receive a card, and the card is never looked at.
+Every quote carries the caution `PLAY_MONEY`, which the texts, the console and the agents' tools go by, so that none of them calls it an order.
+
 ## Texting
 
 `packages/texting` lets the owner shop by text message, and tells them by text what happens to every purchase.
@@ -277,11 +297,13 @@ It is on the console's Texts page, and on the owner's phone once they have conne
 BrowserNet itself has no language model.
 The owner's own agent answers when they have chosen one on the Texts page, and fixed rules do otherwise.
 
-- BrowserNet keeps the plainest words for itself: YES, NO, STOP, START, HELP, DONE and a few that mean the same.
+- BrowserNet keeps the plainest words for itself: YES, NO, STOP, START, HELP, DONE, LINK and a few that mean the same.
   Everything else goes to the agent as it is, together with which purchase the owner is being asked about.
 - The agent shops with the same tools as any other, under a key of its own, and shows an item by requesting it.
   BrowserNet then asks the question with the exact total, so the agent cannot get a price or an address wrong.
 - What the agent says comes with its name in front and without links, because stores write what it reads.
+  Phones turn a bare name such as `shop.example` or `maps:` into a link as well, so `theirWords` breaks those up, in the words of stores and agents alike.
+  A phone number stays, because a store's notice may need one and a phone asks before it calls.
 - One turn at a time.
   Texts that come during a turn wait for the next one, and a YES during a turn has to be repeated, because it could be for what the agent is about to find.
 - When the agent has said something while a question is open, the question is repeated in short, so that a YES cannot be meant for what the agent said.
@@ -318,6 +340,35 @@ A plan has a limited number of places, so disconnecting gives the place back.
 
 Whose phone it is and its place at Photon are in `phone.json`, and how far the conversation has got is in `phone-state.json`, both 0600.
 
+### Connecting Shop by text
+
+The owner is asked for their Shop account when a purchase is `on_hold`, whoever had asked for it.
+
+- The owner first reads what was found, by whom, and what the store lists it at.
+- When Shop is not connected, they get a link that works on any device, with the code that Shop's page has to show.
+  The owner's own agent has its say first, and never gets the link.
+- Once Shop is connected, wherever that happened, the core goes on with everything that waited, and the owner is told so.
+- When the account lacks something else, such as an address, the owner is told what, and DONE tries it again.
+- While something is on hold or a link is out, and for ten minutes after Shop was connected, "done" and "I connected it" mean that the owner did their part.
+  At other times "done" ends everything.
+  A YES that could still be about Shop has to be repeated.
+- LINK gets a link with a new code, because whoever asks has no use for the one before.
+  Everything else repeats the link that is out, because the owner may be on its page.
+  When the owner says that Shop shows another code, they are told not to allow it, also when an agent answers their other texts.
+- NO drops the newest item that waits when no other question is open, and the answer names it and what still waits.
+  An agent that has spoken since then gets the NO instead, because it can be an answer to what it said.
+- Fixed rules cannot tell small talk from a search, and people talk about the link while an item waits for it.
+  So only a text that can be nothing else, such as one with a price or "a mug instead", starts another search then.
+  Any other text gets an explanation, and SEARCH looks for its words.
+  The waiting item is only dropped once something else was found.
+  When the owner's agent looks for something else, it says itself whether that comes instead of the waiting item or as well.
+- When the owner declines at Shop or the link runs out, they are told, and what waits keeps waiting.
+  A link does not outlive the process that made it, so the owner gets a new one after a restart if the old one would still have worked.
+- What BrowserNet has settled about Shop without the agent is told to it with the next text, so it does not go by an older state.
+- When Shop ends the connection while an order is being followed, the owner is told, because a cancellation would go unnoticed.
+  The news about an order only promises more news when Shop is connected.
+- A phone that was connected after the link went out gets it with its next text, and START sends it again after a STOP.
+
 ### Fixed rules
 
 - A text is an answer when it consists of nothing but known words, such as YES, NO, OPTIONS, DONE or STOP.
@@ -336,6 +387,7 @@ Whose phone it is and its place at Photon are in `phone.json`, and how far the c
 - The question holds everything that the YES covers: item, options, total and its parts, address, cautions and the store's notices.
   A YES approves the quote hash of that question and nothing else.
   A YES within 5 seconds of a question that replaced another one has to be repeated, because it was probably meant for the earlier one.
+  After a YES, the next question waits until the owner has the link to pay or knows why there is none.
 - What the owner's other agents ask for is asked about in the same way, one at a time, when no search is under way.
 - News is derived from the purchases and not from events, and each piece has a key that is kept, so a restart neither loses nor repeats any.
 - After STOP nothing is sent until START.
@@ -466,6 +518,7 @@ Compare tokens in constant time.
 | `GET /v1/purchases/:id/audit` | owner | |
 | `GET /v1/metrics` | owner | |
 | `POST /v1/purchases/:id/check` | owner | looks at the merchant right away |
+| `POST /v1/purchases/:id/retry` | owner | asks the store again for a purchase that is `on_hold` |
 | `POST /v1/purchases/:id/claim` | owner | `{ orderId }`, one of the purchase's `candidates` |
 | `POST /v1/products/search`, `/lookup` | both | `ProductSearch` and `ProductLookup` |
 | `GET /v1/app` | owner | mode, limits and where agents connect |
@@ -512,12 +565,13 @@ The owner token stays on the server: server components and server actions call t
 Every page asks for a name and a password, through the browser's own prompt.
 The password is derived from the owner token, so there is no second secret to keep.
 A cookie would not do, because browsers send cookies for `localhost` to every port, and so to every other program that listens there.
+A password is only sent to the console's own port, which nobody else can hold while BrowserNet runs.
 `proxy.ts` checks the password for every request, and `lib/server.ts` checks it again before anything reaches the API.
 `npm start` prints it, and opens the console through a page in `.data/` that only the owner can read.
 That page leads to `/enter`, which takes the password out of the address again.
 
 - Purchases: ready to pay, needing approval, active, then finished.
-- One purchase: the quote with the store's own details, approve and decline, the store's payment page, timeline, receipt or failure.
+- One purchase: the quote with the store's own details, approve and decline, what is missing in the owner's account, the store's payment page, timeline, receipt or failure.
 - Texts: the conversation by text, the connection to the owner's phone, and who answers.
 - Connections: the Shop account, the connected agents, and how to connect each agent app.
 - `/connect/<id>`: the owner's answer to an app that asks to be connected.

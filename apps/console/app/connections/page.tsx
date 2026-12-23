@@ -36,7 +36,7 @@ function AgentList({ agents }: { agents: AgentConnection[] }) {
                   ? `Connected on ${formatDayTime(connectedAt)}. ${lastUsedAt === null ? "Not used yet" : `Last used on ${formatDayTime(lastUsedAt)}`}.`
                   : `Disconnected on ${formatDayTime(disconnectedAt)}.`}
               </p>
-              {(via === "key" || places.length > 0) && <p className="note">{via === "key" ? "Uses a key that you made." : `Signed in from ${listOf(places)}.`}</p>}
+              {(via === "key" || places.length > 0) && <p className="note">{via === "key" ? "Uses a key." : `Signed in from ${listOf(places)}.`}</p>}
             </div>
             {disconnectedAt === null && (
               <ActionButton action={removeAgent} busy="Disconnecting" fields={{ agentId: id }} label={`Disconnect ${shown}`} confirm={`Disconnect ${shown}? It has to ask you again before it can use BrowserNet.`}>

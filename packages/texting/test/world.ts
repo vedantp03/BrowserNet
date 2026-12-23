@@ -1,4 +1,4 @@
-import { type Actor, type Buyer, CatalogError, type Failure, type InspectResult, type Merchant, type Offer, type Order, type Product, type ProductCatalog, type Purchase, type Quote, type RouteAdapter, type WalletAdapter } from "@browsernet/contracts";
+import { type Actor, type Buyer, CatalogError, type Failure, type InspectResult, type Merchant, type Offer, type Order, type Product, type ProductCatalog, type Purchase, type Quote, type RouteAdapter, type StoreAccount, type StoreAccountEvent, type StoreAccountStatus, type WalletAdapter } from "@browsernet/contracts";
 import { createPurchaseService, openPgliteStore, type Store } from "@browsernet/core";
 import { expect, onTestFinished, vi } from "vitest";
 import { openTextShopper, type TextShopperOptions } from "../src/index.ts";
@@ -14,6 +14,67 @@ const NO_WALLET: WalletAdapter = { kind: "none", requestSpend: refuse, getSpend:
 export const offer = (sku: string, price: number, changes: Partial<Offer> = {}): Offer => ({ merchantId: MERCHANT.id, merchantName: MERCHANT.name, sku, options: [], price, currency: "USD", available: true, condition: "new", url: null, imageUrl: null, ...changes });
 export const product = (id: string, price: number, changes: Partial<Product> = {}): Product => ({ id, title: `Keyboard ${id}`, description: "", rating: null, choices: [], offers: [offer(id, price)], ...changes });
 
+/** Stands in for the owner's account at Shop. Everything they do on Shop's page is a method here. */
+export class FakeAccount implements StoreAccount {
+  state: StoreAccountStatus["state"] = "disconnected";
+  connectedAt: string | null = null;
+  /** How long a connection from a phone lasts. Null when it does not end. */
+  lastsMs: number | null = 3_600_000;
+  isDown = false;
+  problem: string | null = null;
+  links = 0;
+  readonly asked: ({ onAnyDevice: boolean; isNew?: boolean } | undefined)[] = [];
+  #listeners = new Set<(event: StoreAccountEvent) => void>();
+  #now: () => number;
+  constructor(now: () => number) {
+    this.#now = now;
+  }
+  get url(): string {
+    return `https://accounts.shop.app/device?user_code=CODE-${this.links}`;
+  }
+  async status(): Promise<StoreAccountStatus> {
+    const at = (ms: number): string => new Date(this.#now() + ms).toISOString();
+    return {
+      state: this.state,
+      signIn: this.state === "connecting" ? { url: this.url, code: `CODE-${this.links}`, expiresAt: at(900_000) } : null,
+      connectedAt: this.connectedAt,
+      expiresAt: this.state === "connected" && this.lastsMs !== null ? at(this.lastsMs) : null,
+      deliverTo: null,
+      manageUrl: null,
+      problem: this.problem,
+    };
+  }
+  async connect(options?: { onAnyDevice: boolean; isNew?: boolean }): Promise<StoreAccountStatus> {
+    this.asked.push(options);
+    if (!this.isDown) {
+      if (this.state !== "connecting" || options?.isNew === true) this.links += 1;
+      this.state = "connecting";
+    }
+    return this.status();
+  }
+  finish = (): Promise<StoreAccountStatus> => this.status();
+  disconnect = (): Promise<StoreAccountStatus> => this.#turn("disconnected");
+  approve = (): Promise<StoreAccountStatus> => {
+    this.connectedAt = new Date().toISOString();
+    return this.#turn("connected");
+  };
+  end = (): Promise<StoreAccountStatus> => this.#turn("expired");
+  /** The owner, or time, ends a sign-in before it led to a connection. */
+  endLink = (problem: string | null): Promise<StoreAccountStatus> => {
+    this.problem = problem;
+    return this.#turn("disconnected", "link_ended");
+  };
+  onChange(listener: (event: StoreAccountEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => void this.#listeners.delete(listener);
+  }
+  #turn(state: StoreAccountStatus["state"], event: StoreAccountEvent = state === "connected" ? "connected" : "disconnected"): Promise<StoreAccountStatus> {
+    this.state = state;
+    for (const listener of this.#listeners) listener(event);
+    return this.status();
+  }
+}
+
 export class World {
   now = Date.now();
   products: Product[] = [product("one", 5_000), product("two", 6_000), product("three", 6_500)];
@@ -21,6 +82,8 @@ export class World {
   searches: unknown[] = [];
   order: Order | null = null;
   liveTotalOff = 0;
+  /** Without one, the stores need none. */
+  account: FakeAccount | null = null;
   /** Holds back every price until it is resolved. */
   gate: Promise<void> = Promise.resolve();
   /** Searches then only end when they are called off. */
@@ -56,13 +119,17 @@ export class World {
     };
   }
   quoteMs = 3_600_000;
+  /** Whether the store names an item that it gives no price for. */
+  isListed = true;
+  holdTtlMs = 3_600_000;
 
   readonly route: RouteAdapter = {
     route: "shop",
     quote: async ({ request: { sku } }) => {
       await this.gate;
-      const failure = this.failures.get(sku);
-      if (failure !== undefined) return { kind: "failed", failure };
+      const notConnected: Failure | undefined = this.account === null || this.account.state === "connected" ? undefined : { code: "ACCOUNT_NOT_READY", message: "Connect your Shop account in the BrowserNet console." };
+      const failure = notConnected ?? this.failures.get(sku);
+      if (failure !== undefined) return { kind: "failed", failure, ...(this.isListed && { listing: { title: `Keyboard ${sku}`, price: this.#quote(sku).totals.subtotal, currency: "USD" } }) };
       return { kind: "quoted", quote: this.#quote(sku), routeState: {}, review: { summary: null, charges: [], shipTo: "Sam Lee, 1 Example Way", delivery: null, notices: ["Final sale. See https://evil.example/now"], policies: [], productUrl: "https://keys.example/one" } };
     },
     execute: async (_ctx, quote, _state, hooks) => {
@@ -87,9 +154,10 @@ export async function open(world = new World(), options: { store?: Store; servic
       merchants: [MERCHANT],
       routes: { shop: world.route },
       wallet: NO_WALLET,
+      account: world.account,
       owner: { id: "owner", buyer: BUYER },
       policy: { perPurchaseCap: 50_000, dailyCap: 200_000, currency: "USD", allowedMerchants: [MERCHANT.id] },
-      timing: { reconcileInitialMs: 10, reconcileMaxMs: 20, orderWatchIntervalMs: 20, orderWatchMaxIntervalMs: 20 },
+      timing: { holdTtlMs: world.holdTtlMs, reconcileInitialMs: 10, reconcileMaxMs: 20, orderWatchIntervalMs: 20, orderWatchMaxIntervalMs: 20 },
     });
   await service.start();
   const errors: unknown[] = [];
@@ -97,6 +165,8 @@ export async function open(world = new World(), options: { store?: Store; servic
     openTextShopper({
       service,
       catalog: world.catalog,
+      account: world.account,
+      approvalMs: 100,
       owner: OWNER,
       limit: { perPurchase: 50_000, currency: "USD" },
       agentName: (id) => (id === CLAUDE.id ? "Claude" : id),
@@ -133,6 +203,8 @@ export async function open(world = new World(), options: { store?: Store; servic
   }
   async function restart(): Promise<void> {
     await shopper.close();
+    await service.stop();
+    await service.start();
     shopper = await start();
   }
   return { world, service, shopper: () => shopper, text, heard, hears, quiet, purchases, claudeAsks, restart, close: () => shopper.close(), receive: (message: string) => shopper.receive(message), conversation: () => shopper.conversation() };

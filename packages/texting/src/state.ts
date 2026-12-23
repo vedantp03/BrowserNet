@@ -46,15 +46,27 @@ export const StateSchema = z.object({
       askedIn: z.string().default(""),
     })
     .nullable(),
+  /** Until when the last link for connecting Shop works. Null when there is none, or once it was used. */
+  linkUntil: z.number().nullable().default(null),
+  /** When the owner heard that Shop is connected. Null once they have answered a question after that. */
+  connectedAt: z.number().nullable().default(null),
+  /** The connection to Shop that the owner knows of, by the time it began. */
+  connection: z.string().nullable().default(null),
+  /** The last text that asked something about Shop. A yes or a no right after it is about Shop. */
+  shopText: z.string().default(""),
+  /** What to look for when the owner says so, because it may not have been meant as a search. */
+  wanted: SearchStateSchema.shape.search.nullable().default(null),
   /** When the question before the current one ended. */
   lastEndedAt: z.number().nullable(),
   /** The keys of the news that the owner has had, by purchase. */
   told: z.array(z.tuple([z.string(), z.array(z.string())])),
   /** What the owner's agent has been given and not answered yet, or still has to be given. */
   unanswered: z.array(z.object({ from: z.enum(["owner", "browsernet"]), text: z.string() })).default([]),
+  /** What the agent hears along with the next text, because it is no reason to say something by itself. */
+  notes: z.array(z.string()).default([]),
   /** The latest texts from the phone that were dealt with. The service may deliver one twice. */
   taken: z.array(z.string()).default([]),
 });
 export type State = z.infer<typeof StateSchema>;
 
-export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, lastEndedAt: null, told: [], unanswered: [], taken: [] };
+export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, linkUntil: null, connectedAt: null, connection: null, shopText: "", wanted: null, lastEndedAt: null, told: [], unanswered: [], notes: [], taken: [] };

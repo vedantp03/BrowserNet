@@ -7,6 +7,7 @@ import {
   type RouteAdapter,
   type RouteContext,
   type RouteKind,
+  type StoreAccount,
   type WalletAdapter,
 } from "@browsernet/contracts";
 import { sleep } from "./async.ts";
@@ -23,6 +24,8 @@ export interface KernelDeps {
   findMerchant?: (id: string) => Merchant | null;
   routes: Partial<Record<RouteKind, RouteAdapter>>;
   wallet: WalletAdapter;
+  /** What a purchase can wait for. Without one, a purchase that needs it fails. */
+  account?: Pick<StoreAccount, "status" | "onChange"> | null;
   owner: { id: string; buyer: Buyer };
   policy: OwnerPolicy;
   timing: Timing;

@@ -20,7 +20,7 @@ export interface Groups {
 export const isPlayed = (purchase: Purchase) => purchase.state === "confirmed" && isPlayMoney(purchase);
 
 export const isToPay = ({ state, handoff }: Purchase) => state === "handed_off" && handoff?.reason === "OWNER_PAYMENT";
-const needsOwner = (purchase: Purchase) => purchase.state === "handed_off" || purchase.walletApprovalUrl !== null;
+const needsOwner = (purchase: Purchase) => purchase.state === "handed_off" || purchase.state === "on_hold" || purchase.walletApprovalUrl !== null;
 
 export function groupOpen(purchases: readonly Purchase[]): Groups {
   const byExpiry = (p: Purchase) => p.quote?.expiresAt ?? p.createdAt;
@@ -53,14 +53,15 @@ export function inProgress(purchases: readonly Purchase[]): boolean {
   return purchases.some((purchase) => !isSettled(purchase.state) || isToPay(purchase));
 }
 
-/** What the agent asked for, before the merchant has named it. A catalog's long ID tells a person nothing. */
-export function requestedItem({ quantity, sku }: Purchase["request"]): string {
+/** What the agent asked for, before there is a quote. A catalog's long ID tells a person nothing. */
+export function requestedItem({ listing, request: { quantity, sku } }: Pick<Purchase, "listing" | "request">): string {
+  if (listing !== null) return `${quantity} × ${plainText(listing.title, 120)}`;
   return `${quantity} × ${sku.startsWith("gid://") ? (quantity === 1 ? "item" : "items") : sku}`;
 }
 
 export function itemSummary(purchase: Purchase): string {
   const [first, ...rest] = purchase.quote?.lines ?? [];
-  if (!first) return requestedItem(purchase.request);
+  if (!first) return requestedItem(purchase);
   const more = rest.length > 0 ? ` and ${rest.length} more` : "";
   return `${first.quantity} × ${plainText(first.title, 120)}${more}`;
 }
@@ -79,6 +80,8 @@ export function headline(purchase: Purchase): string {
     case "draft":
     case "quoted":
       return `Getting a price from ${merchant}`;
+    case "on_hold":
+      return "Waiting for your Shop account";
     case "awaiting_approval":
       return purchase.payer === "owner" || isPlayMoney(purchase) ? `Buy this from ${merchant}${amount === null ? "" : ` for ${amount}`}?` : `Pay ${merchant}${withAmount}?`;
     case "approved":
@@ -119,7 +122,7 @@ export interface CautionCopy {
   purchaseId: string | null;
 }
 
-export function cautionCopy(caution: Caution, merchantName: string): CautionCopy {
+export function cautionCopy(caution: Caution, merchantName: string, isPlay = false): CautionCopy {
   if (caution.code === "MERCHANT_ASKS_MORE") {
     return { text: `${plainText(merchantName, 120)} may ask you something on the payment page, such as a delivery date. The total there can still change, so look at it again.`, purchaseId: null };
   }
@@ -132,6 +135,7 @@ export function cautionCopy(caution: Caution, merchantName: string): CautionCopy
   const when = formatDayTime(caution.at);
   switch (caution.state) {
     case "confirmed":
+      if (isPlay) return { text: `You already tried this item with play money. That purchase was requested on ${when}.`, purchaseId: caution.purchaseId };
       return { text: `You already bought this item here. That purchase was requested on ${when}.`, purchaseId: caution.purchaseId };
     case "handed_off":
     case "submitted":
@@ -173,7 +177,10 @@ export function versionOf(value: Purchase[] | { purchase: Purchase; audit: Audit
   return sha256Canonical(shown).slice(0, 32);
 }
 
-export const textsVersion = (conversation: TextConversation): string => sha256Canonical(conversation).slice(0, 32);
+/** The account counts too, because the page asks for it while it is not connected. */
+export const textsVersion = (conversation: TextConversation, account: StoreAccountStatus | null): string => sha256Canonical({ conversation, account: account?.state ?? null }).slice(0, 32);
+/** The list of all purchases, with the notice above it. */
+export const listVersion = (purchases: Purchase[], account: StoreAccountStatus | null): string => `${versionOf(purchases)}-${account?.state ?? "none"}`;
 
 export function connectionsVersion(agents: AgentConnection[], account: StoreAccountStatus | null): string {
   return sha256Canonical({ agents, account }).slice(0, 32);

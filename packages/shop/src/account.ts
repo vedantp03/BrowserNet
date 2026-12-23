@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { BROWSERNET_USER_AGENT, type Secret, type StoreAccount, type StoreAccountStatus } from "@browsernet/contracts";
+import { BROWSERNET_USER_AGENT, type Secret, type StoreAccount, type StoreAccountEvent, type StoreAccountStatus, untilAborted } from "@browsernet/contracts";
 import { z } from "zod";
 import { AddressSchema, describeAddress, type Destination } from "./checkout.ts";
 import { ShopError, wait, type ShopClient } from "./client.ts";
@@ -20,6 +20,8 @@ const PROFILE_FRESH_MS = 60_000;
 const STATUS_PATIENCE_MS = 5_000;
 const STATUS_RETRY_MS = 15_000;
 const SCOPE = "openid personal_agent";
+/** A link that goes to the owner's phone has to work for at least this long. */
+const LINK_LEAST_MS = 5 * 60_000;
 /** How long the owner may take on Shop's page before the address to it stops working. */
 const SIGN_IN_LIMIT_MS = 10 * 60_000;
 /** A token is renewed this long before its end, so that it does not run out during a call. */
@@ -80,6 +82,14 @@ interface Profile {
   at: number;
 }
 
+/** A sign-in that the owner has not finished yet. */
+interface Attempt {
+  signIn: NonNullable<StoreAccountStatus["signIn"]>;
+  stop: AbortController;
+  /** Resolves when it is over, however it ended. */
+  done: Promise<void>;
+}
+
 /** BrowserNet's own registration with Shop, called an Agent Identity there. */
 export interface ShopRegistration {
   clientId: string;
@@ -107,13 +117,28 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
   let profile: Profile | null = null;
   let problem: string | null = null;
   let unansweredAt = Number.NEGATIVE_INFINITY;
-  let pending: { signIn: NonNullable<StoreAccountStatus["signIn"]>; stop: AbortController; done: Promise<void>; exchange?: { state: string; verifier: string } } | null = null;
+  /** The sign-in whose page sends the owner back to this computer. It has no `exchange` once Shop has given its answer. */
+  let redirect: (Attempt & { exchange?: { state: string; verifier: string } }) | null = null;
+  /** The sign-in that works on any device. Both can be open at once, and the first one that the owner finishes counts. */
+  let device: Attempt | null = null;
   let renewing: Promise<Connected> | null = null;
   let connecting: { done: Promise<void>; stop: AbortController } | null = null;
   const closing = new AbortController();
+  const listeners = new Set<(event: StoreAccountEvent) => void>();
+  let isConnected = false;
+  let ending: AbortController | null = null;
+
+  const notify = (event: StoreAccountEvent): void => {
+    for (const listener of listeners) listener(event);
+  };
 
   async function current(): Promise<Saved | null> {
-    saved ??= secrets.load().then((value) => SavedSchema.safeParse(value).data ?? null);
+    saved ??= secrets.load().then((value) => {
+      const found = SavedSchema.safeParse(value).data ?? null;
+      isConnected = found?.state === "connected";
+      followEnd(found);
+      return found;
+    });
     try {
       return await saved;
     } catch (error) {
@@ -126,8 +151,28 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
   async function keep(next: Saved | null): Promise<void> {
     saved = Promise.resolve(next);
     profile = null;
+    const wasConnected = isConnected;
+    isConnected = next?.state === "connected";
+    followEnd(next);
+    if (isConnected !== wasConnected) notify(isConnected ? "connected" : "disconnected");
     if (next === null) await secrets.clear();
     else await secrets.save(next);
+  }
+
+  /** Notices the end of a connection that cannot be renewed when it comes, and not only when somebody next needs it. */
+  function followEnd(sign: Saved | null): void {
+    ending?.abort();
+    ending = null;
+    if (sign?.state !== "connected" || sign.expiresAt === null || canRenew(sign)) return;
+    const stop = new AbortController();
+    ending = stop;
+    // A timer can ring a moment early, and then nothing would be over yet.
+    void wait(Math.max(0, Date.parse(sign.expiresAt) - clock()) + 10, AbortSignal.any([stop.signal, closing.signal]))
+      .then(async () => {
+        if ((await current()) === sign && isOver(sign)) await expire(sign);
+      })
+      // Stopped, or not saved. Then the next call that needs the connection notices its end.
+      .catch(() => undefined);
   }
 
   /** Answers are only ever described by their status and OAuth error code, because the rest is secret. */
@@ -177,6 +222,10 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
       const token = TokenSchema.safeParse(body);
       if (status === 200 && token.success) {
         problem = null;
+        // Over before anybody hears of it, or they would still find it going on.
+        device = null;
+        // One that Shop is just completing lasts longer, so it may still take the place of this one.
+        if (redirect?.exchange !== undefined) endRedirect();
         // The public client gets no refresh token, and one of its could not be renewed with the registration.
         await keep(connected({ ...token.data, refresh_token: undefined }));
         return;
@@ -222,8 +271,8 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
     const { status, body } = await post("/oauth/token", { grant_type: "refresh_token", refresh_token: refreshToken }, closing.signal, clientId);
     const answer = TokenSchema.safeParse(body);
     const now = await current();
-    // The owner disconnected or signed in anew while Shop was thinking about it.
-    if (now !== sign) return sign;
+    // The owner disconnected or signed in anew while Shop was thinking about it. The old refresh token is used up, so nothing less may lose the new one.
+    if (now?.state !== "connected" || now.renewal?.refreshToken !== refreshToken) return sign;
     if (status === 200 && answer.success) {
       const next = connected(answer.data, sign);
       await keep(next);
@@ -236,10 +285,11 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
 
   const expire = ({ connectedAt }: Saved): Promise<void> => keep({ state: "expired", connectedAt });
 
-  async function rejected(refused: string): Promise<void> {
+  /** Shop itself does not accept this token any more. */
+  async function giveUp(refused: string): Promise<void> {
     const sign = await current();
-    // A newer sign-in may have replaced the refused one in the meantime.
-    if (sign?.state !== "connected" || sign.accessToken !== refused) return;
+    // A newer sign-in may have replaced the refused one in the meantime, or is about to.
+    if (sign?.state !== "connected" || sign.accessToken !== refused || renewing !== null) return;
     const isNew = sign.renewal !== undefined && clock() - Date.parse(sign.renewal.renewedAt) < TOO_NEW_TO_RENEW_MS;
     // From here on it counts as over, so the next call renews it.
     if (canRenew(sign) && !isNew) await keep({ ...sign, expiresAt: new Date(clock()).toISOString() });
@@ -248,14 +298,15 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
 
   /** Null when nobody is signed in. Throws ShopError when Shop cannot say. */
   async function readProfile(signal: AbortSignal, isRetry = false): Promise<Profile | null> {
-    const accessToken = await token();
+    // Others may wait for the same renewal, so it goes on when this caller has no more time.
+    const accessToken = await untilAborted(token(), signal);
     if (accessToken === undefined) return null;
     let answer: unknown;
     try {
       answer = await client.call("get_account", {}, { signal, token: accessToken });
     } catch (error) {
       if (!(error instanceof ShopError) || error.kind !== "unauthorized") throw error;
-      await rejected(accessToken);
+      await giveUp(accessToken);
       return isRetry ? null : readProfile(signal, true);
     }
     const account = AccountSchema.safeParse(answer);
@@ -267,8 +318,13 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
     return profile;
   }
 
+  const waitingFor = ({ signIn }: Attempt): StoreAccountStatus => ({ state: "connecting", signIn, connectedAt: null, expiresAt: null, deliverTo: null, manageUrl: null, problem: null });
+
   async function status(): Promise<StoreAccountStatus> {
-    if (pending !== null) return { state: "connecting", signIn: pending.signIn, connectedAt: null, expiresAt: null, deliverTo: null, manageUrl: null, problem: null };
+    // With a registration, the console has a sign-in of its own, which lasts. It says nothing of the one that was texted.
+    const shown = registration === undefined ? device : redirect;
+    // The one that was texted can be finished while Shop is still completing the other.
+    if (shown !== null && !isConnected) return waitingFor(shown);
     let trouble = problem;
     let known = profile;
     if (known === null || clock() - known.at > PROFILE_FRESH_MS) {
@@ -297,11 +353,16 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
     };
   }
 
-  async function stopPending(): Promise<void> {
+  function endRedirect(): void {
+    redirect?.stop.abort();
+    redirect = null;
+  }
+
+  async function endDevice(): Promise<void> {
     connecting?.stop.abort();
     await connecting?.done;
-    const { stop, done } = pending ?? {};
-    pending = null;
+    const { stop, done } = device ?? {};
+    device = null;
     stop?.abort();
     await done;
   }
@@ -320,30 +381,30 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
       exchange: { state, verifier },
       done: wait(SIGN_IN_LIMIT_MS, AbortSignal.any([stop.signal, closing.signal])).then(
         () => {
-          if (pending !== attempt) return;
-          pending = null;
+          if (redirect !== attempt) return;
+          redirect = null;
           problem = "You did not finish the sign-in on Shop's page in time.";
         },
         () => undefined,
       ),
     };
-    pending = attempt;
+    redirect = attempt;
   }
 
-  async function startSignIn(stopped: AbortSignal): Promise<void> {
+  /** Always with Shop's public client, because Shop does not let a registration use the sign-in for any device. */
+  async function startDevice(stopped: AbortSignal): Promise<void> {
     problem = null;
-    if (registration !== undefined) return startRedirect(registration);
     const started = await post("/oauth/device", { resource: RESOURCE, scope: SCOPE, device_name: "BrowserNet" }, stopped).catch(() => null);
     // The owner disconnected, or BrowserNet stops, before there was anything to approve.
     if (started === null || stopped.aborted) return;
     const { status: code, body } = started;
-    const device = DeviceSchema.safeParse(body);
-    const url = webUrl(device.data?.verification_uri_complete ?? device.data?.verification_uri);
-    if (code !== 200 || !device.success || url === null) {
+    const answer = DeviceSchema.safeParse(body);
+    const url = webUrl(answer.data?.verification_uri_complete ?? answer.data?.verification_uri);
+    if (code !== 200 || !answer.success || url === null) {
       problem = "Shop could not start the sign-in. Try again in a moment.";
       return;
     }
-    const { device_code: deviceCode, user_code: userCode, expires_in: seconds, interval = 5 } = device.data;
+    const { device_code: deviceCode, user_code: userCode, expires_in: seconds, interval = 5 } = answer.data;
     const deadline = clock() + seconds * 1_000;
     const stop = new AbortController();
     const attempt = {
@@ -354,31 +415,48 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
           if (!stop.signal.aborted && !closing.signal.aborted) problem = "The sign-in could not be saved.";
         })
         .finally(() => {
-          if (pending === attempt) pending = null;
+          // Ended from elsewhere, or by the connection that came of it.
+          if (device !== attempt) return;
+          device = null;
+          if (!closing.signal.aborted) notify("link_ended");
         }),
     };
-    pending = attempt;
+    device = attempt;
   }
 
   return {
     token,
-    rejected,
     status,
 
-    async connect() {
+    async rejected(refused, signal) {
+      try {
+        await client.call("get_account", {}, { signal, token: refused });
+      } catch (error) {
+        if (!(error instanceof ShopError)) throw error;
+        if (error.kind === "unauthorized") await giveUp(refused);
+      }
+    },
+
+    async connect({ onAnyDevice, isNew = false } = { onAnyDevice: false }) {
+      if (registration !== undefined && !onAnyDevice) {
+        problem = null;
+        if (redirect === null) startRedirect(registration);
+        return status();
+      }
+      if (onAnyDevice && device !== null && (isNew || Date.parse(device.signIn.expiresAt) - clock() < LINK_LEAST_MS)) await endDevice();
       // Two clicks must not leave the owner with two codes, of which only one works.
-      if (pending === null) {
+      if (device === null) {
         if (connecting === null) {
           const stop = new AbortController();
-          connecting = { stop, done: startSignIn(AbortSignal.any([stop.signal, closing.signal])).finally(() => (connecting = null)) };
+          connecting = { stop, done: startDevice(AbortSignal.any([stop.signal, closing.signal])).finally(() => (connecting = null)) };
         }
         await connecting.done;
       }
-      return status();
+      return device === null ? status() : waitingFor(device);
     },
 
     async finish(answer) {
-      const attempt = pending;
+      const attempt = redirect;
       // Only the page that this sign-in opened knows its state, so nobody else can end it or sign the owner in as somebody else.
       if (registration === undefined || attempt?.exchange === undefined || attempt.exchange.state !== answer.state) return status();
       const { verifier } = attempt.exchange;
@@ -388,24 +466,31 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
       } else {
         const { clientId, redirectUri } = registration;
         const form = { grant_type: "authorization_code", code: answer.code, redirect_uri: redirectUri, code_verifier: verifier };
-        const { status: code, body } = await post("/oauth/token", form, AbortSignal.any([closing.signal, attempt.stop.signal]), clientId);
+        const { status: code, body } = await post("/oauth/token", form, AbortSignal.any([closing.signal, attempt.stop.signal]), clientId).catch(() => ({ status: 0, body: null }));
         const token = TokenSchema.safeParse(body);
-        if (pending !== attempt) return status();
-        if (code === 200 && token.success) await keep(connected(token.data));
-        else if (OAuthErrorSchema.safeParse(body).data?.error === "invalid_client") problem = "Shop does not accept BrowserNet's own client ID and secret. Check them where BrowserNet's settings are kept.";
+        // The owner has disconnected in the meantime.
+        if (redirect !== attempt) return status();
+        if (code === 200 && token.success) {
+          redirect = null;
+          await endDevice();
+          await keep(connected(token.data));
+        } else if (OAuthErrorSchema.safeParse(body).data?.error === "invalid_client") problem = "Shop does not accept BrowserNet's own client ID and secret. Check them where BrowserNet's settings are kept.";
         else problem = "Shop did not complete the sign-in. Try again in a moment.";
       }
-      if (pending === attempt) pending = null;
+      if (redirect === attempt) redirect = null;
       attempt.stop.abort();
       return status();
     },
 
     async disconnect() {
-      await stopPending();
+      const hadLink = device !== null;
+      endRedirect();
+      await endDevice();
       problem = null;
       const sign = await current();
       // Forgotten here first, so that it is gone even when Shop cannot be reached.
       await keep(null);
+      if (hadLink && sign?.state !== "connected") notify("link_ended");
       if (sign?.state === "connected" && (sign.renewal !== undefined || !isOver(sign))) {
         const { accessToken, renewal } = sign;
         const form = renewal === undefined ? { token: accessToken, token_type_hint: "access_token" } : { token: renewal.refreshToken, token_type_hint: "refresh_token" };
@@ -421,15 +506,23 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
         known = await readProfile(signal);
       } catch (error) {
         if (!(error instanceof ShopError)) throw error;
-        return { code: "ACCOUNT_NOT_READY", message: "Shop could not be asked for your delivery address just now. Try again in a moment." };
+        return { code: "MERCHANT_ERROR", message: "Shop could not be asked for your delivery address just now. Try again in a few minutes." };
       }
-      if (known === null) return { code: "ACCOUNT_NOT_READY", message: "BrowserNet does not know where to send this. Connect your Shop account in the BrowserNet console." };
+      if (known === null) return { code: "ACCOUNT_NOT_READY", message: "BrowserNet does not know where to send this, because your Shop account is not connected." };
       return known.delivery ?? { code: "ACCOUNT_NOT_READY", message: "Your Shop account has no delivery address. Add one in Shop." };
+    },
+
+    onChange(listener) {
+      listeners.add(listener);
+      // Only a connection that has been read can be followed to its end. When it cannot be read, its next use says so.
+      void current().catch(() => undefined);
+      return () => void listeners.delete(listener);
     },
 
     async close() {
       closing.abort();
-      await stopPending();
+      endRedirect();
+      await endDevice();
     },
   };
 }

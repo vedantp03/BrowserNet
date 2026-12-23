@@ -1,4 +1,4 @@
-import { formatMoney, type Purchase, type Totals } from "@browsernet/contracts";
+import { formatMoney, isPlayMoney, type Purchase, TEXT_AGENT, type Totals } from "@browsernet/contracts";
 import Link from "next/link";
 import { ROUTE_COPY } from "../lib/copy.ts";
 import { cautionCopy, requestedItem } from "../lib/purchases.ts";
@@ -22,15 +22,17 @@ function ProductImage({ url }: { url: string | undefined }) {
 
 /** The quote as the owner approves it: who gets paid, for what, how the total is made up, and why. */
 export function QuoteRows({ purchase, agent }: { purchase: Purchase; agent: string }) {
-  const { quote, request, review } = purchase;
+  const { quote, listing, request, review } = purchase;
   const merchant = plainText(purchase.merchantName, 120);
+  // The owner's own search, where BrowserNet stands in for an agent.
+  const isByText = purchase.agentId === TEXT_AGENT.id;
   const money = (amount: number) => (quote ? formatMoney(amount, quote.currency) : "");
 
   // The store's own words for its charges, when it gave them.
   const charges = review?.charges ?? (quote ? chargesOf(quote.totals) : []);
 
   // Advice for a decision. Once that is made, a list of old doubts would only confuse.
-  const cautions = purchase.state === "awaiting_approval" ? purchase.cautions.map((caution) => cautionCopy(caution, purchase.merchantName)) : [];
+  const cautions = purchase.state === "awaiting_approval" ? purchase.cautions.map((caution) => cautionCopy(caution, purchase.merchantName, isPlayMoney(purchase))) : [];
 
   return (
     <>
@@ -81,9 +83,17 @@ export function QuoteRows({ purchase, agent }: { purchase: Purchase; agent: stri
         ) : (
           <>
             <p className="lead">
-              {requestedItem(request)}
+              <bdi>{requestedItem(purchase)}</bdi>
             </p>
-            <p className="note">The agent asked for this item. There is no price from the merchant.</p>
+            <p className="note">
+              {listing !== null
+                ? `The store lists it at ${formatMoney(listing.price, listing.currency)}${request.quantity > 1 ? " each" : ""}, before delivery and taxes.`
+                : purchase.state === "on_hold"
+                  ? "There is no price from the merchant yet."
+                  : isByText
+                    ? "There is no price from the merchant."
+                    : "The agent asked for this item. There is no price from the merchant."}
+            </p>
           </>
         )}
       </Row>
@@ -145,14 +155,18 @@ export function QuoteRows({ purchase, agent }: { purchase: Purchase; agent: stri
         </Row>
       )}
 
-      <Row label="Agent’s claim">
+      <Row label={isByText ? "Your text" : "Agent’s claim"}>
         <blockquote>
           <bdi>{plainText(request.reason)}</bdi>
         </blockquote>
-        <p className="note">
-          Written by the agent <bdi>{plainText(agent, 80)}</bdi>. BrowserNet has not checked it.
-          {quote && ` The agent asked to spend at most ${money(request.maxTotal)}.`}
-        </p>
+        {isByText ? (
+          <p className="note">BrowserNet picked this item for what you texted.</p>
+        ) : (
+          <p className="note">
+            Written by the agent <bdi>{plainText(agent, 80)}</bdi>. BrowserNet has not checked it.
+            {quote && ` The agent asked to spend at most ${money(request.maxTotal)}.`}
+          </p>
+        )}
       </Row>
     </>
   );

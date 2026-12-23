@@ -29,6 +29,9 @@ import {
   type Spend,
   type SpendRequest,
   type SpendStatus,
+  type StoreAccount,
+  type StoreAccountEvent,
+  type StoreAccountStatus,
   type Totals,
   type WalletAdapter,
 } from "@browsernet/contracts";
@@ -203,6 +206,30 @@ export class FakeWallet implements WalletAdapter {
   }
 }
 
+/** Stands in for the owner's account with the platform. */
+export class FakeAccount implements Pick<StoreAccount, "status" | "onChange"> {
+  connectedAt: string | null = null;
+  readonly #listeners = new Set<(event: StoreAccountEvent) => void>();
+
+  get followers(): number {
+    return this.#listeners.size;
+  }
+
+  async status(): Promise<StoreAccountStatus> {
+    return { state: this.connectedAt === null ? "disconnected" : "connected", signIn: null, connectedAt: this.connectedAt, expiresAt: null, deliverTo: null, manageUrl: null, problem: null };
+  }
+
+  connect(): void {
+    this.connectedAt = new Date(Date.now() + 1).toISOString();
+    for (const listener of this.#listeners) listener("connected");
+  }
+
+  onChange(listener: (event: StoreAccountEvent) => void): () => void {
+    this.#listeners.add(listener);
+    return () => void this.#listeners.delete(listener);
+  }
+}
+
 export const fastTiming: Partial<Timing> = {
   quoteTimeoutMs: 5_000,
   executeTimeoutMs: 5_000,
@@ -226,6 +253,7 @@ export interface Harness {
 }
 
 export interface HarnessOptions {
+  account?: FakeAccount;
   script?: Script;
   route?: FakeRoute;
   routes?: Partial<Record<RouteKind, RouteAdapter>>;
@@ -281,6 +309,7 @@ export async function harness(options: HarnessOptions = {}): Promise<Harness> {
     ...(options.findMerchant ? { findMerchant: options.findMerchant } : {}),
     routes: options.routes ?? { ucp: route },
     wallet,
+    ...(options.account ? { account: options.account } : {}),
     owner: { id: owner.id, buyer },
     policy: { ...defaultPolicy, ...options.policy },
     timing: { ...fastTiming, ...options.timing },

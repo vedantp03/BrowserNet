@@ -1,13 +1,13 @@
 import { minorDigits } from "@browsernet/contracts";
 
 const WORDS = {
-  yes: ["yes", "y", "yep", "yeah", "yup", "yes please", "yes buy it", "buy it", "👍"],
+  yes: ["yes", "y", "yep", "yeah", "yup", "yes please", "yes buy it", "buy it", "sí", "si", "👍"],
   no: ["no", "n", "nope", "nah", "no thanks", "next", "another", "another one", "👎"],
   options: ["options", "option"],
-  done: ["done", "never mind", "nevermind", "forget it"],
+  done: ["done", "never mind", "nevermind", "nvm", "forget it"],
   help: ["help", "info", "?"],
   // Phone companies have texts with these words stop everything from a number, so they mean the same here.
-  stop: ["stop", "stopall", "stop all", "unsubscribe", "cancel", "end", "quit"],
+  stop: ["stop", "stopall", "stop all", "unsubscribe", "cancel", "end", "quit", "stop it", "please stop", "stop please", "stop texting", "stop texting me"],
   start: ["start", "unstop"],
   thanks: ["thanks", "thank you", "thanks a lot", "thx", "ty", "ok", "okay", "ok thanks", "cool", "great", "nice", "perfect", "awesome", "got it"],
 } as const;
@@ -166,6 +166,7 @@ function readSearch(text: string, currency: string, asked: boolean, about: strin
     .replace(POLITE, "")
     .replace(/^(?:a|an|some)\s+/i, "")
     .replace(/^(?:cheaper|cheapest)\s+(?!than\b)(?=\S)/i, "")
+    .replace(/(?<=\S)\s+instead(?:\s+of\b.*)?[\s,.;!?]*$/i, "")
     .replace(/\s+([,.;!?])/g, "$1")
     .replace(/^[\s,.;!?-]+|[\s,.;!?-]+$/g, "")
     .slice(0, 200)
@@ -187,6 +188,85 @@ export function readPlainWord(text: string): Exclude<Word, "options"> | null {
   const known = meaningOf(plain);
   return known === undefined || known === "options" || NOT_ONLY_NO.has(withoutMarks(plain)) ? null : known;
 }
+
+/** Questions about why any of this is needed, and not about the item. */
+const WHY = /^(?:(?:but|and|so|ok|okay|wait) )*(?:why|who|how(?! (?:about|much|many|long|big|soon|fast|good|is|are|does)\b)|do i (?:really )?(?:have|need) to|can i\b.* without|what(?:'s| is) this)\b/;
+/** What does not work can only be the link. */
+const TROUBLE = /\b(?:error|invalid|blank|broken|stuck|crash(?:es|ed)?|fail(?:s|ed)?|not (?:working|loading|opening)|isn't (?:working|loading|opening)|nothing happen(?:s|ed)|(?:doesn't|doesnt|does not|didn't|didnt|won't|wont) (?:work|load|open|connect|do anything))\b/;
+/** Around "link" and "connect", these make up a request for a link and no search. */
+const LINK_TALK = setOf(
+  "link links connect reconnect connecting a an the my your me i i'm im you it it's its that this one is isn't isnt was has have not no can can't cant cannot could couldn't do don't dont does doesn't doesnt did didn't didnt won't wont would will how where where's wheres what what's whats which when again new another other fresh old last please pls plz send resend re-send sent give get got getting text need want lost find open opening opened work works working broken dead expired gone ran run out over to for from with by shop account and but so ok okay hey hi hello thanks yes yeah still try know click tap press there here nothing happens on up",
+);
+/** Around one of these, they say that the owner has seen to their account. */
+const READY = setOf("allow allowed approve approved accepted connected reconnected linked authorized authorised confirmed done finished completed ready set worked works listo hecho added updated saved changed fixed corrected");
+const READY_TALK = setOf("i i've ive i'm im have has had it it's its is that that's thats this just now already all think believe there you we we're were yes yeah yep yup ok okay alright so and cool great the a an my your shop account link code access page app address delivery new browsernet says said be good to go on in with thanks thank did done finally both what what's next sí si ya");
+/** Around one of these, they say that the owner needs more time. */
+const LATER = setOf("wait hold hang sec secs second seconds moment minute minutes min mins later soon brb tonight tomorrow busy driving yet trying doing");
+const LATER_TALK = setOf("i i'll ill i'm im will do it that this on a an one couple few in for let me just please pls ok okay yes yeah sure so now not right am is give gimme need to be back and hey hmm um uh oh we'll of the at it's its still then when home have first until till");
+/** What somebody says who has begun and seen nothing come of it. */
+const DID_IT = /^(?:yes |yeah |but |well )*(?:i )?(?:already |just )*(?:i )?did(?: it| that| this| so)?(?: already| now| twice| again)?(?: (?:but|and) (?:nothing|it|still)\b.*)?$/;
+const DROP_IT = /^(?:(?:ok|okay|no|actually|please|just|so) )*(?:(?:forget|drop|skip|cancel|remove)(?: about)? (?:it|that|this|them|the item|that one|this one)|skip|(?:i )?(?:don't|dont|do not) (?:want|need) (?:it|that|this|them)|(?:i )?changed my mind|not interested|no longer interested)(?: any ?more| now| then| please)*$/;
+/** "Forget the socks", with what it names. */
+const DROP_THE = /^(?:(?:ok|okay|no|actually|please|just) )*(?:forget|drop|skip|cancel|remove)(?: about)? (?:the|that|those|these|my) (.+)$/;
+/** The one danger of a link with a code: that it is somebody else's. */
+const OTHER_CODE = /\b(?:different|differs?|another|other|wrong|mismatch|no|not the same|isn't the same|isnt the same|(?:doesn't|doesnt|does not|didn't|don't|dont|do not|not) match(?:ing)?)\b/;
+const ABOUT_ACCOUNT = /\b(?:shop|links?|connect(?:s|ed|ing|ion)?|reconnect|allow(?:s|ed|ing)?|approv(?:e|ed|al)|accounts?|log(?:ged|ging)? ?in|login|sign(?:ed|ing)? ?(?:in|up)|passwords?|legit|scam|phishing)\b/;
+/** These describe things to buy as well, so they only count in a question. */
+const MAYBE_ABOUT_ACCOUNT = /\b(?:codes?|safe|secure|trust|privacy|private|address(?:es)?)\b/;
+const HAS_PRICE = new RegExp(MONEY, "i");
+const WANTS = /^(?:(?:ok|okay|no|hey|hi|hello|actually|also|and|now|then|please|can you|could you) )*(?:(?:find|get|buy|show)(?: me)?|(?:search|look) for|(?:i'm |im |i am )?looking for|i(?:'d like| would like| want| need)|do you have|(?:what|how) about) (?:a|an|some) (?!(?:new )?(?:link|code|help|time|minute|moment|sec|second|break|hand|password|person|human)\b)\p{L}/u;
+const ABOUT_SEARCH = /^(?:(?:what|how) about|do you have)\b/;
+
+const SHOP_WORDS = new Map<string, "ready" | "drop" | "later">([
+  ...[...WORDS.yes, "try again", "try it again", "retry", "check again", "look again", "go on", "continue"].map((word) => [word, "ready"] as const),
+  ...[...WORDS.no.filter((word) => !NOT_ONLY_NO.has(word)), "never mind", "nevermind", "nvm"].map((word) => [word, "drop"] as const),
+  ...["not now", "on it", "will do", "ok will do", "okay will do", "i will", "i'll do it", "ill do it", "working on it", "i'm working on it", "sure", "sure thing", "alright", "k"].map((word) => [word, "later"] as const),
+]);
+
+/**
+ * What a text says while the owner has something to do about their Shop account. "Done" then means that they did
+ * it, and not that everything should end. `other_code` is about a code that is not the one in our text, `drop_named`
+ * names what to drop, `later` asks for time, and `talk` is anything else about the account. Null for everything else.
+ */
+export function readAboutShop(text: string): "link" | "trouble" | "ready" | "drop" | "drop_named" | "code" | "other_code" | "later" | "talk" | null {
+  const plain = plainOf(text);
+  const bare = withoutMarks(plain);
+  const known = SHOP_WORDS.get(plain) ?? SHOP_WORDS.get(bare);
+  if (known !== undefined) return known;
+  if (DROP_IT.test(bare)) return "drop";
+  if (DROP_THE.test(bare)) return "drop_named";
+  if (DID_IT.test(bare)) return "ready";
+  const said = wordsOf(plain);
+  if (said.length === 0) return null;
+  if (/\bcodes?\b/.test(plain) && OTHER_CODE.test(plain)) return "other_code";
+  if (/^(?:what|which|where)\b.*\bcode\b/.test(plain)) return "code";
+  if (said.some((word) => READY.has(word)) && said.every((word) => READY.has(word) || READY_TALK.has(word))) return "ready";
+  if (said.some((word) => /^(?:links?|connect|reconnect|expired)$/.test(word)) && said.every((word) => LINK_TALK.has(word))) return "link";
+  if (said.some((word) => LATER.has(word)) && said.every((word) => LATER.has(word) || LATER_TALK.has(word) || /^\d+$/.test(word))) return "later";
+  if (HAS_PRICE.test(plain)) return null;
+  if (TROUBLE.test(plain)) return "trouble";
+  if (WHY.test(plain)) return "talk";
+  return ABOUT_ACCOUNT.test(plain) || (MAYBE_ABOUT_ACCOUNT.test(plain) && (plain.includes("?") || ABOUT_IT.test(plain))) ? "talk" : null;
+}
+
+/** Which of these names a text such as "forget the socks" is about. */
+export function namedIn(text: string, names: readonly string[]): number[] {
+  const said = wordsOf(DROP_THE.exec(withoutMarks(plainOf(text)))?.[1] ?? "").filter((word) => word.length > 2);
+  return names.flatMap((name, index) => (wordsOf(name.toLowerCase()).some((word) => said.includes(word)) ? [index] : []));
+}
+
+/** Whether a text can only be a wish for something new. Fixed rules would take any small talk for one. */
+export function isClearlySearch(text: string): boolean {
+  const plain = plainOf(text);
+  if (ABOUT_IT.test(plain) && !ABOUT_SEARCH.test(plain)) return false;
+  return HAS_PRICE.test(plain) || /\S\s+instead\b/.test(plain) || WANTS.test(plain);
+}
+
+/** Whether a text asks something, so that it names nothing to look for. */
+export const isQuestion = (text: string): boolean => text.includes("?") || ABOUT_IT.test(plainOf(text));
+
+/** Whether what was said about the item is nothing but how it should be, such as its color. */
+export const isPlainTrait = (words: string): boolean => wordsOf(words.toLowerCase()).filter((word) => !FILLER.has(word)).every((word) => TRAITS.has(word) || word === "size" || word === "in" || /^\d+$/.test(word));
 
 /** `asked` says whether a question is waiting for a yes or a no, and `query` what is being looked for, if anything. */
 export function readText(text: string, { asked, currency, query = "" }: { asked: boolean; currency: string; query?: string }): Reading {

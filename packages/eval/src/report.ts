@@ -290,7 +290,8 @@ export function toMarkdown(report: EvalReport): string {
 }
 
 export async function writeReport(report: EvalReport, outDir: string): Promise<void> {
-  await mkdir(outDir, { recursive: true });
+  // This may be the first to make `.data`, where BrowserNet keeps the owner's purchases and tokens.
+  await mkdir(outDir, { recursive: true, mode: 0o700 });
   await writeFile(join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
   await writeFile(join(outDir, "report.md"), toMarkdown(report));
 }

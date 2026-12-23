@@ -228,6 +228,19 @@ export const ReviewSchema = z.object({
 });
 export type Review = z.infer<typeof ReviewSchema>;
 
+/** What the owner has to see to before a store can give a price. */
+export const HoldSchema = z.object({
+  /** A full sentence for the owner. Agents see it too, so it never holds the address. */
+  message: z.string().min(1).max(500),
+  /** When BrowserNet last began to find out. Whatever the owner did after this may have settled it. */
+  since: z.iso.datetime(),
+});
+export type Hold = z.infer<typeof HoldSchema>;
+
+/** What the store's catalog says about one of the item. There is no quote in it: delivery and taxes come on top. */
+export const ListingSchema = z.object({ title: z.string().min(1).max(200), price: MinorUnitsSchema, currency: CurrencySchema });
+export type Listing = z.infer<typeof ListingSchema>;
+
 export const PurchaseSchema = z.object({
   id: z.string(),
   agentId: z.string(),
@@ -236,6 +249,10 @@ export const PurchaseSchema = z.object({
   request: PurchaseRequestSchema,
   merchantName: z.string(),
   payer: PayerSchema.default("browsernet"),
+  /** Set while `on_hold`. */
+  hold: HoldSchema.nullable().default(null),
+  /** For naming the item where there is no quote. Null when the store has not named it. */
+  listing: ListingSchema.nullable().default(null),
   quote: QuoteSchema.nullable(),
   /** Present once quoted. The owner sends it back when approving. */
   quoteHash: z.string().nullable(),

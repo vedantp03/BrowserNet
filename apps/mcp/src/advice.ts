@@ -41,8 +41,8 @@ export const FAILURE_ADVICE: Record<FailureCode, Advice> = {
     nextStep: "Respect that. Use another merchant, or tell the owner that they would have to buy this item themselves.",
   },
   ACCOUNT_NOT_READY: {
-    meaning: "BrowserNet does not have what it needs from the owner's own shopping account, such as a complete delivery address.",
-    nextStep: "Ask the owner to open Connections in the BrowserNet console and to set up their Shop account. Do not ask them for the address or a password yourself. Request the item again once they say it is done.",
+    meaning: "The owner's Shop account was not ready in time, so there is no price.",
+    nextStep: "Tell the owner. Under Connections in the BrowserNet console they can see what is missing. Do not ask them for the address or a password yourself. Request the item again if they still want it.",
   },
   LOGIN_REQUIRED: {
     meaning: "The merchant only sells this item to signed-in customers.",
@@ -176,6 +176,12 @@ export function adviceFor(purchase: Purchase): Advice {
       return {
         meaning: "BrowserNet is getting a live quote from the merchant. Nothing has been bought.",
         nextStep: "Call wait_for_purchase to find out when the quote is ready. After that the owner has to approve the exact total.",
+      };
+    case "on_hold":
+      return {
+        meaning: "The store cannot name a price before the owner has seen to their Shop account. Nothing has been bought, and this purchase has not failed.",
+        nextStep:
+          "Tell the owner that you need their Shop account for the price. BrowserNet asks them for it: with a link in their text messages if they have connected their phone, and under Connections in the BrowserNet console. The purchase goes on by itself after that, so do not request it again. Never ask for their address or a password yourself. If they want something else instead, call cancel_purchase for this one first.",
       };
     case "awaiting_approval":
       return {
