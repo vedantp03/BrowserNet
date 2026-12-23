@@ -1,6 +1,6 @@
-import { CheckoutHalt, Secret, type ExecuteHooks, type ObservedCheckout, type Order, type QuoteResult, type RouteContext } from "@browsernet/contracts";
+import { CheckoutHalt, MerchantSchema, Secret, type CredentialHandle, type ExecuteHooks, type ObservedCheckout, type Order, type QuoteResult, type RouteContext } from "@browsernet/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findShopMerchant, isStoreDomain, type SecretStore, type ShopAccount } from "../src/index.ts";
+import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findPlayMerchant, findShopMerchant, isStoreDomain, type SecretStore, type ShopAccount, withPlayMoney } from "../src/index.ts";
 import { ADDRESS, FakeShop, KEY, PAY_PAGE, PRODUCT, product, SITE, STORE, TOKEN, VARIANT } from "./fake-shop.ts";
 
 const market = { country: "US", currency: "USD" };
@@ -440,6 +440,56 @@ describe("quoting", () => {
     expect(await route().quote(context(other === null ? {} : { merchant: other }))).toEqual(failure("OUT_OF_STOCK"));
   });
 
+});
+
+describe("play money at a real store", () => {
+  const CARD: CredentialHandle = { brand: "visa", last4: "1984", use: () => Promise.reject(new Error("nobody may look at the card")) };
+
+  async function prepared() {
+    const merchant = findPlayMerchant(STORE, "USD");
+    if (merchant === null) throw new Error("no merchant");
+    const adapter = withPlayMoney(route());
+    const ctx = context({ purchaseId: "pur_abc123", merchant });
+    const quoted = quotedOf(await adapter.quote(ctx));
+    const steps: string[] = [];
+    const seen: unknown[] = [];
+    const core: ExecuteHooks = {
+      authorizePayment: async (observed, terms) => (steps.push("authorize"), seen.push(observed, terms), CARD),
+      commitSubmit: async () => void steps.push("commit"),
+      confirmHandoff: () => Promise.reject(new Error("the owner has nothing to pay")),
+    };
+    return { adapter, merchant, ctx, quoted, steps, seen, core, state: JSON.parse(JSON.stringify(quoted.routeState)) as Record<string, unknown> };
+  }
+
+  it("is only for stores that Shopify knows, and registers none of them for a card", () => {
+    const merchant = MerchantSchema.parse(findPlayMerchant(STORE, "USD"));
+    expect(merchant).toMatchObject({ origin: `https://${STORE}`, mode: "test", payer: "browsernet", paymentOrigins: ["https://play-money.invalid"] });
+    expect(findPlayMerchant("evil.example", "USD")).toBeNull();
+  });
+
+  it("gets the store's price, checks the live checkout, and makes up the order without the store", async () => {
+    const { adapter, merchant, ctx, quoted, steps, seen, core, state } = await prepared();
+    expect(quoted.cautions?.[0]).toEqual({ code: "PLAY_MONEY" });
+    expect(quoted.quote.totals.total).toBe(1_821);
+    const order = { id: "PLAY-MONEY-ABC123", permalinkUrl: merchant.origin, status: "placed", total: 1_821, currency: "USD", refunded: 0 };
+    expect(await adapter.execute(ctx, quoted.quote, state, core)).toEqual({ kind: "confirmed", order });
+    expect(steps).toEqual(["authorize", "commit"]);
+    expect(seen).toEqual([{ merchantOrigin: merchant.origin, paymentOrigin: "https://play-money.invalid", lines: quoted.quote.lines, totals: quoted.quote.totals, currency: "USD" }, { review: { ...quoted.review, productUrl: null }, cautions: [] }]);
+    const calls = shop.received.length;
+    expect(await adapter.inspect(ctx, state)).toEqual({ kind: "order", order });
+    // The store has nothing to say about it.
+    expect(shop.received).toHaveLength(calls);
+    expect(shop.received.map(({ tool }) => tool)).not.toContain("complete_checkout");
+  });
+
+  it("stops where a real purchase would", async () => {
+    const { adapter, ctx, quoted, steps, core, state } = await prepared();
+    const refuse: ExecuteHooks = { ...core, authorizePayment: () => Promise.reject(new CheckoutHalt({ code: "TOTAL_MISMATCH", message: "changed" })) };
+    await expect(adapter.execute(ctx, quoted.quote, state, refuse)).rejects.toBeInstanceOf(CheckoutHalt);
+    shop.change = (checkout) => ({ ...checkout, expires_at: new Date(now - 1).toISOString() });
+    expect(await adapter.execute(ctx, quoted.quote, state, core)).toEqual(failure("QUOTE_EXPIRED"));
+    expect(steps).toEqual([]);
+  });
 });
 
 describe("handing the checkout to the owner", () => {

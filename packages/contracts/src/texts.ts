@@ -16,6 +16,8 @@ export const PhoneStatusSchema = z.object({
   state: z.enum(["connecting", "waiting", "connected", "trouble"]),
   /** Which number or address of the owner's it listens to, without showing all of it. */
   owner: z.string(),
+  /** The number that the owner texts. Null when BrowserNet could not find it out. */
+  number: z.string().nullable(),
   /** What went wrong, or what the owner should know. In full sentences. */
   problem: z.string().nullable(),
 });
@@ -45,12 +47,9 @@ export interface TextLine {
   receive(text: string): Promise<TextConversation>;
 }
 
-/** The owner's project at Photon, which carries texts to and from Apple's Messages app. */
 export const PhoneSetupSchema = z.strictObject({
-  projectId: z.string().trim().min(1).max(200),
-  apiKey: z.string().trim().min(1).max(1_000),
-  /** The phone number or Apple Account email that the owner texts from. Several go with commas between them. */
-  owner: z.string().trim().min(1).max(500),
+  /** The phone number or Apple Account email that the owner texts from. */
+  owner: z.string().trim().min(1).max(320),
 });
 export type PhoneSetup = z.infer<typeof PhoneSetupSchema>;
 
@@ -62,7 +61,7 @@ export type PhoneAnswer = z.infer<typeof PhoneAnswerSchema>;
 
 export interface PhoneConnector {
   connect(setup: PhoneSetup): Promise<PhoneAnswer>;
-  /** Forgets the key and the number too. */
+  /** Forgets the number too. */
   disconnect(): Promise<PhoneAnswer>;
 }
 

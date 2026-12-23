@@ -492,19 +492,16 @@ blockquote::after {
   font: inherit;
 }
 
-.fields {
-  display: grid;
-  gap: 1rem;
-  justify-items: start;
+.phone-form {
   margin-top: 1.25rem;
 }
 
-.fields > .field {
-  width: 100%;
+.phone-form .note {
+  margin-top: 0.75rem;
 }
 
-.fields > [role="alert"]:empty {
-  display: none;
+.nowrap {
+  white-space: nowrap;
 }
 
 .field-row {
@@ -1057,7 +1054,6 @@ dd > .external:not(.button) {
   dd > .button,
   dd > .action,
   dd > .action .button,
-  .fields > .button,
   .field-row .field,
   .field-row > .button {
     width: 100%;

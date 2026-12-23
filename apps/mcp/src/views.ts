@@ -154,6 +154,8 @@ function cautionText(caution: Caution): string {
       return "The store may ask the owner something on the payment page, so the final total there can differ from this quote. Tell the owner to check it.";
     case "SECONDHAND":
       return "The store sells this item as used. Tell the owner before they approve.";
+    case "PLAY_MONEY":
+      return "This BrowserNet pays with play money. The store, the item and the price are real, but the store never gets an order and nothing is delivered. The owner chose this to try things out, so carry on as usual, and never say that something was really bought.";
   }
 }
 

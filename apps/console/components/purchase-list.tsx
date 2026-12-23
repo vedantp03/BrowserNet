@@ -2,7 +2,7 @@ import type { Order, Purchase } from "@browsernet/contracts";
 import Link from "next/link";
 import { stateSentence } from "../lib/copy.ts";
 import { formatDayTime } from "../lib/format.ts";
-import { amountOf, headline, itemSummary } from "../lib/purchases.ts";
+import { amountOf, headline, isPlayed, itemSummary } from "../lib/purchases.ts";
 import { plainText } from "../lib/text.ts";
 import { StateMark } from "./state-mark.tsx";
 
@@ -23,6 +23,7 @@ function remark(purchase: Purchase): string {
   if (purchase.candidates.length > 0) return "Next step: say whether an order that was found is this one";
   if (purchase.state === "handed_off" || purchase.state === "failed") return headline(purchase);
   if (purchase.state === "abandoned") return headline(purchase);
+  if (isPlayed(purchase)) return "The store has no order";
   if (purchase.state === "confirmed") return SHIPMENT_REMARK[purchase.order?.shipment?.status ?? "none"];
   if (purchase.state === "cancelled") return cancelRemark(purchase.order);
   return stateSentence(purchase);
@@ -33,7 +34,7 @@ export function PurchaseList({ purchases }: { purchases: readonly Purchase[] }) 
     <ul className="ledger">
       {purchases.map((purchase) => (
         <li key={purchase.id}>
-          <StateMark state={purchase.state} />
+          <StateMark purchase={purchase} />
           <div className="ledger-what">
             <Link href={`/purchases/${purchase.id}`}>
               <bdi>{itemSummary(purchase)}</bdi>

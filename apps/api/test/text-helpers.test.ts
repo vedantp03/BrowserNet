@@ -1,3 +1,4 @@
+import type { AppInfo } from "@browsernet/contracts";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -59,13 +60,14 @@ const starts = async (): Promise<Start[]> =>
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Start);
-const claude = (isPractice = false) => createClaudeCode({ isPractice, home, agentId: "agent-1", key: KEY, mcpUrl: Promise.resolve("http://127.0.0.1:4100/mcp"), limits: LIMITS, command, clock: () => now });
+const claude = (mode: AppInfo["mode"] = "live") => createClaudeCode({ mode, home, agentId: "agent-1", key: KEY, mcpUrl: Promise.resolve("http://127.0.0.1:4100/mcp"), limits: LIMITS, command, clock: () => now });
 const valueOf = (start: Start | undefined, flag: string): string | undefined => start?.args[start.args.indexOf(flag) + 1];
 
 describe("Claude Code", () => {
   it("gets the text, BrowserNet's tools and nothing else", async () => {
     vi.stubEnv("BROWSERNET_OWNER_TOKEN", "owner-secret");
     vi.stubEnv("SHOP_CLIENT_SECRET", "shop-secret");
+    vi.stubEnv("PHOTON_API_KEY", "photon-secret");
     vi.stubEnv("CLAUDE_CODE_SESSION_ID", "the one that BrowserNet runs in");
     expect(await claude().answer("a mug; rm -rf $HOME", NEVER)).toBe("Here you go.");
     const [start] = await starts();
@@ -78,7 +80,7 @@ describe("Claude Code", () => {
     expect(start?.args.join(" ")).not.toMatch(/dangerously|bypass/i);
     expect(start?.config).toEqual({ mcpServers: { browsernet: { type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: `Bearer ${KEY}` } } } });
     expect(start?.args.join(" ")).not.toContain(KEY);
-    expect(start?.env.filter((name) => /^(?:BROWSERNET_OWNER_TOKEN|SHOP_CLIENT_SECRET|CLAUDE_CODE_SESSION_ID)$/.test(name))).toEqual([]);
+    expect(start?.env.filter((name) => /^(?:BROWSERNET_OWNER_TOKEN|SHOP_CLIENT_SECRET|PHOTON_API_KEY|CLAUDE_CODE_SESSION_ID)$/.test(name))).toEqual([]);
     expect(start?.cwd).toMatch(/claude-code$/);
     expect((await stat(join(home, "claude-code-mcp.json"))).mode & 0o777).toBe(0o600);
   });
@@ -95,11 +97,13 @@ describe("Claude Code", () => {
   });
 
   it("is told when nothing is real, or it would refuse to shop there", async () => {
-    await claude(true).answer("a mug", NEVER);
+    await claude("sandbox").answer("a mug", NEVER);
+    await claude("play").answer("a mug", NEVER);
     await claude().answer("a mug", NEVER);
-    const [practice, real] = (await starts()).map((start) => valueOf(start, "--system-prompt"));
+    const [practice, play, real] = (await starts()).map((start) => valueOf(start, "--system-prompt"));
     expect(practice).toContain("This is a practice run");
-    expect(real).not.toContain("practice");
+    expect(play).toContain("play money at real stores");
+    expect(real).not.toMatch(/practice|play money/);
     expect(real).toContain("50000 ($500.00)");
   });
 
@@ -134,7 +138,7 @@ describe("Claude Code", () => {
 describe("who answers", () => {
   const openIt = async (file = createSecretMemory(), agentsFile = createSecretMemory()) => {
     const agents = await openAgentRegistry({ file: agentsFile });
-    return { agents, file, agentsFile, helpers: await openTextHelpers({ agents, file, home, limits: LIMITS, isPractice: false, command, clock: () => (now += 120_000) }) };
+    return { agents, file, agentsFile, helpers: await openTextHelpers({ agents, file, home, limits: LIMITS, mode: "live", command, clock: () => (now += 120_000) }) };
   };
 
   it("is BrowserNet until the owner chooses, and then an agent like any other", async () => {

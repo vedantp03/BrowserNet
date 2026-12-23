@@ -16,7 +16,7 @@ const reasonOf = (error: unknown) => (error instanceof Error ? error.message : "
 type Kept = "credentials" | "dataDir" | "agentsFile" | "textsFile" | "helperFile" | "helperHome" | "accountFile" | "phoneFiles" | "consoleUrl";
 
 export interface RunOptions {
-  /** Purchases, credentials and connected agents are kept here. Practice purchases and real ones never share a database. */
+  /** Purchases, credentials and connected agents are kept here. Real purchases never share a database with others. */
   dataDir: string;
   /** Where the owner's console runs. Null when somebody else starts it. */
   consolePort: number | null;
@@ -60,15 +60,17 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
   process.on("SIGTERM", onSignal);
 
   function open(credentials: Credentials): Promise<Live | Stack> {
-    const kept: { credentials: Credentials; agentsFile: SecretFile; phoneFiles: PhoneFiles; consoleUrl?: string } = {
+    const kept: { credentials: Credentials; agentsFile: SecretFile; helperFile: SecretFile; phoneFiles: PhoneFiles; consoleUrl?: string } = {
       credentials,
       agentsFile: createSecretFile(file("agents.json")),
-      // The owner has one phone, for practice and for real stores.
+      helperFile: createSecretFile(file("text-helper.json")),
+      // The owner has one phone, and one agent that answers its texts, in every mode.
       phoneFiles: { account: createSecretFile(file("phone.json")), state: createSecretFile(file("phone-state.json")) },
       ...(consolePort !== null && { consoleUrl: `http://localhost:${consolePort}` }),
     };
-    if (mode.kind === "practice") return startStack({ ...mode, ...kept, dataDir: file("db"), textsFile: createSecretFile(file("practice-texts.json")), helperFile: createSecretFile(file("practice-text-helper.json")), helperHome: file("practice-text-helper") });
-    return startLive({ ...mode, ...kept, dataDir: file("live-db"), textsFile: createSecretFile(file("texts.json")), helperFile: createSecretFile(file("text-helper.json")), helperHome: file("text-helper"), accountFile: createSecretFile(file("shop-account.json")) });
+    if (mode.kind === "practice") return startStack({ ...mode, ...kept, dataDir: file("db"), textsFile: createSecretFile(file("practice-texts.json")), helperHome: file("practice-text-helper") });
+    const prefix = mode.playMoney === true ? "play-" : "";
+    return startLive({ ...mode, ...kept, dataDir: file(mode.playMoney === true ? "play-db" : "live-db"), textsFile: createSecretFile(file(`${prefix}texts.json`)), helperHome: file(`${prefix}text-helper`), accountFile: createSecretFile(file("shop-account.json")) });
   }
 
   async function start(): Promise<void> {
@@ -88,7 +90,7 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
       });
     }
 
-    console.log(mode.kind === "live" ? "BrowserNet is ready. It works with real stores, and you pay on the store's own page." : "BrowserNet is ready with the practice shop. No real money moves.");
+    console.log(`BrowserNet is ready. ${mode.kind === "practice" ? "It only has the practice shop, and no real money moves." : mode.playMoney === true ? "It works with real stores and their real prices, but pays with play money: nothing is really bought." : "It works with real stores, and you pay on the store's own page."}`);
     if (consolePort !== null) console.log(`Open your console: http://localhost:${consolePort}`);
     console.log(`The console asks for a name and a password. Name: ${CONSOLE_USER}  Password: ${consolePassword(credentials.ownerToken)}`);
     console.log(`Agents connect to: ${stack.apiUrl}/mcp`);

@@ -265,6 +265,9 @@ interface HookOptions {
   signal: AbortSignal;
 }
 
+/** In the same way as the ones that were approved, or the two could never be equal. */
+const cleanTerms = ({ review, cautions }: Terms): Terms => ({ review: review === null ? null : cleanReview(review), cautions });
+
 function createHooks({ kernel, id, checkout, spendId, gate, notes, signal }: HookOptions): ExecuteHooks {
   const { approval, quote, merchant } = checkout;
 
@@ -304,12 +307,12 @@ function createHooks({ kernel, id, checkout, spendId, gate, notes, signal }: Hoo
   };
 
   return {
-    authorizePayment: (observed) =>
+    authorizePayment: (observed, terms) =>
       guarded("authorizePayment", async () => {
         if (gate.authorizeCalled) throw halt("INTERNAL", "The checkout adapter asked for the card twice.");
         gate.authorizeCalled = true;
         if (spendId === null || merchant.payer !== "browsernet") throw halt("INTERNAL", "The checkout adapter asked for a card although the owner pays.");
-        await check("authorize", observed);
+        await check("authorize", observed, terms && cleanTerms(terms));
         let handle: CredentialHandle;
         try {
           handle = await kernel.wallet.credential(spendId);
@@ -355,11 +358,10 @@ function createHooks({ kernel, id, checkout, spendId, gate, notes, signal }: Hoo
         gate.committed = true;
       }),
 
-    confirmHandoff: (observed, { review, cautions }) =>
+    confirmHandoff: (observed, terms) =>
       guarded("confirmHandoff", async () => {
         if (merchant.payer !== "owner") throw halt("INTERNAL", "The checkout adapter tried to have the owner pay where BrowserNet does.");
-        // Cleaned in the same way as the one that was approved, or the two could never be equal.
-        await check("handoff", observed, { review: review === null ? null : cleanReview(review), cautions });
+        await check("handoff", observed, cleanTerms(terms));
         await kernel.record(id, [{ actor: "system", type: "policy.handoff_confirmed", data: { total: approval.total, currency: approval.currency } }]);
         gate.handoffConfirmed = true;
       }),

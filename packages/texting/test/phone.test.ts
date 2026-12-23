@@ -1,7 +1,7 @@
 import { Secret } from "@browsernet/contracts";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createPhotonService, hintAt, openPhoneLine, type PhoneLine, readOwner, type TextHelper } from "../src/index.ts";
-import { OWNER_NUMBER, PHOTON_KEY, PROJECT, startFakePhoton } from "./fake-photon.ts";
+import { LINE_NUMBER, OWNER_NUMBER, PHOTON_KEY, PROJECT, startFakePhoton } from "./fake-photon.ts";
 import { open as openTexts, World } from "./world.ts";
 
 interface Setup {
@@ -21,7 +21,8 @@ async function open({ world = new World(), helper, memory = { value: null }, pho
     line = await openPhoneLine({
       texts: talk.shopper(),
       service: createPhotonService({ projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url }),
-      owners: [OWNER_NUMBER],
+      owner: OWNER_NUMBER,
+      number: LINE_NUMBER,
       conversation,
       store: { load: async () => structuredClone(memory.value), save: async (value) => void (memory.value = JSON.parse(JSON.stringify(value))) },
       retryMs: 5,
@@ -57,7 +58,7 @@ describe("the owner's phone", () => {
   it("carries the whole purchase: search, question, YES, payment link", async () => {
     const { text, isUp, status, photon, phoneHears, purchases } = await open();
     await isUp();
-    expect(status()).toEqual({ state: "waiting", owner: "the number ending in 0100", problem: null });
+    expect(status()).toEqual({ state: "waiting", owner: "the number ending in 0100", number: LINE_NUMBER, problem: null });
     expect(await text("hi")).toEqual([expect.stringContaining("What should I look for?")]);
     expect(status()?.state).toBe("connected");
     expect((await text("wireless keyboard under $70")).at(-1)).toMatch(/^Keyboard one\n[^]*Reply YES, NO or CHEAPER/);
@@ -234,7 +235,7 @@ describe("the owner's phone", () => {
     await receive("help");
     await until(() => expect(status()?.problem).toBe("Photon did not accept one of my texts (INVALID_CONTENT)."));
     expect(await text("thanks")).toEqual([expect.stringContaining("Any time.")]);
-    expect(status()).toMatchObject({ state: "connected", problem: null });
+    await until(() => expect(status()).toMatchObject({ state: "connected", problem: null }));
   });
 
   it("says what is wrong with the key, and works once it is right", async () => {
@@ -242,7 +243,7 @@ describe("the owner's phone", () => {
     onTestFinished(() => photon.close());
     photon.key = "another-key";
     const { status, until, isUp, text } = await open({ photon });
-    await until(() => expect(status()).toMatchObject({ state: "trouble", problem: "Photon does not accept the API key. Connect again with a new one." }));
+    await until(() => expect(status()).toMatchObject({ state: "trouble", problem: "Photon does not accept BrowserNet's key. Put a new one into .env as PHOTON_API_KEY, then start BrowserNet again." }));
     photon.key = PHOTON_KEY;
     await isUp();
     expect(await text("hi")).toHaveLength(1);
@@ -277,6 +278,54 @@ describe("the owner's phone", () => {
     await until(() => expect(photon.requests.map(({ content }) => content)).toEqual([{ type: "typing", active: true }]));
     finish();
     await until(() => expect(photon.texts).toEqual(["Claude: What color?"]));
+  });
+});
+
+describe("a place at Photon", () => {
+  async function openService() {
+    const photon = await startFakePhoton();
+    onTestFinished(() => photon.close());
+    const service = createPhotonService({ projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url });
+    return { photon, service, signal: AbortSignal.timeout(10_000) };
+  }
+
+  it("is made for a new number, found for one that has it already, and given back", async () => {
+    const { photon, service, signal } = await openService();
+    // The one to find is not on the first page.
+    for (const other of ["+14155550101", "+14155550102", "+14155550103"]) photon.addSeat(other);
+    const seat = await service.seat(OWNER_NUMBER, signal);
+    expect(seat).toEqual({ id: "pho_asg_4", number: LINE_NUMBER });
+    expect(await service.seat(OWNER_NUMBER, signal)).toEqual(seat);
+    expect(photon.seats).toHaveLength(4);
+    await service.release("pho_asg_4", signal);
+    expect(photon.seats.map(({ handle }) => handle)).not.toContain(OWNER_NUMBER);
+    // Somebody may have done it in the dashboard already.
+    await service.release("pho_asg_4", signal);
+  });
+
+  it("can be used without knowing its number when the key may not look", async () => {
+    const { photon, service, signal } = await openService();
+    photon.addSeat(OWNER_NUMBER);
+    photon.permissions.delete("platforms:read");
+    expect(await service.seat(OWNER_NUMBER, signal)).toEqual({ id: null, number: null });
+  });
+
+  it.each([
+    [{ status: 409, code: "SHARED_LINE_CAP_EXCEEDED" }, "BrowserNet's Photon plan has no room for another phone."],
+    [{ status: 503, code: "SHARED_LINE_POOL_EXHAUSTED" }, "Photon has no free number to text right now. Try again later."],
+    [{ status: 422, code: "VALIDATION_FAILED" }, "Photon does not accept this number or email. Check that it is right."],
+    [{ status: 409, code: "IMESSAGE_MODE_DEDICATED" }, "Photon has a problem (IMESSAGE_MODE_DEDICATED)."],
+  ])("is not to be had: %j", async (full, message) => {
+    const { photon, service, signal } = await openService();
+    photon.full = full;
+    await expect(service.seat(OWNER_NUMBER, signal)).rejects.toThrow(message);
+    photon.permissions.delete("platforms:write");
+    await expect(service.seat(OWNER_NUMBER, signal)).rejects.toThrow("It needs the permissions project:read, project:write, platforms:read and platforms:write.");
+  });
+
+  it("says so when Photon cannot be reached", async () => {
+    const { service } = await openService();
+    await expect(service.seat(OWNER_NUMBER, AbortSignal.timeout(0))).rejects.toThrow("I cannot reach Photon. Check the internet connection.");
   });
 });
 

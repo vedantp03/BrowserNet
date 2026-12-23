@@ -12,6 +12,7 @@
   ],
   "scripts": {
     "start": "tsx apps/api/src/main.ts",
+    "play-money": "tsx apps/api/src/main.ts --play-money",
     "practice": "tsx apps/api/src/main.ts --practice",
     "console": "npm run build -w @browsernet/console && npm run start -w @browsernet/console",
     "eval": "tsx packages/eval/src/main.ts",

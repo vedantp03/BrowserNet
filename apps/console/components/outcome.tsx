@@ -1,7 +1,7 @@
 import { type Failure, formatMoney, type Handoff, type Order, type Purchase, type Receipt, type Shipment } from "@browsernet/contracts";
 import { FAILURE_COPY, HANDOFF_COPY } from "../lib/copy.ts";
 import { formatDayTime } from "../lib/format.ts";
-import { paymentFact } from "../lib/purchases.ts";
+import { isPlayed, paymentFact } from "../lib/purchases.ts";
 import { plainText } from "../lib/text.ts";
 import { ExternalLink } from "./external-link.tsx";
 import { RefreshButton } from "./refresh-button.tsx";
@@ -141,6 +141,7 @@ export function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt:
   const approved = approval && formatMoney(approval.total, approval.currency);
   const differs = approval && (approval.total !== order.total || approval.currency !== order.currency);
   const refund = refundText(purchase);
+  const isPlay = isPlayed(purchase);
 
   return (
     <Sheet>
@@ -162,10 +163,10 @@ export function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt:
         <p className="lead">
           <bdi>{plainText(order.label ?? order.id, 120)}</bdi>
         </p>
-        <ExternalLink url={order.permalinkUrl}>Open the order page</ExternalLink>
-        {purchase.orderCheckedAt && <p className="note">BrowserNet last checked it with the merchant on {formatDayTime(purchase.orderCheckedAt)}.</p>}
+        {isPlay ? <p className="note">BrowserNet made this number up. The store does not know it.</p> : <ExternalLink url={order.permalinkUrl}>Open the order page</ExternalLink>}
+        {!isPlay && purchase.orderCheckedAt && <p className="note">BrowserNet last checked it with the merchant on {formatDayTime(purchase.orderCheckedAt)}.</p>}
       </Row>
-      <DeliveryRow order={order} />
+      {!isPlay && <DeliveryRow order={order} />}
       <Row label="Order total">
         <p className="amount">{total}</p>
         {differs ? (
@@ -179,7 +180,7 @@ export function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt:
           <p className="lead">{refund}</p>
         </Row>
       )}
-      {card && (
+      {!isPlay && card && (
         <Row label="Card">
           <p>
             <span className="card-brand">{plainText(card.brand, 40)}</span> ending in {plainText(card.last4, 4)}

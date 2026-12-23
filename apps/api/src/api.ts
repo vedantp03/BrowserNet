@@ -79,7 +79,7 @@ export interface ApiOptions {
   phone: PhoneConnector;
   agents: AgentRegistry;
   signIn: SignIn;
-  info: Pick<AppInfo, "mode" | "limits"> & { stdio: Omit<AppInfo["stdio"], "env"> };
+  info: Pick<AppInfo, "mode" | "limits" | "canTextPhones"> & { stdio: Omit<AppInfo["stdio"], "env"> };
   /** Receives unexpected errors with their ID. Defaults to stderr. */
   log?: (line: string) => void;
 }
@@ -311,13 +311,14 @@ export function createApi(options: ApiOptions): FastifyInstance {
   app.get("/v1/app", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
     const { origin } = new URL(`http://localhost:${portOf(request)}`);
-    const { stdio, mode, limits } = info;
+    const { stdio, mode, limits, canTextPhones } = info;
     return AppInfoSchema.parse({
       mode,
       limits,
       mcpUrl: `${origin}/mcp`,
       stdio: { ...stdio, env: { BROWSERNET_API_URL: origin } },
       hasStoreAccount: storeAccount !== null,
+      canTextPhones,
     });
   });
 

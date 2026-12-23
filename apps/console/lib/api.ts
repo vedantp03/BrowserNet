@@ -163,9 +163,9 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
     finishStore: (answer) => call(StoreAccountStatusSchema, "/v1/store-account/finish", { body: answer, timeoutMs: finishTimeoutMs }),
     texts: () => call(TextConversationSchema, "/v1/texts"),
     sendText: (text) => call(TextConversationSchema, "/v1/texts", { body: { text } }),
-    // Photon is asked first whether the key is right.
+    // Photon has to make room for the number, or give it back.
     connectPhone: (setup) => call(PhoneAnswerSchema, "/v1/texts/phone", { body: setup, timeoutMs: helperTimeoutMs }),
-    disconnectPhone: () => call(PhoneAnswerSchema, "/v1/texts/phone/disconnect", { body: {} }),
+    disconnectPhone: () => call(PhoneAnswerSchema, "/v1/texts/phone/disconnect", { body: {}, timeoutMs: helperTimeoutMs }),
     // Both may first have to ask the agent's own program whether it is ready.
     textHelpers: () => call(TextHelpersSchema, "/v1/texts/helpers"),
     chooseTextHelper: (id) => call(TextHelpersSchema, "/v1/texts/helpers", { body: { id }, timeoutMs: helperTimeoutMs }),

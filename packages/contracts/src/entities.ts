@@ -204,6 +204,8 @@ export const CautionSchema = z.discriminatedUnion("code", [
   z.object({ code: z.literal("MERCHANT_ASKS_MORE") }),
   /** The merchant sells this item as used. */
   z.object({ code: z.literal("SECONDHAND") }),
+  /** The store, the item and the price are real, but the payment is not: the store never gets an order. */
+  z.object({ code: z.literal("PLAY_MONEY") }),
 ]);
 export type Caution = z.infer<typeof CautionSchema>;
 
@@ -264,6 +266,9 @@ export const PurchaseSchema = z.object({
   settledAt: z.iso.datetime().nullable(),
 });
 export type Purchase = z.infer<typeof PurchaseSchema>;
+
+/** Whether an order of this purchase is one that no store knows about. */
+export const isPlayMoney = ({ cautions }: Pick<Purchase, "cautions">): boolean => cautions.some(({ code }) => code === "PLAY_MONEY");
 
 export const ReceiptSchema = z.object({
   purchaseId: z.string(),

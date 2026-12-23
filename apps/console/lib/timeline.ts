@@ -87,6 +87,14 @@ const SPEND_COPY: Readonly<Record<string, string>> = {
   approved: "Your wallet agreed to this total.",
 };
 
+/** What the same events mean when the payment is only played. */
+const PLAY_COPY: Readonly<Record<string, string>> = {
+  "wallet.spend_requested": "BrowserNet set aside play money for this total.",
+  "payment.authorized": "The store's live checkout matched your approval.",
+  "state.submitted": "BrowserNet stopped before the payment and used play money instead.",
+  "state.confirmed": "BrowserNet finished the purchase with play money. The store has no order.",
+};
+
 /** "policy.something_new" becomes "Policy: something new", so an event without a sentence is still readable. */
 export function humanizeEventType(type: string): string {
   const [area = "", ...rest] = plainText(type, 80).split(".");
@@ -96,7 +104,8 @@ export function humanizeEventType(type: string): string {
   return rest.length === 0 ? title : `${title}: ${rest.map(words).join(", ")}`;
 }
 
-function describe(event: AuditEvent, approved: boolean): string | null {
+function describe(event: AuditEvent, approved: boolean, isPlay: boolean): string | null {
+  if (isPlay && Object.hasOwn(PLAY_COPY, event.type)) return PLAY_COPY[event.type] ?? null;
   if (event.type === "wallet.spend_requested") return SPEND_COPY[String(event.data.status)] ?? "The wallet answered BrowserNet's request for a card.";
   if (!event.type.startsWith("state.")) return Object.hasOwn(EVENT_COPY, event.type) ? (EVENT_COPY[event.type] ?? null) : null;
   const state = PurchaseStateSchema.safeParse(event.type.slice("state.".length));
@@ -119,12 +128,12 @@ function detail({ type, data }: AuditEvent): string | null {
   return null;
 }
 
-export function toTimeline(events: readonly AuditEvent[]): TimelineEntry[] {
+export function toTimeline(events: readonly AuditEvent[], isPlay = false): TimelineEntry[] {
   const approved = events.some(({ type }) => type === "state.approved");
   return [...events]
     .sort((a, b) => a.seq - b.seq)
     .map((event) => {
-      const known = describe(event, approved);
+      const known = describe(event, approved, isPlay);
       return {
         seq: event.seq,
         at: event.at,

@@ -1,6 +1,8 @@
 import type { Buyer, Secret, WalletAdapter } from "@browsernet/contracts";
 import { createPurchaseService, openPgliteStore } from "@browsernet/core";
-import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findShopMerchant, type ShopRegistration } from "@browsernet/shop";
+import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findPlayMerchant, findShopMerchant, type ShopRegistration, withPlayMoney } from "@browsernet/shop";
+import type { PhotonOptions } from "@browsernet/texting";
+import { createSandboxWallet } from "@browsernet/wallet";
 import { OWNER_ID } from "./auth.ts";
 import { createCredentials, type Credentials } from "./credentials.ts";
 import type { PhoneFiles } from "./phone.ts";
@@ -16,6 +18,8 @@ const HOUR_MS = 60 * 60_000;
 const MAX_REQUESTS_PER_HOUR = 30;
 
 export interface LiveOptions {
+  /** Goes as far as the stores' checkouts, and then plays the payment. No store gets an order. */
+  playMoney?: boolean;
   /** Two letters. Products and prices are the ones for this country. */
   country?: string;
   /** Three letters. The limits are in it, and only offers in it are shown. */
@@ -34,7 +38,8 @@ export interface LiveOptions {
   helperCommand?: string[];
   /** The connection to the owner's phone. In memory when left out. */
   phoneFiles?: PhoneFiles;
-  photonUrl?: string;
+  /** BrowserNet's own project at Photon. Without it, no phone can be connected. */
+  photon?: PhotonOptions;
   /** BrowserNet's own registration with Shop, whose sign-ins it can renew. Without one, the owner signs in every hour. */
   shopRegistration?: { clientId: string; clientSecret: Secret };
   consoleUrl?: string;
@@ -66,9 +71,9 @@ const NO_BUYER: Buyer = {
   address: { line1: "Not used", city: "Not used", region: "Not used", postalCode: "00000", country: "US" },
 };
 
-/** Real stores, through Shop. BrowserNet prepares and checks the checkout, and the owner pays on the store's page. */
+/** Real stores, through Shop. BrowserNet prepares and checks the checkout, and the owner pays on the store's page, unless it is all with play money. */
 export async function startLive(options: LiveOptions = {}): Promise<Live> {
-  const { country = "US", currency = "USD", perPurchaseCap = 200_000, dailyCap = 500_000, shop } = options;
+  const { country = "US", currency = "USD", perPurchaseCap = 200_000, dailyCap = 500_000, playMoney = false, shop } = options;
   const credentials = options.credentials ?? createCredentials();
   const closers: (() => Promise<void>)[] = [];
   try {
@@ -81,14 +86,15 @@ export async function startLive(options: LiveOptions = {}): Promise<Live> {
     const account = createShopAccount({ client, secrets: options.accountFile ?? createSecretMemory(), ...(registration && { registration }), ...(shop && { authUrl: shop.authUrl }) });
     closers.push(() => account.close());
 
+    const route = createShopRoute({ client, account, country });
     const service = createPurchaseService({
       store,
       merchants: [],
-      findMerchant: (id) => findShopMerchant(id, currency),
-      routes: { shop: createShopRoute({ client, account, country }) },
-      wallet: NO_WALLET,
+      findMerchant: (id) => (playMoney ? findPlayMerchant(id, currency) : findShopMerchant(id, currency)),
+      routes: { shop: playMoney ? withPlayMoney(route) : route },
+      wallet: playMoney ? createSandboxWallet() : NO_WALLET,
       owner: { id: OWNER_ID, buyer: NO_BUYER },
-      policy: { perPurchaseCap, dailyCap, currency, allowedMerchants: [], anyMerchantPaidByOwner: true, maxWaitingPerAgent: 20, maxRequestsPerHour: MAX_REQUESTS_PER_HOUR },
+      policy: { perPurchaseCap, dailyCap, currency, allowedMerchants: [], ...(playMoney ? { anyTestMerchant: true } : { anyMerchantPaidByOwner: true }), maxWaitingPerAgent: 20, maxRequestsPerHour: MAX_REQUESTS_PER_HOUR },
       // An owner may look at it in the evening. The live checkout is compared again before they are sent there.
       timing: { quoteTtlMs: 12 * HOUR_MS, ...options.timing },
     });
@@ -100,7 +106,7 @@ export async function startLive(options: LiveOptions = {}): Promise<Live> {
       catalog: createShopCatalog({ client, market: { country, currency } }),
       storeAccount: account,
       credentials,
-      mode: "live",
+      mode: playMoney ? "play" : "live",
       limits: { perPurchase: perPurchaseCap, perDay: dailyCap, currency },
       agentsFile: options.agentsFile ?? createSecretMemory(),
       textsFile: options.textsFile ?? createSecretMemory(),
@@ -108,7 +114,7 @@ export async function startLive(options: LiveOptions = {}): Promise<Live> {
       helperHome: options.helperHome ?? null,
       ...(options.helperCommand && { helperCommand: options.helperCommand }),
       phoneFiles: options.phoneFiles ?? { account: createSecretMemory(), state: createSecretMemory() },
-      ...(options.photonUrl !== undefined && { photonUrl: options.photonUrl }),
+      photon: options.photon ?? null,
       consoleUrl,
       port: options.port ?? DEFAULT_API_PORT,
       closers,

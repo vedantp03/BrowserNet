@@ -5,6 +5,7 @@ import { readdir, stat } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { CONSOLE_CHALLENGE } from "@browsernet/contracts/console-key";
+import { withoutSecrets } from "./settings.ts";
 
 const CONSOLE_DIR = resolve(import.meta.dirname, "../../console");
 /** What the built console is made from. */
@@ -67,8 +68,8 @@ export interface ConsoleOptions {
 
 /** Runs the owner's console beside the API, after building it when its source has changed. */
 export async function startConsole({ port, apiUrl, credentialsFile, signal, say }: ConsoleOptions): Promise<ConsoleProcess> {
-  // A token that was set for some other BrowserNet would win over the file, and the console has no use for the secret.
-  const { BROWSERNET_OWNER_TOKEN: _other, SHOP_CLIENT_SECRET: _secret, ...inherited } = process.env;
+  // A token that was set for some other BrowserNet would win over the file, and the console has no use for the secrets.
+  const inherited = withoutSecrets(process.env);
 
   function run(args: string[]) {
     const child = spawn(process.execPath, [next, ...args], {

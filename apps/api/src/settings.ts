@@ -1,6 +1,15 @@
 import { readFile } from "node:fs/promises";
 import { parseEnv } from "node:util";
 
+const SECRETS = ["BROWSERNET_OWNER_TOKEN", "SHOP_CLIENT_SECRET", "PHOTON_API_KEY"];
+
+/** What a program that BrowserNet starts may see of its environment. */
+export function withoutSecrets(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const rest = { ...env };
+  for (const name of SECRETS) delete rest[name];
+  return rest;
+}
+
 /**
  * The settings in the file, with what is set in the environment on top. The file's values are not put into
  * `process.env`, where every program that BrowserNet starts would get to see its secrets.

@@ -25,6 +25,8 @@ export interface OwnerPolicy {
   allowedMerchants: string[];
   /** Also allows every merchant at which the owner pays, where BrowserNet has no card to lose. */
   anyMerchantPaidByOwner?: boolean;
+  /** Also allows every merchant that is only paid with play money. */
+  anyTestMerchant?: boolean;
   /**
    * How many purchases of one agent may wait for a quote or for the owner. Every request opens a checkout
    * at a merchant, so an agent that runs wild must not open them without end. No limit when left out.
@@ -34,8 +36,8 @@ export interface OwnerPolicy {
   maxRequestsPerHour?: number;
 }
 
-export function allowsMerchant(policy: OwnerPolicy, { id, payer }: Merchant): boolean {
-  return policy.allowedMerchants.includes(id) || (policy.anyMerchantPaidByOwner === true && payer === "owner");
+export function allowsMerchant(policy: OwnerPolicy, { id, payer, mode }: Merchant): boolean {
+  return policy.allowedMerchants.includes(id) || (policy.anyMerchantPaidByOwner === true && payer === "owner") || (policy.anyTestMerchant === true && mode === "test");
 }
 
 export const DAY_MS = 24 * 60 * 60_000;

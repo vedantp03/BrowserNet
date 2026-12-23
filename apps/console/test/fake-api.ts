@@ -4,6 +4,9 @@ import { type AgentConnection, type AppInfo, ConnectApprovalSchema, type Connect
 import { consolePassword } from "@browsernet/contracts/console-key";
 import { APP_INFO, auditFor, EMPTY_METRICS, type Fixtures, hostilePurchase, makeAgents, makeConnectRequests, makeFixtures, METRICS, receiptFor, STORE_ACCOUNTS } from "./fixtures.ts";
 
+/** What the API says to something that is no phone number. */
+export const NO_PHONE = "That is no phone number or email. Write the number with its country code, such as +1 415 555 0100.";
+
 /** "down" drops the connection, "garbage" answers 200 with something that is not in the contracts. */
 export type FakeMode = "normal" | "empty" | "down" | "garbage";
 
@@ -109,9 +112,9 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
       }
       json(response, post ? 202 : 200, api.texts);
     } else if (path === "/v1/texts/phone" && post) {
-      const { apiKey } = PhoneSetupSchema.parse(JSON.parse(body));
-      const problem = apiKey === "wrong" ? "Photon does not accept the API key. Connect again with a new one." : null;
-      if (problem === null) api.texts = { ...api.texts, phone: { state: "waiting", owner: "the number ending in 0100", problem: null } };
+      const { owner } = PhoneSetupSchema.parse(JSON.parse(body));
+      const problem = /\d{10}/.test(owner.replaceAll(" ", "")) ? null : NO_PHONE;
+      if (problem === null) api.texts = { ...api.texts, phone: { state: "waiting", owner: "the number ending in 0100", number: "+14155550199", problem: null } };
       json(response, 200, { problem });
     } else if (path === "/v1/texts/phone/disconnect" && post) {
       api.texts = { ...api.texts, phone: null };

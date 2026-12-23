@@ -54,13 +54,18 @@ export type NewAgentKey = z.infer<typeof NewAgentKeySchema>;
 
 /** What the console needs to know about the BrowserNet it talks to. */
 export const AppInfoSchema = z.object({
-  /** "live" buys from real stores. "sandbox" only has the practice shop, where no real money moves. */
-  mode: z.enum(["live", "sandbox"]),
+  /**
+   * "live" buys from real stores. "play" goes as far as their checkouts and then pays with play money.
+   * "sandbox" only has the practice shop.
+   */
+  mode: z.enum(["live", "play", "sandbox"]),
   /** Where agents connect. */
   mcpUrl: z.url(),
   /** For agent apps that can only start a program on this computer. The key still has to be added. */
   stdio: z.object({ command: z.string(), args: z.array(z.string()), env: z.record(z.string(), z.string()), keyVariable: z.string() }),
   hasStoreAccount: z.boolean(),
+  /** Whether owners can connect their phones. Whoever runs BrowserNet sets that up once, for everybody. */
+  canTextPhones: z.boolean(),
   limits: z.object({ perPurchase: z.number().int(), perDay: z.number().int(), currency: z.string() }),
 });
 export type AppInfo = z.infer<typeof AppInfoSchema>;

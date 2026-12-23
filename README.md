@@ -8,7 +8,7 @@ Your agent finds the item, and BrowserNet gets the exact total from the store's 
 You approve that total and pay on the store's checkout page, and BrowserNet tracks the order from there.
 Once it is set up, all of this works by text message: you say what you want, get one item with its full price, and answer YES or NO.
 
-> **Status: early.** The flow is tested up to the payment page with a real Shop account at three real stores, but not yet with a real payment. Texting from a real phone is new and has only been tested against a stand-in for Photon.
+> **Status: early.** The flow is tested up to the payment page with a real Shop account at three real stores, but not yet with a real payment. Texting from a real iPhone works, but no purchase has been made that way yet.
 
 - An agent can ask for a purchase. It can never approve or pay for one.
 - If the store's checkout no longer matches what you approved, BrowserNet stops before you pay. That covers the total, the item, the address, the delivery and the conditions of sale.
@@ -63,9 +63,9 @@ Without it, BrowserNet answers by fixed rules, which know simple texts such as "
 BrowserNet itself uses no AI service and has no running costs.
 
 **Text from your phone.**
-The same page connects Apple's Messages app, through a service called [Photon](https://photon.codes).
-You make a free Photon project, add the number you text from, and enter the project's ID and key.
-From then on you can leave the console closed, as long as BrowserNet is running.
+Enter your phone number on the same page, and text "hi" to the number that it shows you.
+From then on everything happens in Apple's Messages app, and you can leave the console closed as long as BrowserNet is running.
+A service called [Photon](https://photon.codes) carries the texts, and whoever runs BrowserNet [sets it up once](#texting-from-phones).
 Photon can read these texts, including your address and payment links.
 BrowserNet answers no other number than yours.
 
@@ -80,10 +80,28 @@ Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a brow
 | `BROWSERNET_MAX_PURCHASE` | `2000` | The most one purchase may cost, in whole units of the currency |
 | `BROWSERNET_MAX_DAY` | `5000` | The most you can approve in 24 hours |
 | `SHOP_CLIENT_ID`, `SHOP_CLIENT_SECRET` | none | Your own registration with Shop. Without it, you connect Shop again every hour |
+| `PHOTON_PROJECT_ID`, `PHOTON_API_KEY` | none | Your project at Photon. Without it, nobody can text from their phone |
 
 You can also put them in a file called `.env` in this folder, which git ignores.
 
 To get a registration, create an Agent Identity in Shopify's [Dev Dashboard](https://dev.shopify.com/dashboard) and add `http://localhost:4200/connections/shop/callback` as its redirect address.
+
+#### Texting from phones
+
+This is done once for a BrowserNet, and not by the people who use it.
+
+1. Sign up at [Photon](https://app.beta.photon.codes) and make a project with **Start from scratch**.
+2. Open [API keys](https://app.beta.photon.codes/project/api-keys) and copy the project ID under the title.
+3. Create a key with **Custom** and the permissions `project:read`, `project:write`, `platforms:read` and `platforms:write`. It is shown only once.
+4. Put both into `.env` and start BrowserNet again:
+
+```sh
+PHOTON_PROJECT_ID=pho_prj_...
+PHOTON_API_KEY=...
+```
+
+Photon's free plan has room for 25 phones.
+Whoever has the key can read all the texts and answer them, so keep it out of the code.
 
 `npm start -- --no-console` leaves the console out, and `npm start -- --no-open` does not open it in your browser.
 Keys, connected agents and purchases are kept in `.data/`, readable by you only.
@@ -104,6 +122,18 @@ Without any sign of an order, it closes the purchase after a day.
 BrowserNet has to be running to notice any of this, and it catches up when it starts again.
 With your phone connected, you get a text about it.
 Without, a cancellation shows up in the console and when your agent asks.
+
+## Try it with play money
+
+```sh
+npm run play-money
+```
+
+This searches the same real stores and gets their real prices, so it needs your Shop account too.
+After your YES, BrowserNet checks the store's checkout once more and then only plays the payment.
+You get no payment link, the store gets no order, and nothing is really bought.
+For each price, BrowserNet opens a checkout at the store that is never paid.
+These purchases are kept apart from real ones.
 
 ## Practice without real stores
 

@@ -5,14 +5,14 @@ The agent says what it wants.
 BrowserNet gets a live quote, and the owner approves that exact merchant, item and total.
 It then finds out what really happened at the merchant before it reports an outcome.
 
-It runs in one of two modes, which never share a database.
+It runs in one of three modes, which never share a database.
 
-| | Real stores (`npm start`) | Practice shop (`npm run practice`) |
-| --- | --- | --- |
-| Merchants | every Shopify store that sells through Shop | a local sandbox that misbehaves on purpose |
-| Products | Shop's catalog | the sandbox's few items |
-| Who pays | the owner, on the store's own page | BrowserNet, with a test card, at most once |
-| Real money | yes, but only what the owner pays themselves | never |
+| | Real stores (`npm start`) | Play money (`npm run play-money`) | Practice shop (`npm run practice`) |
+| --- | --- | --- | --- |
+| Merchants | every Shopify store that sells through Shop | the same stores | a local sandbox that misbehaves on purpose |
+| Products | Shop's catalog | Shop's catalog | the sandbox's few items |
+| Who pays | the owner, on the store's own page | nobody: the payment is only played | BrowserNet, with a test card, at most once |
+| Real money | yes, but only what the owner pays themselves | never | never |
 
 ```
 agent ──MCP / HTTP──▶ apps/api ──▶ packages/core ──▶ packages/shop ─▶ Shop ─▶ real stores     (owner pays)
@@ -89,7 +89,7 @@ createPurchaseService(deps: {
 openPgliteStore(options?: { dataDir?: string }): Promise<Store>      // in memory without dataDir
 openPostgresStore(options: { connectionString: string }): Promise<Store>
 // OwnerPolicy = { perPurchaseCap: number; dailyCap: number; currency: string; allowedMerchants: string[];
-//                 anyMerchantPaidByOwner?: boolean; maxWaitingPerAgent?: number; maxRequestsPerHour?: number }
+//                 anyMerchantPaidByOwner?: boolean; anyTestMerchant?: boolean; maxWaitingPerAgent?: number; maxRequestsPerHour?: number }
 // Store has close(): Promise<void>. Its other methods are internal to core.
 // Timing = { quoteTtlMs, approvalTtlMs, quoteTimeoutMs, executeTimeoutMs, walletPollMs, walletTimeoutMs,
 //            reconcileInitialMs, reconcileMaxMs, reconcileDeadlineMs, orderWatchIntervalMs,
@@ -104,11 +104,13 @@ createShopClient(options?: { url?: string; ... }): ShopClient
 createShopAccount(options: { client: ShopClient; secrets: SecretStore; ... }): ShopAccount            // the owner's sign-in and address
 createShopCatalog(options: { client: ShopClient; market: { country: string; currency: string } }): ProductCatalog
 createShopRoute(options: { client: ShopClient; account: DeliveryAccount; country: string }): RouteAdapter
-findShopMerchant(id: string, currency: string): Merchant | undefined                                    // any *.myshopify.com store
+findShopMerchant(id: string, currency: string): Merchant | null                                         // any *.myshopify.com store
+findPlayMerchant(id: string, currency: string): Merchant | null                                         // the same store, for play money
+withPlayMoney(route: RouteAdapter): RouteAdapter
 
 // packages/texting
 openTextShopper(options: { service; catalog; owner: Actor; limit; agentName; helper?; store; ... }): Promise<TextShopper>  // the conversation
-openPhoneLine(options: { texts: TextShopper; service: PhoneService; owners: string[]; conversation; store; ... }): Promise<PhoneLine>
+openPhoneLine(options: { texts: TextShopper; service: PhoneService; owner: string; number; conversation; store; ... }): Promise<PhoneLine>
 createPhotonService(options: { projectId: string; apiKey: Secret }): PhoneService                                          // Apple's Messages app
 
 // packages/route-ucp
@@ -240,6 +242,17 @@ The registration's secret comes from `.env` or the environment, goes only to Sho
   An address that is already right is not sent again, because stores then drop the delivery options.
   An obstacle becomes a typed failure, such as `ACCOUNT_NOT_READY` when Shop has no address.
 - A store that says it needs something from the buyer in person gives the caution `MERCHANT_ASKS_MORE`, because its final total can still differ.
+
+### Play money
+
+`withPlayMoney` wraps the route, so quotes and the last look at the live checkout are the store's own.
+The comparison with the approval, terms included, happens in `authorizePayment` instead of `confirmHandoff`, and stops at the same differences.
+The payment page is then dropped, so nobody can pay there by mistake.
+The order is made up from the purchase's ID, and the store is never asked about it.
+
+The merchant is a test merchant that BrowserNet pays with its sandbox wallet.
+Its only payment origin is `https://play-money.invalid`, so no store is registered to receive a card, and the card is never looked at.
+Every quote carries the caution `PLAY_MONEY`, which the texts, the console and the agents' tools go by, so that none of them calls it an order.
 - The payment page is on the store's domain, or at `https://shop.app/checkouts/` when the owner is signed in, because Shop runs the checkout.
   Any other address is refused.
 - `payments_spend_permission_not_covered` only says that an agent may not spend the owner's money, so it is no obstacle and no caution.
@@ -287,7 +300,10 @@ They would have to ask for new texts themselves.
 
 `openPhoneLine` carries the conversation to the owner's phone and back, through a `PhoneService`.
 The only one so far is Photon, which connects to Apple's Messages app.
-The owner enters their Photon project, a key for it and their own number on the Texts page, and the key is tried before anything is saved.
+The project at Photon belongs to whoever runs BrowserNet, comes from `PHOTON_PROJECT_ID` and `PHOTON_API_KEY`, and serves all owners.
+An owner only enters their number on the Texts page.
+BrowserNet then gets a place for it at Photon and shows the number to text.
+A plan has a limited number of places, so disconnecting gives the place back.
 
 - Texts from any other number or address are not answered, and the Texts page says that one came.
 - BrowserNet holds a connection open and needs no address that can be reached from the internet.
@@ -297,10 +313,10 @@ The owner enters their Photon project, a key for it and their own number on the 
 - A YES or a NO counts for a question only when Photon had sent the last text about that question at least 1.5 seconds before the answer came in, both by Photon's clock.
   Otherwise the two crossed, and the question is asked again.
   The same goes for a text that Photon reports as not delivered.
-- The practice shop and the real stores share the phone, but each only sends what was said in its own conversation.
+- All modes share the phone and the agent that answers it, but each only sends what was said in its own conversation.
 - What was said before the phone was connected is not sent.
 
-The key and the number are in `phone.json`, and how far the conversation has got is in `phone-state.json`, both 0600.
+Whose phone it is and its place at Photon are in `phone.json`, and how far the conversation has got is in `phone-state.json`, both 0600.
 
 ### Fixed rules
 
@@ -457,7 +473,7 @@ Compare tokens in constant time.
 | `POST /v1/store-account/finish` | owner | `{ state, code }` or `{ state, error }`, what Shop sent back through the owner's browser |
 | `GET /v1/texts`, `POST /v1/texts` | owner | the conversation by text, `{ text }` adds to it and returns 202 |
 | `GET /v1/texts/helpers`, `POST /v1/texts/helpers` | owner | which agent answers, `{ id }` with null for the fixed rules |
-| `POST /v1/texts/phone`, `POST /v1/texts/phone/disconnect` | owner | `{ projectId, apiKey, owner }`. The key is in no answer |
+| `POST /v1/texts/phone`, `POST /v1/texts/phone/disconnect` | owner | `{ owner }`, the number or email that they text from |
 | `GET /v1/agents`, `POST /v1/agents`, `POST /v1/agents/:id/disconnect` | owner | a new key is in the answer once and is only kept as a hash |
 | `GET /v1/connect-requests/:id`, `POST .../approve`, `.../decline` | owner | an app that asks to be connected |
 | `POST /mcp` | agent | the MCP server over Streamable HTTP, without sessions |

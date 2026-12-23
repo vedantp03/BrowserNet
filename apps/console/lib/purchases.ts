@@ -1,4 +1,4 @@
-import { type AgentConnection, type Caution, formatMoney, isSettled, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus, type TextConversation } from "@browsernet/contracts";
+import { type AgentConnection, type Caution, formatMoney, isPlayMoney, isSettled, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus, type TextConversation } from "@browsernet/contracts";
 import type { Audit } from "./api.ts";
 import { FAILURE_COPY, HANDOFF_COPY, STATE_COPY, stateSentence } from "./copy.ts";
 import { formatDayTime } from "./format.ts";
@@ -15,6 +15,9 @@ export interface Groups {
   toPay: Purchase[];
   active: Purchase[];
 }
+
+/** An order that only BrowserNet knows about. */
+export const isPlayed = (purchase: Purchase) => purchase.state === "confirmed" && isPlayMoney(purchase);
 
 export const isToPay = ({ state, handoff }: Purchase) => state === "handed_off" && handoff?.reason === "OWNER_PAYMENT";
 const needsOwner = (purchase: Purchase) => purchase.state === "handed_off" || purchase.walletApprovalUrl !== null;
@@ -77,14 +80,15 @@ export function headline(purchase: Purchase): string {
     case "quoted":
       return `Getting a price from ${merchant}`;
     case "awaiting_approval":
-      return purchase.payer === "owner" ? `Buy this from ${merchant}${amount === null ? "" : ` for ${amount}`}?` : `Pay ${merchant}${withAmount}?`;
+      return purchase.payer === "owner" || isPlayMoney(purchase) ? `Buy this from ${merchant}${amount === null ? "" : ` for ${amount}`}?` : `Pay ${merchant}${withAmount}?`;
     case "approved":
     case "paying":
-      if (purchase.payer === "owner") return `Checking the checkout at ${merchant}`;
+      if (purchase.payer === "owner" || isPlayMoney(purchase)) return `Checking the checkout at ${merchant}`;
       return `Paying ${merchant}${withAmount}`;
     case "submitted":
       return `Paying ${merchant}${withAmount}`;
     case "confirmed":
+      if (isPlayed(purchase)) return `Bought with play money${amount === null ? "" : ` for ${amount}`}`;
       return amount === null ? "Order placed" : `Order placed for ${amount}`;
     case "cancelled":
       return `${merchant} cancelled your order`;
@@ -101,6 +105,7 @@ export function headline(purchase: Purchase): string {
 export function explanation(purchase: Purchase): string {
   const { state, failure, handoff, candidates } = purchase;
   if (state === "failed" && failure) return FAILURE_COPY[failure.code].sentence;
+  if (isPlayed(purchase)) return "BrowserNet checked the store’s live checkout once more and stopped before the payment. The store has no order, so nothing is coming.";
   if (state === "handed_off" && handoff?.reason === "CHECKOUT_OVER") {
     if (candidates.length === 0) return HANDOFF_COPY.CHECKOUT_OVER.sentence;
     return `The store's payment page is gone. BrowserNet found ${candidates.length === 1 ? "an order" : "orders"} that could be this purchase, and only you can tell.`;
@@ -122,6 +127,7 @@ export function cautionCopy(caution: Caution, merchantName: string): CautionCopy
     const orders = caution.orders === 1 ? "the only order" : `${caution.cancelled} of the last ${caution.orders} orders`;
     return { text: `${plainText(merchantName, 120)} cancelled ${orders} that BrowserNet placed there, after confirming ${caution.cancelled === 1 ? "it" : "them"}.`, purchaseId: null };
   }
+  if (caution.code === "PLAY_MONEY") return { text: "This is play money. The store, the item and the price are real, but nothing is really bought when you approve.", purchaseId: null };
   if (caution.code === "SECONDHAND") return { text: `${plainText(merchantName, 120)} sells this item as used.`, purchaseId: null };
   const when = formatDayTime(caution.at);
   switch (caution.state) {

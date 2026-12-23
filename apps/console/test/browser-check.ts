@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { CONSOLE_USER, consolePassword } from "@browsernet/contracts/console-key";
 import { type Browser, type BrowserContext, type BrowserContextOptions, chromium, type Page } from "playwright";
 import { writeConsoleOpener } from "../../api/src/open-console.ts";
-import { type FakeApi, NEW_KEY, startFakeApi } from "./fake-api.ts";
+import { type FakeApi, NEW_KEY, NO_PHONE, startFakeApi } from "./fake-api.ts";
 import { PAY_URL, STORE_ACCOUNTS, TEXTS } from "./fixtures.ts";
 import { freePort } from "./ports.ts";
 
@@ -260,6 +260,8 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
     store: "/purchases/pur_store",
     topay: "/purchases/pur_topay",
     paid: "/purchases/pur_paid",
+    play: "/purchases/pur_play",
+    played: "/purchases/pur_played",
     calledoff: "/purchases/pur_calledoff",
     maybe: "/purchases/pur_maybe",
     over: "/purchases/pur_over",
@@ -291,12 +293,18 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   api.account = STORE_ACCOUNTS.expired;
   await capture(browser, app.origin, { shopexpired: "/connections", homeexpired: "/", texts: "/texts" });
   api.account = STORE_ACCOUNTS.connected;
-  const owner = "the number ending in 0100";
+  const phone = { owner: "the number ending in 0100", number: "+14155550199", problem: null };
   api.helpers = { ...api.helpers, chosen: "claude-code" };
-  api.texts = { ...TEXTS, answeredBy: "Claude", phone: { state: "connected", owner, problem: null } };
+  api.texts = { ...TEXTS, answeredBy: "Claude", phone: { ...phone, state: "connected" } };
   await capture(browser, app.origin, { textsphone: "/texts" });
-  api.texts = { ...api.texts, phone: { state: "trouble", owner, problem: "Photon does not accept the API key. Connect again with a new one." } };
+  api.texts = { ...api.texts, phone: { ...phone, state: "trouble", problem: "I cannot reach Photon. Check the internet connection." } };
   await capture(browser, app.origin, { textstrouble: "/texts" });
+  api.texts = { ...api.texts, phone: { ...phone, state: "waiting" } };
+  await capture(browser, app.origin, { textswaiting: "/texts" });
+  api.texts = { ...api.texts, phone: null };
+  api.info = { ...api.info, canTextPhones: false };
+  await capture(browser, app.origin, { textsnophoton: "/texts" });
+  api.info = { ...api.info, canTextPhones: true };
 }
 
 async function useIt(browser: Browser, { api, app }: World): Promise<void> {
@@ -504,17 +512,16 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   check("the answer appears by itself, with links that are isolated", (await payLink.getAttribute("rel")) === "noopener noreferrer" && (await payLink.innerText()).startsWith("quietkiln.example"));
   check("the newest text is in view", await page.locator(".text").last().evaluate((text) => text.getBoundingClientRect().bottom <= (text.closest(".thread")?.getBoundingClientRect().bottom ?? 0)));
 
-  // Connecting the real phone. One mistake must not cost what was typed.
-  await page.getByLabel("Project ID").fill("pho_prj_1");
-  await page.getByLabel("API key").fill("wrong");
-  await page.getByLabel("The number you text from").fill("+1 415 555 0100");
+  // Connecting the real phone takes its number and nothing else.
+  const number = page.getByLabel("Your phone number");
+  await number.fill("+1 415 555");
   await page.getByRole("button", { name: "Connect my phone" }).click();
-  await page.getByText("Photon does not accept the API key").waitFor();
-  check("a wrong key says so, and what was typed stays", (await page.getByLabel("Project ID").inputValue()) === "pho_prj_1" && (await page.getByLabel("The number you text from").inputValue()) === "+1 415 555 0100");
-  await page.getByLabel("API key").fill("right");
-  await page.getByRole("button", { name: "Connect my phone" }).click();
-  await page.getByText("Almost done. Text “hi” to your Photon number.").waitFor();
-  check("the key is gone from the page once the phone is connected", (await page.getByLabel("API key").count()) === 0 && !(await page.content()).includes("pho_prj_1"));
+  await page.getByText(NO_PHONE).waitFor();
+  check("a wrong number says so, and what was typed stays", (await number.inputValue()) === "+1 415 555");
+  await number.fill("+1 415 555 0100");
+  await page.keyboard.press("Enter");
+  await page.getByText("Almost done. Text “hi” to +1 (415) 555-0199.").waitFor();
+  check("the number to text opens Messages", (await page.getByRole("link", { name: "+1 (415) 555-0199" }).getAttribute("href")) === "sms:+14155550199" && posts().at(-1)?.body === JSON.stringify({ owner: "+1 415 555 0100" }));
   await page.getByRole("button", { name: "Let Claude Code answer" }).click();
   await page.getByText("Claude Code, on this computer.").waitFor();
   await page.getByRole("button", { name: "Use simple rules instead" }).click();

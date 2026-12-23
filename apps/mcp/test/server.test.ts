@@ -305,6 +305,13 @@ describe("advice", () => {
     expect(view.next_step).not.toBe("");
   });
 
+  it("never lets an agent report a purchase with play money as an order", async () => {
+    const view = await describePurchase({ state: "confirmed", order: ORDER, cautions: [{ code: "PLAY_MONEY" }] });
+    expect(view.meaning).toContain("The store has no order");
+    expect(view.next_step).toContain("nothing was really bought");
+    expect(view.text).toContain("Caution: This BrowserNet pays with play money.");
+  });
+
   it("points the owner to their wallet when that is what is missing", async () => {
     const view = await describePurchase({ state: "approved", walletApprovalUrl: "https://app.link.com/approve/1" });
     expect(view.text).toContain("wallet_approval_url: https://app.link.com/approve/1");

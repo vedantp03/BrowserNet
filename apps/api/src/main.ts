@@ -5,7 +5,7 @@ import { z } from "zod";
 import { runUntilSignal } from "./run.ts";
 import { readSettings } from "./settings.ts";
 
-const USAGE = "Usage: npm start [-- --no-console] [-- --no-open], or: npm run practice with the same options";
+const USAGE = "Usage: npm start [-- --no-console] [-- --no-open], or: npm run play-money, or: npm run practice, with the same options";
 const CONSOLE_PORT = 4200;
 
 /** Whole units of the currency, because nobody thinks of a limit in cents. */
@@ -31,13 +31,24 @@ const EnvironmentSchema = z.object({
     .min(1)
     .transform((value) => new Secret(value))
     .optional(),
-}).refine(({ SHOP_CLIENT_ID: id, SHOP_CLIENT_SECRET: secret }) => (id === undefined) === (secret === undefined), { message: "SHOP_CLIENT_ID and SHOP_CLIENT_SECRET only work together" });
+  /** BrowserNet's own project at Photon, which carries the texts to and from everybody's phones. */
+  PHOTON_PROJECT_ID: z.string().trim().min(1).optional(),
+  PHOTON_API_KEY: z
+    .string()
+    .trim()
+    .min(1)
+    .transform((value) => new Secret(value))
+    .optional(),
+})
+  .refine(({ SHOP_CLIENT_ID: id, SHOP_CLIENT_SECRET: secret }) => (id === undefined) === (secret === undefined), { message: "SHOP_CLIENT_ID and SHOP_CLIENT_SECRET only work together" })
+  .refine(({ PHOTON_PROJECT_ID: id, PHOTON_API_KEY: key }) => (id === undefined) === (key === undefined), { message: "PHOTON_PROJECT_ID and PHOTON_API_KEY only work together" });
 
-function readArguments(): { practice: boolean; ownConsole: boolean; openBrowser: boolean } | null {
+function readArguments(): { practice: boolean; playMoney: boolean; ownConsole: boolean; openBrowser: boolean } | null {
   try {
-    const { values } = parseArgs({ options: { practice: { type: "boolean", default: false }, "no-console": { type: "boolean", default: false }, "no-open": { type: "boolean", default: false } } });
+    const { values } = parseArgs({ options: { practice: { type: "boolean", default: false }, "play-money": { type: "boolean", default: false }, "no-console": { type: "boolean", default: false }, "no-open": { type: "boolean", default: false } } });
+    if (values.practice && values["play-money"]) return null;
     // Without a terminal, nobody may be in front of the screen.
-    return { practice: values.practice, ownConsole: !values["no-console"], openBrowser: !values["no-open"] && process.stdout.isTTY };
+    return { practice: values.practice, playMoney: values["play-money"], ownConsole: !values["no-console"], openBrowser: !values["no-open"] && process.stdout.isTTY };
   } catch {
     return null;
   }
@@ -54,13 +65,14 @@ if (args === null) {
   console.error(`BrowserNet did not start. ${z.prettifyError(environment.error)}`);
   process.exitCode = 1;
 } else {
-  const { BROWSERNET_WALLET: wallet, BROWSERNET_LINK_CLI: linkCli, BROWSERNET_COUNTRY: country, BROWSERNET_CURRENCY: currency, BROWSERNET_MAX_PURCHASE: maxPurchase, BROWSERNET_MAX_DAY: maxDay, SHOP_CLIENT_ID: clientId, SHOP_CLIENT_SECRET: clientSecret } = environment.data;
+  const { BROWSERNET_WALLET: wallet, BROWSERNET_LINK_CLI: linkCli, BROWSERNET_COUNTRY: country, BROWSERNET_CURRENCY: currency, BROWSERNET_MAX_PURCHASE: maxPurchase, BROWSERNET_MAX_DAY: maxDay, SHOP_CLIENT_ID: clientId, SHOP_CLIENT_SECRET: clientSecret, PHOTON_PROJECT_ID: projectId, PHOTON_API_KEY: apiKey } = environment.data;
+  const photon = projectId !== undefined && apiKey !== undefined && { photon: { projectId, apiKey } };
   await runUntilSignal({
     dataDir: resolve(import.meta.dirname, "../../../.data"),
     consolePort: args.ownConsole ? CONSOLE_PORT : null,
     openBrowser: args.openBrowser,
     mode: args.practice
-      ? { kind: "practice", wallet, ...(linkCli !== undefined && { linkCli }) }
-      : { kind: "live", country, currency, perPurchaseCap: minorUnits(maxPurchase, currency), dailyCap: minorUnits(maxDay, currency), ...(clientId !== undefined && clientSecret !== undefined && { shopRegistration: { clientId, clientSecret } }) },
+      ? { kind: "practice", wallet, ...photon, ...(linkCli !== undefined && { linkCli }) }
+      : { kind: "live", playMoney: args.playMoney, country, currency, perPurchaseCap: minorUnits(maxPurchase, currency), dailyCap: minorUnits(maxDay, currency), ...photon, ...(clientId !== undefined && clientSecret !== undefined && { shopRegistration: { clientId, clientSecret } }) },
   });
 }

@@ -1,3 +1,4 @@
+import { isPlayMoney } from "@browsernet/contracts";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -61,7 +62,7 @@ export default async function PurchasePage({ params }: Props) {
         <Link href="/">All purchases</Link>
       </p>
       <header className="page-head" id={STATUS_ID} tabIndex={-1} aria-live="polite">
-        <StateMark state={state} />
+        <StateMark purchase={purchase} />
         <h1>{headline(purchase)}</h1>
         <p className="lede">{explanation(purchase)}</p>
       </header>
@@ -102,14 +103,14 @@ export default async function PurchasePage({ params }: Props) {
                 expiresAt={quote.expiresAt}
                 now={Date.now()}
                 statusId={STATUS_ID}
-                ownerPays={purchase.payer === "owner"}
+                payer={isPlayMoney(purchase) ? "nobody" : purchase.payer}
               />
             </Row>
           )}
         </Sheet>
       </section>
 
-      <Timeline audit={audit} />
+      <Timeline audit={audit} isPlay={isPlayMoney(purchase)} />
     </>
   );
 }

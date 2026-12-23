@@ -1,4 +1,4 @@
-import { type Caution, formatMoney, type Purchase } from "@browsernet/contracts";
+import { type Caution, formatMoney, isPlayMoney, type Purchase } from "@browsernet/contracts";
 import type { Search } from "./read.ts";
 
 const MAX_NOTICES = 3;
@@ -39,6 +39,8 @@ function cautionText(caution: Caution): string {
   switch (caution.code) {
     case "SECONDHAND":
       return "This one is used.";
+    case "PLAY_MONEY":
+      return "This is play money: a YES buys nothing real.";
     case "MERCHANT_ASKS_MORE":
       return "The store may ask you for more on its page, so the total can still change there.";
     case "MERCHANT_CANCELS_ORDERS":
@@ -143,6 +145,7 @@ export function newsOf(purchase: Purchase): News[] {
   if (order !== null) {
     const label = theirWords(order.label ?? order.id, 60);
     const total = formatMoney(order.total, order.currency);
+    if (isPlayMoney(purchase)) return [{ key: "ordered", text: `Done with play money: ${item} from ${store} for ${total}. The store got no order, so nothing was really bought.` }];
     if (state === "confirmed" || state === "cancelled") {
       const other = approval !== null && (approval.total !== order.total || approval.currency !== order.currency) ? ` That is not the ${formatMoney(approval.total, approval.currency)} you said yes to.` : "";
       news.push({ key: "ordered", text: `Ordered: ${item} from ${store} for ${total}, order ${label}.${other} I will text you if anything changes.` });

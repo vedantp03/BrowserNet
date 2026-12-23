@@ -2,8 +2,8 @@ import type { Audit } from "../lib/api.ts";
 import { formatClock, formatDay } from "../lib/format.ts";
 import { toTimeline } from "../lib/timeline.ts";
 
-export function Timeline({ audit }: { audit: Audit | null }) {
-  const entries = audit ? toTimeline(audit.events) : [];
+export function Timeline({ audit, isPlay }: { audit: Audit | null; isPlay: boolean }) {
+  const entries = audit ? toTimeline(audit.events, isPlay) : [];
   return (
     <section aria-labelledby="timeline-heading" className="block">
       <h2 id="timeline-heading">What happened</h2>

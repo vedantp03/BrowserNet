@@ -1,4 +1,4 @@
-import type { FailureCode, HandoffReason, Purchase } from "@browsernet/contracts";
+import { type FailureCode, type HandoffReason, isPlayMoney, type Purchase } from "@browsernet/contracts";
 
 export interface Advice {
   meaning: string;
@@ -204,6 +204,12 @@ export function adviceFor(purchase: Purchase): Advice {
         nextStep: "Call wait_for_purchase to watch it. Do not request the item again or buy it anywhere else, because the owner could pay twice.",
       };
     case "confirmed":
+      if (isPlayMoney(purchase)) {
+        return {
+          meaning: "The owner said yes and the store's checkout was ready to pay, but this was play money. The store has no order, and nothing will be delivered.",
+          nextStep: "Tell the owner that it worked with play money and that nothing was really bought. There is no order to track.",
+        };
+      }
       return confirmedAdvice(purchase);
     case "cancelled":
       return {

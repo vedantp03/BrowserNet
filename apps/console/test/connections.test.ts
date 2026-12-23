@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentApps, desktopConfig } from "../lib/agent-apps.ts";
 import { type ApiProblem, createOwnerApi, type OwnerApi } from "../lib/api.ts";
 import { type ApiSource, answerConnect, chooseHelper, connectPhone, connectStore, createKey, disconnectAgent, disconnectPhone, disconnectStore, sendText } from "../lib/connections.ts";
-import { type FakeApi, NEW_KEY, startFakeApi } from "./fake-api.ts";
+import { type FakeApi, NEW_KEY, NO_PHONE, startFakeApi } from "./fake-api.ts";
 import { APP_INFO } from "./fixtures.ts";
 
 const headers = new Headers({ host: "localhost:4200", origin: "http://localhost:4200" });
@@ -38,12 +38,11 @@ describe("connections against the API", () => {
     expect(fake.agents).toHaveLength(5);
   });
 
-  it("connects the owner's phone, and passes on what Photon says is wrong", async () => {
-    const setup = { projectId: "pho_prj_1", apiKey: "right", owner: "+1 415 555 0100" };
-    expect(await connectPhone(headers, form({ ...setup, apiKey: "wrong" }), source)).toEqual({ kind: "refused", message: "Photon does not accept the API key. Connect again with a new one." });
-    expect(await connectPhone(headers, form({ ...setup, owner: " " }), source)).toEqual({ kind: "refused", message: "Fill in all three fields." });
+  it("connects the owner's phone with nothing but its number, and passes on what is wrong with it", async () => {
+    expect(await connectPhone(headers, form({ owner: "my phone" }), source)).toEqual({ kind: "refused", message: NO_PHONE });
+    expect(await connectPhone(headers, form({ owner: " " }), source)).toEqual({ kind: "refused", message: "Write your phone number." });
     expect(fake.texts.phone).toBeNull();
-    expect(await connectPhone(headers, form(setup), source)).toEqual({ kind: "done", value: null });
+    expect(await connectPhone(headers, form({ owner: "+1 415 555 0100" }), source)).toEqual({ kind: "done", value: null });
     expect(fake.texts.phone?.state).toBe("waiting");
     expect(await disconnectPhone(headers, source)).toEqual({ kind: "done", value: null });
     expect(fake.texts.phone).toBeNull();

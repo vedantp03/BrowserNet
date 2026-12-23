@@ -38,7 +38,7 @@ const ROUTES: Route[] = [
   { method: "POST", pattern: "/v1/texts", path: "/v1/texts", agent: 403, owner: 202, body: { text: "YES" } },
   { method: "GET", pattern: "/v1/texts/helpers", path: "/v1/texts/helpers", agent: 403, owner: 200 },
   { method: "POST", pattern: "/v1/texts/helpers", path: "/v1/texts/helpers", agent: 403, owner: 200, body: { id: "claude-code" } },
-  { method: "POST", pattern: "/v1/texts/phone", path: "/v1/texts/phone", agent: 403, owner: 200, body: { projectId: "p", apiKey: "k", owner: "+14155550100" } },
+  { method: "POST", pattern: "/v1/texts/phone", path: "/v1/texts/phone", agent: 403, owner: 200, body: { owner: "+14155550100" } },
   { method: "POST", pattern: "/v1/texts/phone/disconnect", path: "/v1/texts/phone/disconnect", agent: 403, owner: 200 },
   { method: "GET", pattern: "/v1/app", path: "/v1/app", agent: 403, owner: 200, ownWork: true },
   { method: "GET", pattern: "/v1/agents", path: "/v1/agents", agent: 403, owner: 200, ownWork: true },

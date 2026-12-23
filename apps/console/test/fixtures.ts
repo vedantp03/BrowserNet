@@ -287,6 +287,8 @@ export function makeFixtures(now = Date.now()): Fixtures {
   add("pur_which", "handed_off", { ...vase, ageMs: 310 * MINUTE }, { ...over, candidates: [inHistory("1052"), inHistory("1053", {}, { status: "cancelled" })] });
   add("pur_calledoff", "abandoned", { ...vase, ageMs: 130 * MINUTE }, { review, path: [...toStore, "abandoned"], payableSince: new Date(now - 129 * MINUTE).toISOString() });
   add("pur_used", "awaiting_approval", { ...vase, title: "Record player, 1974", price: 9_000, expiresInMs: 11.5 * 60 * MINUTE }, { review, cautions: [{ code: "SECONDHAND" }] });
+  add("pur_play", "awaiting_approval", { ...vase, ageMs: 2 * MINUTE }, { payer: "browsernet", review, cautions: [{ code: "PLAY_MONEY" }] });
+  add("pur_played", "confirmed", { ...vase, ageMs: 45 * MINUTE }, { payer: "browsernet", review, cautions: [{ code: "PLAY_MONEY" }], order: { ...order("PLAY-MONEY-1A2B3C", 2444), permalinkUrl: STORE } });
   add("pur_paid", "confirmed", { ...vase, ageMs: 40 * MINUTE }, { review, path: [...toStore, "confirmed"], submittedAt: null, order: { ...order("gid://shopify/Order/6000000000001", 2444), label: "#1042", permalinkUrl: `${STORE}/orders/1042` } });
 
   const special: Partial<Record<FailureCode, Partial<Failure>>> = {
@@ -378,6 +380,7 @@ export const APP_INFO: AppInfo = {
   mcpUrl: "http://localhost:4100/mcp",
   stdio: { command: "/usr/local/bin/node", args: ["--import", "tsx", "/Users/alex/BrowserNet/apps/mcp/src/main.ts"], env: { BROWSERNET_API_URL: "http://localhost:4100" }, keyVariable: "BROWSERNET_AGENT_KEY" },
   hasStoreAccount: true,
+  canTextPhones: true,
   limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" },
 };
 

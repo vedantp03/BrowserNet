@@ -3,6 +3,7 @@ import { createPurchaseService, openPgliteStore } from "@browsernet/core";
 import { createBrowserRoute } from "@browsernet/route-browser";
 import { createUcpRoute } from "@browsernet/route-ucp";
 import { startSandbox } from "@browsernet/sandbox";
+import type { PhotonOptions } from "@browsernet/texting";
 import { createLinkTestWallet, createSandboxWallet } from "@browsernet/wallet";
 import { OWNER_ID } from "./auth.ts";
 import { createCardScanner } from "./card-scan.ts";
@@ -51,7 +52,8 @@ export interface StackOptions {
   helperCommand?: string[];
   /** The connection to the owner's phone. In memory when left out. */
   phoneFiles?: PhoneFiles;
-  photonUrl?: string;
+  /** BrowserNet's own project at Photon. Without it, no phone can be connected. */
+  photon?: PhotonOptions;
   /** Where the owner's browser is sent when an agent app asks to be connected. */
   consoleUrl?: string;
 }
@@ -112,7 +114,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
       helperHome: options.helperHome ?? null,
       ...(options.helperCommand && { helperCommand: options.helperCommand }),
       phoneFiles: options.phoneFiles ?? { account: createSecretMemory(), state: createSecretMemory() },
-      ...(options.photonUrl !== undefined && { photonUrl: options.photonUrl }),
+      photon: options.photon ?? null,
       consoleUrl: options.consoleUrl ?? DEFAULT_CONSOLE_URL,
       port: ports.api,
       closers,

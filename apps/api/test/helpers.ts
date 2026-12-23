@@ -68,7 +68,7 @@ export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, 
     phone,
     agents,
     signIn: createSignIn({ agents, consoleUrl: CONSOLE_URL, ...(clock && { clock }) }),
-    info: { mode: "live", limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" }, stdio: { command: "node", args: ["mcp.ts"], keyVariable: "BROWSERNET_AGENT_KEY" } },
+    info: { mode: "live", canTextPhones: true, limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" }, stdio: { command: "node", args: ["mcp.ts"], keyVariable: "BROWSERNET_AGENT_KEY" } },
   };
 }
 

@@ -1,5 +1,6 @@
-import type { PurchaseState } from "@browsernet/contracts";
+import type { Purchase } from "@browsernet/contracts";
 import { STATE_COPY, type Tone } from "../lib/copy.ts";
+import { isPlayed } from "../lib/purchases.ts";
 
 /** Shape carries the meaning together with the words, so nothing depends on seeing color. */
 const SHAPES: Record<Tone, React.ReactNode> = {
@@ -15,14 +16,14 @@ const SHAPES: Record<Tone, React.ReactNode> = {
   attention: <path d="M7 .75L13.25 7 7 13.25.75 7z" fill="currentColor" />,
 };
 
-export function StateMark({ state }: { state: PurchaseState }) {
-  const { label, tone } = STATE_COPY[state];
+export function StateMark({ purchase }: { purchase: Purchase }) {
+  const { label, tone } = STATE_COPY[purchase.state];
   return (
     <span className={`mark mark-${tone}`}>
       <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" focusable="false">
         {SHAPES[tone]}
       </svg>
-      {label}
+      {isPlayed(purchase) ? "Done with play money" : label}
     </span>
   );
 }

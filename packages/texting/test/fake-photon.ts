@@ -8,6 +8,15 @@ export const PHOTON_KEY = "photon-test-key";
 export const OWNER_NUMBER = "+14155550100";
 const SPACE = "pho_spc_1";
 const AGENT = "pho_usr_agent";
+/** The number that the owner texts. */
+export const LINE_NUMBER = "+14155550199";
+const PERMISSIONS = ["project:read", "project:write", "platforms:read", "platforms:write"];
+
+interface Seat {
+  id: string;
+  handle: string;
+  assignedPhoneNumber: string;
+}
 
 export interface Sent {
   key: string | undefined;
@@ -52,6 +61,7 @@ export async function startFakePhoton() {
   const listeners = new Map<Duplex, number>();
   const events: { seq: number; event: unknown }[] = [];
   const byKey = new Map<string, unknown>();
+  let made = 0;
   const user = (id: string, handle: string) => ({ id, handle, kind: "person", platform: "imessage", projectId: PROJECT, metadata: {}, details: {} });
   const space = (kind: string) => ({ id: SPACE, kind, platform: "imessage", projectId: PROJECT, metadata: {}, details: {}, participantIds: [] });
   const photon = {
@@ -66,6 +76,18 @@ export async function startFakePhoton() {
     /** What the next requests to send get instead of an answer. "lost" sends the text and then breaks the connection. */
     failures: [] as (({ status: number; code: string } & { onlyFor?: RegExp }) | "lost")[],
     url: "",
+    /** What the key may do. */
+    permissions: new Set(PERMISSIONS),
+    /** The numbers that have a place in the project. */
+    seats: [] as Seat[],
+    /** Why nobody else gets a place, if so. */
+    full: null as { status: number; code: string } | null,
+    /** Gives somebody a place, as the dashboard does. */
+    addSeat(handle: string): Seat {
+      const seat = { id: `pho_asg_${(made += 1)}`, handle, assignedPhoneNumber: LINE_NUMBER };
+      photon.seats.push(seat);
+      return seat;
+    },
     /** The owner writes a text. Gives its ID. */
     receive(text: string, changes: { from?: string; content?: unknown; id?: string; at?: number; kind?: string; withoutReceiver?: boolean } = {}): string {
       const id = changes.id ?? `pho_msg_in_${events.length + 1}`;
@@ -81,7 +103,7 @@ export async function startFakePhoton() {
         deletedAt: null,
         metadata: {},
         sentBy: user("pho_usr_owner", changes.from ?? OWNER_NUMBER),
-        ...(!changes.withoutReceiver && { receivedBy: user(AGENT, "+14155550199") }),
+        ...(!changes.withoutReceiver && { receivedBy: user(AGENT, LINE_NUMBER) }),
         space: space(changes.kind ?? "direct"),
         timestamps: { receivedAt: at },
       });
@@ -106,7 +128,7 @@ export async function startFakePhoton() {
         updatedAt: at,
         deletedAt: null,
         metadata: {},
-        sentBy: user(AGENT, "+14155550199"),
+        sentBy: user(AGENT, LINE_NUMBER),
         space: space("direct"),
         failure: { code: "RECIPIENT_UNREACHABLE", status: 422, title: "Recipient Unreachable", type: "https://photon.codes/docs/problems/recipient-unreachable" },
         timestamps: { dispatchedAt: at, failedAt: at },
@@ -136,6 +158,30 @@ export async function startFakePhoton() {
     const answer = (status: number, value: unknown): void => void response.writeHead(status, { "content-type": status < 400 ? "application/json" : "application/problem+json" }).end(JSON.stringify(value));
     const refuse = (status: number, code: string): void => answer(status, { status, code, title: code, type: "about:blank", detail: "private detail" });
     if (!isAllowed(request)) return refuse(401, "NOT_AUTHENTICATED");
+    const lacks = (permission: string): boolean => !photon.permissions.has(permission);
+    const { pathname, searchParams } = new URL(request.url ?? "/", "http://photon.test");
+    const seats = `/v1/projects/${PROJECT}/platforms/imessage/assignments`;
+    const seatAnswer = (seat: Seat) => ({ ...seat, platform: "imessage", projectId: PROJECT, optIn: { state: "pending" }, createdAt: new Date(photon.now).toISOString(), updatedAt: new Date(photon.now).toISOString() });
+    if (pathname.startsWith(seats)) {
+      if (lacks(request.method === "GET" ? "platforms:read" : "platforms:write")) return refuse(403, "INSUFFICIENT_SCOPE");
+      if (request.method === "GET") {
+        const from = Number(searchParams.get("pageToken") ?? 0);
+        // Pages hold fewer than was asked for, as the real ones may.
+        const next = from + 2;
+        return answer(200, { assignments: photon.seats.slice(from, next).map(seatAnswer), ...(next < photon.seats.length && { nextPageToken: String(next) }) });
+      }
+      if (request.method === "DELETE") {
+        const found = photon.seats.find(({ id }) => pathname === `${seats}/${id}`);
+        if (found === undefined) return refuse(404, "ASSIGNMENT_NOT_FOUND");
+        photon.seats = photon.seats.filter((seat) => seat !== found);
+        return answer(200, { ...seatAnswer(found), releasedAt: new Date(photon.now).toISOString() });
+      }
+      const { handle } = JSON.parse(body) as { handle: string };
+      if (photon.seats.some((seat) => seat.handle === handle)) return refuse(409, "ASSIGNMENT_EXISTS");
+      if (photon.full !== null) return refuse(photon.full.status, photon.full.code);
+      return answer(201, seatAnswer(photon.addSeat(handle)));
+    }
+    if (lacks(request.method === "GET" ? "project:read" : "project:write")) return refuse(403, "INSUFFICIENT_SCOPE");
     if (request.url === `/v1/projects/${PROJECT}`) return answer(200, { id: PROJECT, name: "Test" });
     if (request.url !== `/v1/projects/${PROJECT}/messages` || request.method !== "POST") return refuse(404, "PROJECT_NOT_FOUND");
     const sent = JSON.parse(body) as Omit<Sent, "key">;

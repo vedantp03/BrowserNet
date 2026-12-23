@@ -1,12 +1,14 @@
+import { randomUUID } from "node:crypto";
 import type { Secret } from "@browsernet/contracts";
 import { ApiError, ApiVersionError, EventStreamError, TransportError } from "@photon-ai/api";
 import { Photon } from "@photon-ai/api/2026-07-01";
 import { z } from "zod";
-import { PhoneError, type PhoneEvent, type PhoneService } from "./phone.ts";
+import { PhoneError, type PhoneEvent, type PhoneSeat, type PhoneService } from "./phone.ts";
 
+/** BrowserNet's own project at Photon. All owners share it. */
 export interface PhotonOptions {
   projectId: string;
-  /** Needs the permissions project:read and project:write. */
+  /** Needs the permissions project:read, project:write, platforms:read and platforms:write. */
   apiKey: Secret;
   /** Only tests change it. */
   baseUrl?: string;
@@ -43,6 +45,11 @@ const FailedSchema = z.object({
 
 const SentSchema = z.object({ id: z.string().min(1), createdAt: z.iso.datetime({ offset: true }) });
 
+const SeatSchema = z.object({ id: z.string().min(1), handle: z.string(), assignedPhoneNumber: z.string().min(1) });
+const SeatPageSchema = z.object({ assignments: z.array(SeatSchema), nextPageToken: z.string().optional() });
+const PAGE_SIZE = 200;
+const MAX_PAGES = 50;
+
 /** What a person sends when they mean to say something. Reactions, read receipts and the like are left alone. */
 const SAYS_SOMETHING = new Set(["text", "attachment", "voice", "sticker", "app", "group"]);
 const ABOUT_TEXT = new Set(["INVALID_REQUEST", "VALIDATION_FAILED", "INVALID_CONTENT", "UNSUPPORTED_CONTENT", "MESSAGE_TOO_LONG", "IDEMPOTENCY_KEY_INVALID", "IDEMPOTENCY_KEY_REUSED"]);
@@ -68,23 +75,36 @@ function eventOf(value: unknown): PhoneEvent | null {
   return { kind: "text", id, from: sentBy.handle, thread: { spaceId: space.id, senderId: receivedBy.id }, text: texts.length === 0 ? null : texts.join("\n"), at: Date.parse(timestamps.receivedAt) };
 }
 
+const codeOf = (error: ApiError): string | undefined => z.object({ code: z.string().regex(/^[A-Z_]{1,60}$/) }).safeParse(error.body).data?.code;
+
+/** Why there is no place for the owner. Null when it has nothing to do with them. */
+function explainSeat(error: unknown): PhoneError | null {
+  if (!(error instanceof ApiError)) return null;
+  const code = codeOf(error);
+  if (code === "SHARED_LINE_CAP_EXCEEDED") return new PhoneError("BrowserNet's Photon plan has no room for another phone.", { cause: error });
+  if (code === "SHARED_LINE_POOL_EXHAUSTED") return new PhoneError("Photon has no free number to text right now. Try again later.", { cause: error });
+  if (code === "SHARED_LINE_HANDLE_LIMIT_REACHED") return new PhoneError("Photon cannot take this number, because it is in use for too many other services there. Use another number, or your Apple Account email.", { cause: error });
+  if (code === "VALIDATION_FAILED" || code === "INVALID_REQUEST") return new PhoneError("Photon does not accept this number or email. Check that it is right.", { cause: error });
+  return null;
+}
+
 /** In words that tell the owner what to do. What Photon answers in detail stays out, because it can hold what was sent. */
 function explain(error: unknown): unknown {
   if (error instanceof ApiVersionError) return new PhoneError("This version of BrowserNet is too old for Photon. Update it.", { cause: error });
   if (error instanceof ApiError) {
-    const code = z.object({ code: z.string().regex(/^[A-Z_]{1,60}$/) }).safeParse(error.body).data?.code;
+    const code = codeOf(error);
     const seconds = Number(error.headers.get("retry-after") ?? NaN);
     const more = { cause: error, retryAfterMs: Number.isFinite(seconds) ? Math.min(seconds, 3_600) * 1_000 : undefined };
     if (code !== undefined && ABOUT_TEXT.has(code)) return new PhoneError(`Photon did not accept one of my texts (${code}).`, { ...more, isAboutText: true });
-    if (code === "SHARED_LINE_NOT_ASSIGNED") return new PhoneError("Photon does not have your number or address any more. Add it in your Photon project, then text your Photon number.", more);
-    if (code === "SHARED_LINE_INBOUND_REQUIRED") return new PhoneError("Photon needs a text from you first. Text anything to your Photon number.", more);
-    if (error.status === 401) return new PhoneError("Photon does not accept the API key. Connect again with a new one.", more);
-    if (error.status === 403) return new PhoneError("The Photon API key may not do this. It needs the permissions project:read and project:write for this project.", more);
-    if (error.status === 404) return new PhoneError("Photon does not know this project. Check the project ID.", more);
-    return new PhoneError(`Photon has a problem (${code ?? error.status}). I keep trying.`, more);
+    if (code === "SHARED_LINE_NOT_ASSIGNED") return new PhoneError("Photon does not have your number or address any more. Disconnect, then connect again.", more);
+    if (code === "SHARED_LINE_INBOUND_REQUIRED") return new PhoneError("Photon needs a text from you first. Text anything to your BrowserNet number.", more);
+    if (error.status === 401) return new PhoneError("Photon does not accept BrowserNet's key. Put a new one into .env as PHOTON_API_KEY, then start BrowserNet again.", more);
+    if (error.status === 403) return new PhoneError("BrowserNet's Photon key may not do this. It needs the permissions project:read, project:write, platforms:read and platforms:write.", more);
+    if (error.status === 404) return new PhoneError("Photon does not know BrowserNet's project. Check PHOTON_PROJECT_ID in .env, then start BrowserNet again.", more);
+    return new PhoneError(`Photon has a problem (${code ?? error.status}).`, more);
   }
-  if (error instanceof EventStreamError) return new PhoneError("The connection to Photon was cut off. I keep trying.", { cause: error, retryAfterMs: error.kind === "rejected" ? error.retryAfterMs : undefined });
-  if (error instanceof TransportError) return new PhoneError("I cannot reach Photon. Check the internet connection. I keep trying.", { cause: error });
+  if (error instanceof EventStreamError) return new PhoneError("The connection to Photon was cut off.", { cause: error, retryAfterMs: error.kind === "rejected" ? error.retryAfterMs : undefined });
+  if (error instanceof TransportError) return new PhoneError("I cannot reach Photon. Check the internet connection.", { cause: error });
   return error;
 }
 
@@ -101,9 +121,46 @@ export function createPhotonService({ projectId, apiKey, baseUrl }: PhotonOption
     }
   }
 
+  /** Null when it is gone again. */
+  async function findSeat(owner: string, signal: AbortSignal): Promise<PhoneSeat | null> {
+    let pageToken: string | undefined;
+    for (let page = 0; page < MAX_PAGES; page += 1) {
+      const query = { pageSize: PAGE_SIZE, ...(pageToken !== undefined && { pageToken }) };
+      const { assignments, nextPageToken } = SeatPageSchema.parse(await photon.projects.platforms.imessage.assignments.list({ path, query }, { signal }));
+      const found = assignments.find(({ handle }) => handle === owner);
+      if (found !== undefined) return { id: found.id, number: found.assignedPhoneNumber };
+      if (nextPageToken === undefined) break;
+      pageToken = nextPageToken;
+    }
+    return null;
+  }
+
   return {
     account: projectId,
     check,
+    async seat(owner, signal) {
+      try {
+        const made = SeatSchema.parse(await photon.projects.platforms.imessage.assignments.create({ path, headers: { idempotencyKey: randomUUID() }, body: { handle: owner } }, { signal }));
+        return { id: made.id, number: made.assignedPhoneNumber };
+      } catch (error) {
+        if (!(error instanceof ApiError) || codeOf(error) !== "ASSIGNMENT_EXISTS") throw explainSeat(error) ?? explain(error);
+      }
+      try {
+        return (await findSeat(owner, signal)) ?? { id: null, number: null };
+      } catch (error) {
+        // The place is there, and only the permission to look is missing.
+        if (error instanceof ApiError && error.status === 403) return { id: null, number: null };
+        throw explain(error);
+      }
+    },
+    async release(assignmentId, signal) {
+      try {
+        await photon.projects.platforms.imessage.assignments.release({ path: { ...path, assignmentId } }, { signal });
+      } catch (error) {
+        if (error instanceof ApiError && codeOf(error) === "ASSIGNMENT_NOT_FOUND") return;
+        throw explain(error);
+      }
+    },
     async listen(cursor, handle, signal) {
       try {
         for await (const item of photon.events.subscribe({ projectId, startSeq: cursor, signal })) {

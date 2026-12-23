@@ -266,6 +266,32 @@ async function live(browser: Browser, app: App, shop: FakeShop): Promise<void> {
   }
 }
 
+/** Real stores without real money: the owner texts, says yes, and nobody has anything to pay. */
+async function play(browser: Browser, app: App, shop: FakeShop): Promise<void> {
+  const { page, problems } = await newPage(browser, app);
+  await page.goto(`${app.consoleUrl}/connections`);
+  check("play: every page says what it is", (await page.locator(".mode").innerText()) === "Play money: real stores, but nothing is really bought");
+  await page.getByRole("button", { name: "Connect Shop" }).click();
+  const opened = page.waitForEvent("popup");
+  await page.getByRole("link", { name: "Open Shop" }).click();
+  await (await opened).waitForURL(`${app.consoleUrl}/connections`);
+  await page.getByText(ADDRESS.street_address).waitFor({ timeout: 20_000 });
+  await page.goto(`${app.consoleUrl}/texts`);
+  await page.getByLabel("Your text").fill("wool socks under $30");
+  await page.keyboard.press("Enter");
+  await page.getByText(/This is play money: a YES buys nothing real\./).waitFor({ timeout: 20_000 });
+  await page.getByLabel("Your text").fill("yes");
+  await page.keyboard.press("Enter");
+  await page.getByText(/^BrowserNet: Done with play money: .* for \$18\.21\./).waitFor({ timeout: 20_000 });
+  await page.screenshot({ path: "/tmp/browsernet-console/e2e-play.png", fullPage: true });
+  check("play: nobody gets the store's payment page", !(await page.content()).includes(KEY));
+  await page.goto(app.consoleUrl);
+  await page.getByText("Done with play money").waitFor();
+  check("play: the store never gets an order", !shop.received.some(({ tool }) => tool === "complete_checkout"));
+  check("play: it is kept apart from real purchases", (await readdir(app.dataDir)).includes("play-db") && !(await readdir(app.dataDir)).includes("live-db"));
+  check("play: no errors in the browser", problems.length === 0, problems.join(" | "));
+}
+
 /** Everything BrowserNet keeps is for the owner's eyes only. */
 async function checkFiles(app: App): Promise<void> {
   const names = (await readdir(app.dataDir)).filter((name) => name.endsWith(".json"));
@@ -278,6 +304,7 @@ async function checkFiles(app: App): Promise<void> {
 }
 
 const shop = await new FakeShop().start();
+const playShop = await new FakeShop().start();
 const apps: App[] = [];
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
@@ -286,7 +313,9 @@ try {
   apps.push(liveApp);
   const practiceApp = await startApp(async (api) => ({ kind: "practice", ports: { api, sandbox: 0, payment: 0, rogue: 0 }, timeScale: 0.2 }));
   apps.push(practiceApp);
-  await Promise.all([practice(browser, practiceApp), live(browser, liveApp, shop)]);
+  const playApp = await startApp(async (port) => ({ kind: "live", playMoney: true, port, shop: { url: playShop.url, authUrl: playShop.url } }), playShop.registration.clientSecret);
+  apps.push(playApp);
+  await Promise.all([practice(browser, practiceApp), live(browser, liveApp, shop), play(browser, playApp, playShop)]);
   await Promise.all(apps.map(checkFiles));
 } catch (error) {
   check("the run reached its end", false, error instanceof Error ? error.message : String(error));
@@ -295,7 +324,7 @@ try {
   const codes = await Promise.all(apps.map((app) => app.stop()));
   check("BrowserNet and its console stop cleanly", codes.every((code) => code === 0), codes.join());
   await Promise.all(apps.map(({ dataDir }) => rm(dataDir, { recursive: true, force: true })));
-  await shop.stop();
+  await Promise.all([shop.stop(), playShop.stop()]);
 }
 
 process.stdout.write(failures === 0 ? "\nAll checks passed.\n" : `\n${failures} failed.\n`);

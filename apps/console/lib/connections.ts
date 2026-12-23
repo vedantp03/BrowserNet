@@ -45,8 +45,8 @@ async function runAnswered(headers: HeaderReader, source: ApiSource, work: (api:
 }
 
 export async function connectPhone(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
-  const setup = PhoneSetupSchema.safeParse({ projectId: form.get("projectId"), apiKey: form.get("apiKey"), owner: form.get("owner") });
-  if (!setup.success) return refused("Fill in all three fields.");
+  const setup = PhoneSetupSchema.safeParse({ owner: form.get("owner") });
+  if (!setup.success) return refused("Write your phone number.");
   return runAnswered(headers, source, (api) => api.connectPhone(setup.data));
 }
 

@@ -1,4 +1,4 @@
-import { AgentNameSchema, type TextHelperChooser, TextHelperIdSchema, type TextHelpers } from "@browsernet/contracts";
+import { AgentNameSchema, type AppInfo, type TextHelperChooser, TextHelperIdSchema, type TextHelpers } from "@browsernet/contracts";
 import type { TextHelper } from "@browsernet/texting";
 import { z } from "zod";
 import type { AgentRegistry } from "./agents.ts";
@@ -23,7 +23,7 @@ export interface TextHelperOptions {
   /** Where the helper keeps its own files. Null when nothing may be kept on disk, and then there is no helper. */
   home: string | null;
   limits: { perPurchase: number; currency: string };
-  isPractice: boolean;
+  mode: AppInfo["mode"];
   command?: string[];
   clock?: () => number;
 }
@@ -35,7 +35,7 @@ export interface TextHelperRegistry extends TextHelperChooser {
 }
 
 /** Remembers which of the owner's agents answers their texts, and connects it like any other agent. */
-export async function openTextHelpers({ agents, file, home, limits, isPractice, command, clock = Date.now }: TextHelperOptions): Promise<TextHelperRegistry> {
+export async function openTextHelpers({ agents, file, home, limits, mode, command, clock = Date.now }: TextHelperOptions): Promise<TextHelperRegistry> {
   const state = StateSchema.safeParse(await file.load()).data ?? { chosen: null, agent: null };
   let announce: (url: string) => void = () => undefined;
   const mcpUrl = new Promise<string>((resolve) => (announce = resolve));
@@ -43,7 +43,7 @@ export async function openTextHelpers({ agents, file, home, limits, isPractice, 
 
   const isConnected = (id: string): boolean => agents.list().some((agent) => agent.id === id && agent.disconnectedAt === null);
   function build(): void {
-    helper = state.chosen === null || state.agent === null || home === null ? null : createClaudeCode({ home, agentId: state.agent.id, key: state.agent.key, mcpUrl, limits, isPractice, ...(command && { command }) });
+    helper = state.chosen === null || state.agent === null || home === null ? null : createClaudeCode({ home, agentId: state.agent.id, key: state.agent.key, mcpUrl, limits, mode, ...(command && { command }) });
   }
   build();
 

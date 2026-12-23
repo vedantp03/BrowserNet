@@ -68,8 +68,11 @@ export interface ObservedCheckout {
 }
 
 export interface ExecuteHooks {
-  /** Policy check, then the card. Call it immediately before payment entry. Throws CheckoutHalt. */
-  authorizePayment(observed: ObservedCheckout): Promise<CredentialHandle>;
+  /**
+   * Policy check, then the card. Call it immediately before payment entry. A route that quotes a review also
+   * passes `terms`, as for `confirmHandoff`. Throws CheckoutHalt.
+   */
+  authorizePayment(observed: ObservedCheckout, terms?: { review: Review | null; cautions: Caution[] }): Promise<CredentialHandle>;
   /**
    * Policy check again, then a durable `submitted` record. Resolve this BEFORE the irreversible
    * click or request, re-reading the page first so late price changes are caught. Throws CheckoutHalt.

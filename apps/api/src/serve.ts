@@ -1,7 +1,7 @@
 import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { type AppInfo, type ProductCatalog, type PurchaseService, type StoreAccount, TEXT_AGENT } from "@browsernet/contracts";
-import { openTextShopper } from "@browsernet/texting";
+import { openTextShopper, type PhotonOptions } from "@browsernet/texting";
 import { openAgentRegistry } from "./agents.ts";
 import { createApi } from "./api.ts";
 import { OWNER_ID } from "./auth.ts";
@@ -58,19 +58,19 @@ export interface ServeOptions {
   /** How to start it. Only tests change it. */
   helperCommand?: string[];
   phoneFiles: PhoneFiles;
-  /** Where Photon is. Only tests change it. */
-  photonUrl?: string;
+  /** Null when this BrowserNet cannot text phones. */
+  photon: PhotonOptions | null;
   consoleUrl: string;
   port: number;
   closers: Closer[];
 }
 
 /** Opens the API on this computer only, and returns its address. */
-export async function serve({ service, catalog, storeAccount, credentials, mode, limits, agentsFile, textsFile, helperFile, helperHome, helperCommand, phoneFiles, photonUrl, consoleUrl, port, closers }: ServeOptions): Promise<string> {
+export async function serve({ service, catalog, storeAccount, credentials, mode, limits, agentsFile, textsFile, helperFile, helperHome, helperCommand, phoneFiles, photon, consoleUrl, port, closers }: ServeOptions): Promise<string> {
   const agents = await openAgentRegistry({ file: agentsFile });
   closers.push(() => agents.close());
   await agents.adoptKey(LOCAL_AGENT.id, LOCAL_AGENT.name, credentials.agentKey);
-  const helpers = await openTextHelpers({ agents, file: helperFile, home: helperHome, limits, isPractice: mode === "sandbox", ...(helperCommand && { command: helperCommand }) });
+  const helpers = await openTextHelpers({ agents, file: helperFile, home: helperHome, limits, mode, ...(helperCommand && { command: helperCommand }) });
   let phone: Phone | null = null;
   const texts = await openTextShopper({
     service,
@@ -83,7 +83,7 @@ export async function serve({ service, catalog, storeAccount, credentials, mode,
     store: textsFile,
   });
   closers.push(() => texts.close());
-  phone = await openPhone({ texts, files: phoneFiles, conversation: mode, ...(photonUrl !== undefined && { baseUrl: photonUrl }) });
+  phone = await openPhone({ texts, photon, files: phoneFiles, conversation: mode });
   closers.push(phone.close);
   const api = createApi({
     service,
@@ -95,7 +95,7 @@ export async function serve({ service, catalog, storeAccount, credentials, mode,
     agents,
     signIn: createSignIn({ agents, consoleUrl }),
     auth: { ownerToken: credentials.ownerToken, agentKeys: {}, findAgent: (credential) => agents.identify(credential) },
-    info: { mode, limits, stdio: stdioCommand() },
+    info: { mode, limits, canTextPhones: photon !== null, stdio: stdioCommand() },
   });
   closers.push(() => api.close());
   await api.listen({ host: "127.0.0.1", port });

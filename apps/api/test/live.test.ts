@@ -1,4 +1,4 @@
-import { AuditEventSchema, ProductPageSchema, type Purchase, PurchaseSchema, type PurchaseState, StoreAccountStatusSchema } from "@browsernet/contracts";
+import { AppInfoSchema, AuditEventSchema, ProductPageSchema, type Purchase, PurchaseSchema, type PurchaseState, StoreAccountStatusSchema, TextConversationSchema } from "@browsernet/contracts";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { ADDRESS, FakeShop, KEY, STORE, TOKEN, VARIANT } from "../../../packages/shop/test/fake-shop.ts";
@@ -100,6 +100,39 @@ describe("real stores", () => {
     shop.change = (checkout) => ({ ...checkout, totals: [{ type: "subtotal", amount: 999 }, { type: "fulfillment", amount: 5_000 }, { type: "total", amount: 5_999 }] });
     await call("owner", "POST", `/v1/purchases/${quoted.id}/approve`, { quoteHash: quoted.quoteHash });
     expect(await leaves(quoted.id, ["awaiting_approval", "approved", "paying"])).toMatchObject({ state: "failed", failure: { code: "TOTAL_MISMATCH" }, handoff: null });
+  });
+
+  it("finishes with play money after a YES by text, and neither the owner nor the store gets anything to pay", async () => {
+    const { shop, call } = await open({ playMoney: true });
+    expect(AppInfoSchema.parse((await call("owner", "GET", "/v1/app")).body).mode).toBe("play");
+    const texts = async (): Promise<string[]> => TextConversationSchema.parse((await call("owner", "GET", "/v1/texts")).body).messages.map(({ text }) => text);
+    const text = (words: string) => call("owner", "POST", "/v1/texts", { text: words });
+    await text("wool socks under $30");
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toContain("Buy it?"), 10_000);
+    expect((await texts()).at(-1)).toContain("$18.21 from Merinos");
+    expect((await texts()).at(-1)).toContain("This is play money: a YES buys nothing real.");
+    await text("YES");
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toBe("Done with play money: Merino Wool Socks - White from Merinos for $18.21. The store got no order, so nothing was really bought."), 10_000);
+
+    const [bought] = z.array(PurchaseSchema).parse((await call("owner", "GET", "/v1/purchases")).body);
+    expect(bought).toMatchObject({ state: "confirmed", handoff: null, order: { id: expect.stringMatching(/^PLAY-MONEY-/), total: 1_821 } });
+    // The checkout's key would open the real payment page.
+    expect(JSON.stringify([bought, await texts(), (await call("owner", "GET", `/v1/purchases/${bought?.id}/audit`)).body])).not.toContain(KEY);
+    expect(shop.received.map(({ tool }) => tool)).not.toContain("complete_checkout");
+  });
+
+  it.each([
+    ["TOTAL_MISMATCH", (checkout: Record<string, unknown>) => ({ ...checkout, totals: [{ type: "subtotal", amount: 999 }, { type: "fulfillment", amount: 5_000 }, { type: "total", amount: 5_999 }] })],
+    ["TERMS_CHANGED", (checkout: Record<string, unknown>) => ({ ...checkout, messages: [{ type: "warning", code: "final_sale", content: "No returns on this item.", presentation: "disclosure" }] })],
+  ])("stops with play money at the same change as with real money: %s", async (code, change) => {
+    for (const playMoney of [true, false]) {
+      const { shop, call, leaves, ask } = await open({ playMoney });
+      const quoted = await ask();
+      expect(quoted.state).toBe("awaiting_approval");
+      shop.change = change;
+      await call("owner", "POST", `/v1/purchases/${quoted.id}/approve`, { quoteHash: quoted.quoteHash });
+      expect(await leaves(quoted.id, ["awaiting_approval", "approved", "paying", "submitted"])).toMatchObject({ state: "failed", failure: { code }, order: null });
+    }
   });
 
   it("keeps the owner's limits and knows no store of another kind", async () => {

@@ -20,12 +20,24 @@ export interface PhoneItem {
   event: PhoneEvent | null;
 }
 
+/** The owner's place at the service. */
+export interface PhoneSeat {
+  /** Null when the service would not say. It then cannot be given back. */
+  id: string | null;
+  /** The number that the owner texts. Null when the service would not say. */
+  number: string | null;
+}
+
 /** A service that carries texts to and from the owner's phone. */
 export interface PhoneService {
   /** Whose texts these are. A cursor of one account means nothing in another. */
   account: string;
   /** Rejects with what is wrong when the account cannot be used. */
   check(signal: AbortSignal): Promise<void>;
+  /** Makes room for the owner, or finds the place that they have already. Rejects with what is wrong. */
+  seat(owner: string, signal: AbortSignal): Promise<PhoneSeat>;
+  /** Gives the place back, so that somebody else can have it. */
+  release(seatId: string, signal: AbortSignal): Promise<void>;
   /** Hands over one item at a time until it is cut off. From 0, it starts with what comes next. */
   listen(cursor: number, handle: (item: PhoneItem) => Promise<void>, signal: AbortSignal): Promise<void>;
   /** Sends a text once, however often it is called with the same key. The time is by the service's clock. */
@@ -66,8 +78,10 @@ const StateSchema = z.object({
 export interface PhoneLineOptions {
   texts: Pick<TextShopper, "conversation" | "take" | "onChange">;
   service: PhoneService;
-  /** The owner's phone numbers and Apple Account addresses, as `readOwner` returns them. Nobody else gets an answer. */
-  owners: string[];
+  /** The owner's phone number or Apple Account address, as `readOwner` returns it. Nobody else gets an answer. */
+  owner: string;
+  /** The number that the owner texts, when it is known. */
+  number: string | null;
   /** Tells the practice shop's conversation from the one about real stores. */
   conversation: string;
   /** Holds the state of the connection. The same one for every conversation. */
@@ -112,7 +126,7 @@ export function hintAt(handle: string): string {
 const defaultReport = (context: string, error: unknown): void => console.error(`[browsernet/texting] ${context}: ${error instanceof Error ? error.name : "unknown error"}`);
 
 /** Carries the conversation to the owner's phone and back. Each of their texts is dealt with once, and each answer is sent once. */
-export async function openPhoneLine({ texts, service, owners, conversation, store, clock = Date.now, retryMs = 1_000, report = defaultReport }: PhoneLineOptions): Promise<PhoneLine> {
+export async function openPhoneLine({ texts, service, owner, number, conversation, store, clock = Date.now, retryMs = 1_000, report = defaultReport }: PhoneLineOptions): Promise<PhoneLine> {
   const saved = StateSchema.safeParse(await store.load()).data;
   const state = saved?.account === service.account ? saved : { account: service.account, cursor: 0, thread: null, sent: {} };
   const sent = (state.sent[conversation] ??= { last: null, recent: [] });
@@ -152,7 +166,7 @@ export async function openPhoneLine({ texts, service, owners, conversation, stor
   function problemOf(context: string, error: unknown): string {
     if (error instanceof PhoneError) return error.message;
     report(context, error);
-    return "The connection to your phone has a problem. I keep trying.";
+    return "The connection to your phone has a problem.";
   }
 
   /** What the owner wrote before this conversation reached their phone was never for it, and neither were our answers. */
@@ -237,7 +251,7 @@ export async function openPhoneLine({ texts, service, owners, conversation, stor
     isListening = true;
     listenProblem = null;
     if (event?.kind === "text") {
-      if (owners.includes(readOwner(event.from) ?? event.from)) {
+      if (owner === (readOwner(event.from) ?? event.from)) {
         stranger = null;
         state.thread = event.thread;
         startHere();
@@ -286,12 +300,12 @@ export async function openPhoneLine({ texts, service, owners, conversation, stor
 
   return {
     status() {
-      const owner = owners.map(hintAt).join(" or ");
+      const known = { owner: hintAt(owner), number };
       const problem = listenProblem ?? sendProblem;
-      if (problem !== null) return { state: "trouble", owner, problem };
-      if (!isListening) return { state: "connecting", owner, problem: null };
+      if (problem !== null) return { state: "trouble", ...known, problem };
+      if (!isListening) return { state: "connecting", ...known, problem: null };
       const hint = stranger === null ? null : `Somebody texted from ${stranger} and got no answer. If that was you, disconnect and connect again with that number or address.`;
-      return { state: state.thread === null ? "waiting" : "connected", owner, problem: hint };
+      return { state: state.thread === null ? "waiting" : "connected", ...known, problem: hint };
     },
     async close() {
       unsubscribe();

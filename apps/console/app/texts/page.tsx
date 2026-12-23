@@ -8,13 +8,17 @@ import { Sheet } from "@/components/sheet.tsx";
 import { TextHelperRow } from "@/components/text-helper.tsx";
 import { TextThread } from "@/components/text-thread.tsx";
 import { textsVersion } from "@/lib/purchases.ts";
-import { loadStoreAccount, loadTextHelpers, loadTexts } from "@/lib/server.ts";
+import { loadInfo, loadStoreAccount, loadTextHelpers, loadTexts } from "@/lib/server.ts";
 
 export const metadata: Metadata = { title: "Texts" };
 
 export default async function TextsPage() {
-  const [texts, account, helpers] = await Promise.all([loadTexts(), loadStoreAccount(), loadTextHelpers()]);
+  const [texts, info, account, helpers] = await Promise.all([loadTexts(), loadInfo(), loadStoreAccount(), loadTextHelpers()]);
   if (!texts.ok) return <ProblemPage problem={texts.problem} />;
+  if (!info.ok) return <ProblemPage problem={info.problem} />;
+  const { canTextPhones } = info.data;
+  const { phone } = texts.data;
+  const isOnPhone = phone !== null && phone.state !== "waiting";
   const needsShop = account.ok && account.data !== null && account.data.state !== "connected";
   return (
     <>
@@ -30,9 +34,9 @@ export default async function TextsPage() {
       )}
       <TextThread conversation={texts.data} />
       <ComposeText />
-      <p className="note">{texts.data.phone === null ? "This page stands in for your phone until you connect it below." : "The same conversation is on your phone. You can write in either place."}</p>
+      <p className="note">{!isOnPhone ? `This page stands in for your phone${canTextPhones ? " until you connect it below" : ""}.` : "The same conversation is on your phone. You can write in either place."}</p>
       <Sheet>
-        <PhoneRow phone={texts.data.phone} />
+        <PhoneRow phone={phone} canConnect={canTextPhones} />
         {helpers.ok && <TextHelperRow helpers={helpers.data} />}
       </Sheet>
     </>

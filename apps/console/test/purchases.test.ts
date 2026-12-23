@@ -20,7 +20,7 @@ describe("grouping", () => {
   });
 
   it("lists the quote that expires first at the top", () => {
-    expect(groupOpen(purchases).waiting.map((purchase) => purchase.id)).toEqual(["pur_waiting", "pur_multi", "pur_store", "pur_used"]);
+    expect(groupOpen(purchases).waiting.map((purchase) => purchase.id)).toEqual(["pur_waiting", "pur_multi", "pur_store", "pur_play", "pur_used"]);
   });
 
   it("lists what needs the owner before what BrowserNet is doing", () => {
@@ -63,6 +63,14 @@ describe("orders after they were confirmed", () => {
     const looked = { ...purchase, orderCheckedAt: "2026-12-21T18:00:00.000Z" };
     expect(versionOf([looked])).toBe(versionOf([purchase]));
     expect(versionOf({ purchase: looked, audit: null })).not.toBe(versionOf({ purchase, audit: null }));
+  });
+
+  it("never calls something ordered that was paid with play money", () => {
+    const played = find("pur_played");
+    expect(headline(played)).toBe("Bought with play money for $24.44");
+    expect(explanation(played)).toContain("The store has no order");
+    expect(headline(find("pur_play"))).toBe("Buy this from Quiet Kiln for $24.44?");
+    expect(cautionCopy({ code: "PLAY_MONEY" }, "Shop").text).toContain("nothing is really bought");
   });
 
   it("words what the owner should know before paying", () => {
@@ -154,6 +162,12 @@ describe("toTimeline", () => {
   it("explains why a purchase stopped", () => {
     expect(one("state.failed", { code: "OUT_OF_STOCK" })).toMatchObject({ text: "BrowserNet stopped the purchase.", detail: "Out of stock" });
     expect(one("state.handed_off", { reason: "OUTCOME_UNKNOWN" })).toMatchObject({ detail: "Payment may have gone through" });
+  });
+
+  it("does not call play money a payment or an order", () => {
+    const told = toTimeline(["payment.authorized", "state.submitted", "state.confirmed"].map((type) => event(type)), true).map(({ text }) => text).join(" ");
+    expect(told).toContain("The store has no order.");
+    expect(told).not.toMatch(/merchant confirmed|submitted the payment|released the card/);
   });
 
   it("says who called it off", () => {

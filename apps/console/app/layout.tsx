@@ -19,6 +19,7 @@ export const dynamic = "force-dynamic";
 
 const MODE_COPY = {
   sandbox: { short: "Practice", more: ": no real money moves" },
+  play: { short: "Play money", more: ": real stores, but nothing is really bought" },
   live: { short: "Real stores", more: ": you pay at the store" },
 } as const;
 
