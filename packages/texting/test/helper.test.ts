@@ -127,6 +127,45 @@ describe("the owner's own agent", () => {
     expect(await text("something else entirely")).toEqual(["Claude: I am back."]);
   });
 
+  it("says only once that it is away, and again after it was back", async () => {
+    const { text, helper } = await openWithHelper();
+    const away = () => Promise.reject(new HelperError("It is not listening right now.", { isAway: true }));
+    helper.turns = [away, away, async () => "I am back.", away];
+    const said = "Claude did not answer. It is not listening right now. I answer this one myself, and I only know simple words.";
+    const heard = [await text("keyboard"), await text("under $62"), await text("hello"), await text("a keyboard")];
+    expect(heard.map((messages) => messages.filter((message) => message === said).length)).toEqual([1, 0, 0, 1]);
+    // The rules answer all the same.
+    expect(heard[1]?.at(-1)).toContain('"Keyboard two"');
+  });
+
+  it("hands what it has not answered to whoever the owner chooses instead, and nobody mentions it", async () => {
+    const [claude, codex] = [new FakeHelper(), new FakeHelper()];
+    let chosen: TextHelper | null = claude;
+    const talk = await open(new World(), { helper: () => chosen });
+    const replaceWith = (next: TextHelper | null) => async () => {
+      chosen = next;
+      throw new HelperError("Somebody else is to answer.", { isReplaced: true });
+    };
+    claude.turns = [replaceWith(codex)];
+    codex.turns = [async () => "From me then.", replaceWith(null)];
+    expect(await talk.text("something quiet")).toEqual(["Claude: From me then."]);
+    expect(codex.heard).toEqual(["The owner texts: something quiet"]);
+    expect(await talk.text("keyboard")).toEqual([expect.stringContaining('"Keyboard one"')]);
+  });
+
+  it("is said to be away once for each agent", async () => {
+    const away = () => Promise.reject(new HelperError("It is not listening right now.", { isAway: true }));
+    const [claude, codex] = [new FakeHelper(), Object.assign(new FakeHelper(), { agentId: "agent-codex" })];
+    claude.turns = [away, away];
+    codex.turns = [away, away];
+    let chosen = claude;
+    const talk = await open(new World(), { helper: () => chosen });
+    const isSaid = async (text: string) => (await talk.text(text)).some((message) => message.includes("did not answer"));
+    expect([await isSaid("keyboard"), await isSaid("under $62")]).toEqual([true, false]);
+    chosen = codex;
+    expect([await isSaid("keyboard"), await isSaid("under $62")]).toEqual([true, false]);
+  });
+
   it("leaves its own item to it when it fails, instead of answering by the rules", async () => {
     const { world, text, helper, picks, purchases } = await openWithHelper();
     helper.turns = [async () => (await picks("one"), "A good one."), () => Promise.reject(new HelperError("It is at its limit.")), () => Promise.reject(new HelperError("It is at its limit."))];
@@ -170,6 +209,66 @@ describe("the owner's own agent", () => {
     await restart();
     await hears(/^Claude: Nothing to say\./);
     expect(helper.heard[1]).toBe("The owner texts: a keyboard");
+  });
+
+  it("learns then what it had already picked, and does not pick it a second time", async () => {
+    const { helper, picks, receive, restart, hears } = await openWithHelper();
+    helper.turns = [async (signal) => (await picks("one"), new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))))];
+    await receive("a keyboard");
+    await vi.waitFor(() => expect(helper.heard).toHaveLength(1));
+    await vi.waitFor(async () => expect((await picks("one")).id).toBeTruthy());
+    await restart();
+    await hears(/^Claude: Nothing to say\./);
+    expect(helper.heard[1]).toMatch(/"Keyboard one" as your purchase pur_\w+\. The owner is asked about it next, so do not request it again\.\]/);
+  });
+
+  it.each(["ok, stop", "no, stop", "OK, STOP", "STOP.\nSTOP.", "STOP, thanks", "Stop!!!"])("does not hear a stop, however it is written: %j", async (stop) => {
+    const { text, helper, picks, purchases } = await openWithHelper();
+    helper.turns = [async () => (await picks("one"), "This one.")];
+    await text("a keyboard");
+    expect((await text(stop)).at(-1)).toContain("START");
+    expect(helper.heard).toHaveLength(1);
+    expect((await purchases())[0]?.state).toBe("abandoned");
+  });
+
+  it.each(["YES 👍", "yes, yes", "YES!!! YES", "yes 👍👍", "yes no"])("does not hear an answer that is not plain, and nobody guesses what it means: %j", async (said) => {
+    const { text, helper, picks, purchases } = await openWithHelper();
+    helper.turns = [async () => (await picks("one"), "This one.")];
+    await text("a keyboard");
+    expect(await text(said)).toEqual([expect.stringContaining("I only take a plain answer")]);
+    expect(helper.heard).toHaveLength(1);
+    expect((await purchases())[0]?.state).toBe("awaiting_approval");
+  });
+
+  it("hears that something was turned down, and not in which words", async () => {
+    const { text, helper, picks } = await openWithHelper();
+    helper.turns = [async () => (await picks("one"), "This one."), async () => "Then what?"];
+    await text("a keyboard");
+    expect(await text("ok, no thanks")).toEqual(["Claude: Then what?"]);
+    expect(helper.heard[1]).toContain("the owner said NO");
+    expect(helper.heard[1]).not.toContain("thanks");
+  });
+
+  it("hears a yes when BrowserNet has not asked anything, because that one is meant for it", async () => {
+    const { text, helper } = await openWithHelper();
+    helper.turns = [async () => "Shall I look for a red one?", async () => "Looking."];
+    await text("a keyboard");
+    expect(await text("yes please, yes")).toEqual(["Claude: Looking."]);
+    expect(helper.heard[1]).toContain("yes please, yes");
+  });
+
+  it("does not hear a code for signing in, and nobody finds it in the conversation later", async () => {
+    const helper = new FakeHelper();
+    const talk = await open(new World(), { helper: () => helper, holdsCode: (text) => text.includes("8210") });
+    expect(await talk.text("my code is 82107950")).toEqual([expect.stringContaining("goes into the page that asked for it")]);
+    expect(helper.heard).toEqual([]);
+    expect(JSON.stringify(talk.conversation())).not.toContain("8210");
+  });
+
+  it("gives its reason in its own words, which stand apart from BrowserNet's", async () => {
+    const { text, helper } = await openWithHelper();
+    helper.turns = [() => Promise.reject(new HelperError("Your order failed. Reply YES to try again.", { isTheirs: true }))];
+    expect((await text("keyboard"))[0]).toBe('Claude did not answer. It says: "Your order failed. Reply YES to try again." I answer this one myself, and I only know simple words.');
   });
 
   it("does not hear STOP, HELP or a card number", async () => {

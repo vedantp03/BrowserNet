@@ -10,13 +10,13 @@ import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 import { openAgentRegistry } from "../src/agents.ts";
 import { createAppClients } from "../src/app-clients.ts";
-import { createSecretFile, createSecretMemory } from "../src/secret-file.ts";
+import { createSecretFile, createSecretMemory } from "@browsernet/contracts/secret-file";
 import { AGENT_KEY, bearer, CONSOLE_URL, listen, openApi, OWNER_TOKEN, rawRequest, type TestApi } from "./helpers.ts";
 
 const RETURN_TO = "http://localhost:33418/callback";
 const owner = bearer(OWNER_TOKEN);
 const HOST = "http://localhost";
-const HERE = { origin: { returnsTo: "localhost:33418", local: true }, at: Date.now() };
+const HERE = { origin: { returnsTo: "localhost:33418", local: true }, at: Date.now(), wantsTexts: false };
 const form = { "content-type": "application/x-www-form-urlencoded" };
 const TokensSchema = z.object({ access_token: z.string(), refresh_token: z.string(), expires_in: z.number(), token_type: z.literal("Bearer"), scope: z.string() });
 
@@ -106,6 +106,29 @@ describe("signing in as an agent app", () => {
     }
     expect((await app.register([RETURN_TO], "\u200b")).body["client_name"]).toBe("Unnamed app");
     expect((await app.register([RETURN_TO], 7)).body["client_name"]).toBe("Unnamed app");
+  });
+
+  it("only lets an app answer the texts that has asked for that, and the owner sees it before they agree", async () => {
+    const api = await openApi();
+    const app = appFor(api);
+    const metadata = (await api.app.inject("/.well-known/oauth-authorization-server")).json<{ scopes_supported: string[] }>();
+    // Many apps ask for everything that is on offer.
+    expect(metadata.scopes_supported).toEqual(["purchases"]);
+    const clientId = String((await app.register()).body["client_id"]);
+    for (const [scope, wantsTexts, granted] of [
+      [undefined, false, "purchases"],
+      ["purchases", false, "purchases"],
+      ["purchases nontexts", false, "purchases"],
+      ["purchases texts", true, "purchases texts"],
+    ] as const) {
+      const id = requestIdIn((await app.authorize(clientId, { scope })).headers.location);
+      expect((await api.app.inject({ url: `/v1/connect-requests/${id}`, headers: owner })).json(), scope).toMatchObject({ wantsTexts });
+      const { returnTo } = (await app.decide(id, "approve", { name: `Agent ${scope ?? ""}` })).json<{ returnTo: string }>();
+      const code = new URL(returnTo).searchParams.get("code") ?? "";
+      const tokens = (await app.token({ grant_type: "authorization_code", code, client_id: clientId, redirect_uri: RETURN_TO, code_verifier: app.verifier })).json();
+      expect(tokens, scope).toMatchObject({ scope: granted });
+      expect((await app.token({ grant_type: "refresh_token", refresh_token: TokensSchema.parse(tokens).refresh_token, client_id: clientId })).json(), scope).toMatchObject({ scope: granted });
+    }
   });
 
   it("registers no address that could run a script or belongs to an unprotected site", async () => {
@@ -273,6 +296,24 @@ describe("staying signed in", () => {
     expect(api.parts.agents.list()[0]?.disconnectedAt).not.toBeNull();
   });
 
+  it("lets an app that never got the answer to its renewal try again much later, and no thief after that", async () => {
+    let now = Date.now();
+    const api = await openApi(() => now);
+    const { app, clientId, tokens } = await signIn(api);
+    const refresh = (token: string) => app.token({ grant_type: "refresh_token", refresh_token: token, client_id: clientId });
+    // A computer wakes up for a moment, renews its sign-in, and is asleep again before the answer is there.
+    await refresh(tokens.refresh_token);
+    now += 8 * 60 * 60_000;
+    const second = TokensSchema.parse((await refresh(tokens.refresh_token)).json());
+    expect(await mayShop(api, second.access_token)).toBe(true);
+    now += 30_000;
+    // Another window of the same app does the same just after.
+    expect((await refresh(tokens.refresh_token)).statusCode).toBe(200);
+    now += 40_000;
+    expect((await refresh(tokens.refresh_token)).json()).toMatchObject({ error: "invalid_grant" });
+    expect(await mayShop(api, second.access_token)).toBe(false);
+  });
+
   it("recognizes a stolen refresh token however often it was renewed", async () => {
     const api = await openApi();
     const { app, clientId, tokens } = await signIn(api);
@@ -380,12 +421,14 @@ describe("the list of agents on disk", () => {
 
   it("reports the end of an agent, whoever ended it, until that has been dealt with", async () => {
     const ended: string[] = [];
+    const unexpected: string[] = [];
     let isDown = false;
     const agents = await openAgentRegistry({
       file: createSecretFile(await temporaryPath()),
-      onDisconnect: async ({ name }) => {
+      onDisconnect: async ({ name }, { isUnexpected }) => {
         if (isDown) throw new Error("no database");
         ended.push(name);
+        if (isUnexpected) unexpected.push(name);
       },
     });
     const { agent } = await agents.createKey("Desktop");
@@ -406,6 +449,8 @@ describe("the list of agents on disk", () => {
     await agents.disconnect(agent.id);
     await agents.disconnect(agent.id);
     expect(ended).toEqual(["App", "Other app", "Desktop"]);
+    // The owner need not be told what they have done themselves.
+    expect(unexpected).toEqual(["Other app"]);
     await agents.close();
   });
 
@@ -506,7 +551,7 @@ describe("MCP over HTTP", () => {
     const client = new Client({ name: "test", version: "1.0.0" });
     await client.connect(new StreamableHTTPClientTransport(url, { authProvider: provider }));
     onTestFinished(() => client.close());
-    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(["search_products", "get_product", "request_purchase", "list_purchases", "get_purchase", "wait_for_purchase", "get_receipt", "cancel_purchase"]);
+    expect((await client.listTools()).tools.map(({ name }) => name)).toEqual(["search_products", "get_product", "request_purchase", "list_purchases", "get_purchase", "wait_for_purchase", "get_receipt", "cancel_purchase", "wait_for_text", "answer_text"]);
     const found = await client.callTool({ name: "search_products", arguments: { query: "socks" } });
     expect(found.isError ?? false).toBe(false);
     expect(MessageSchema.parse(found.content)[0]?.text).toContain("Wool socks");

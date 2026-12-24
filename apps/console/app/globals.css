@@ -576,6 +576,20 @@ blockquote::after {
   margin-top: 0.75rem;
 }
 
+/* One of several ways to do the same thing. */
+.way {
+  margin-top: 1.25rem;
+}
+
+.way h3 {
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.way > * + * {
+  margin-top: 0.5rem;
+}
+
 .after-form {
   max-width: 38rem;
   margin-top: 1.5rem;

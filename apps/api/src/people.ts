@@ -4,7 +4,7 @@ import { createArea, type Database, dropArea, enterArea, inArea, type Sql } from
 import type { PhoneSeat } from "@browsernet/texting";
 import { z } from "zod";
 import { type KnownPhone, KnownPhoneSchema } from "./phone.ts";
-import type { SecretFile } from "./secret-file.ts";
+import type { SecretFile } from "@browsernet/contracts/secret-file";
 import { createKept, getKept, keptIn, putKept, SealError, type Vault } from "./vault.ts";
 
 /** What belongs to nobody in particular. Everybody else has an area of their own. */

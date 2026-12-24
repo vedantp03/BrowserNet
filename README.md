@@ -58,10 +58,21 @@ BrowserNet also texts you when one of your other agents wants to buy something, 
 You answer a request of another agent with YES or NO, because that agent does not read your texts.
 
 **Let your own agent answer.**
-Press **Let Claude Code answer** on that page, and your own Claude Code answers every text and understands whole sentences, such as "is it dishwasher safe?" or "get me a candle too".
-BrowserNet starts it for each text, so nothing has to stay open.
-It has to be installed on this computer and signed in, and its answers count towards your own Claude plan.
-It can never approve a purchase: only your own YES can.
+Your own agent can answer every text, and understands whole sentences, such as "is it dishwasher safe?" or "get me a candle too".
+Choose it on that page, under **Who answers**.
+
+- **Claude Code, Codex, OpenCode or OpenClaw**, if it is installed on this computer and signed in.
+  BrowserNet starts it for each text, so nothing has to stay open.
+  When [several people share one BrowserNet](#share-one-browsernet-with-others), the page has one command to run on your own computer instead, and your agent answers for as long as that runs.
+  Ctrl+C stops it, and starting it again lets you choose another agent.
+  With `--sign-out` it disconnects the agent and forgets the sign-in, and `--help` shows the rest.
+- **Any other agent that you have connected**, such as Claude or ChatGPT.
+  Choose it, and then tell it in its own app: "Answer my texts on BrowserNet".
+  It answers for as long as it keeps listening, and a chat app may stop that by itself after a while.
+
+Its answers count towards your own plan with whoever makes that agent.
+It can never approve a purchase: only your own YES to a price can, and that goes to BrowserNet alone.
+The programs in the first group get BrowserNet's tools for shopping and nothing else, so what a store writes cannot make them read a file or run anything.
 Without it, BrowserNet answers by fixed rules, which know simple texts such as "wireless keyboard under $70", "cheaper" or "in blue".
 BrowserNet itself uses no AI service and has no running costs.
 
@@ -268,7 +279,7 @@ Elsewhere, the `Dockerfile` works with any server that does the HTTPS in front o
 | `BROWSERNET_PUBLIC_URL` | none | Where people open it, such as `https://example.com`. Also needs `BROWSERNET_SECRET_KEY` and `BROWSERNET_DATABASE_URL` |
 | `BROWSERNET_PUBLIC_PORT` | `8080` | Where it waits for what comes from the internet |
 | `BROWSERNET_VISITOR_HEADER` | none | The header in which the server in front says who the visitor is, such as `fly-client-ip`. It must not let visitors set that themselves |
-| `BROWSERNET_MAX_DAILY_MB` | none | How many MB it may send in one day. After that, its pages and its way for agents are closed until midnight UTC, and texts still work |
+| `BROWSERNET_MAX_DAILY_MB` | none | How many MB it may send in one day, and a tenth of that to any one visitor. After that, its pages and its way for agents are closed until midnight UTC, and texts still work |
 | `BUCKET_NAME`, `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | none | Where backups go: any storage that works like Amazon S3 |
 | `AWS_REGION` | `auto` | The region of that storage |
 
@@ -297,6 +308,7 @@ It is still test mode, so no money moves.
 npm run check                                  # types and all tests
 npm run check:postgres                         # accounts, lock and backups on a real Postgres, needs Docker
 npm run check:e2e -w @browsernet/console       # connects an agent and buys something, in a real browser
+npm run check:programs                         # the agents that are installed here get nothing but BrowserNet's tools, without using their AI
 npm run eval -- --runs 5 --time-scale 0.2      # every practice scenario on both routes, checked against the shop's ledger
 npm run build -w @browsernet/console && npm run check:browser -w @browsernet/console
 ```
@@ -306,15 +318,16 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 - You pay at real stores yourself.
   BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
 - BrowserNet answers texts and follows orders only while it runs.
-- The steps to [put it on the internet](#put-it-on-the-internet) come from Fly.io's documentation, and nobody has gone through them yet.
-  The server itself was tried with Docker, behind HTTPS on one computer.
-- With accounts, no agent can answer texts by itself yet, so the fixed rules do.
-  Agents can request purchases as usual.
+- With accounts, an agent only answers texts while it listens: while its program runs, or while its app keeps waiting for texts.
+  At any other time the fixed rules answer, and say so once.
+- The program for answering texts runs on macOS and Linux.
+  On Windows it needs WSL, with the agent installed there too.
 - With accounts, whoever has the phone has the account.
   Somebody who gives up a phone number should delete their account first, because the number can go to somebody else.
   A number cannot be changed yet.
-- Claude Code is the only agent that can answer your texts so far.
-  Other agents can still request purchases, and you can approve those by text.
+- Claude Code, Codex, OpenCode and OpenClaw were tried in their versions of December 2026.
+  OpenCode 2 cannot be used yet, only OpenCode 1.
+  Each is told to leave out everything but BrowserNet's tools in its own way, and a new version can change that, which `npm run check:programs` finds out.
 - Connecting Shop from a phone lasts about an hour, because Shop only lets a registered app stay connected through a page with a public address.
   On the internet, a connection that you make on the Connections page of your phone lasts, but one from a texted link does not.
 - When the practice shop's BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand.

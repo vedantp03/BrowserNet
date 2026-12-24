@@ -10,9 +10,10 @@ import type { Closer } from "./closers.ts";
 import type { Credentials } from "./credentials.ts";
 import { listenOnLocalhost } from "./loopback.ts";
 import { openPhone, type PhoneFiles } from "./phone.ts";
-import type { SecretFile } from "./secret-file.ts";
+import type { SecretFile } from "@browsernet/contracts/secret-file";
 import { createSignIn } from "./sign-in.ts";
 import { onlyOwner, openSpace } from "./space.ts";
+import type { TextHelperOptions } from "./text-helpers.ts";
 
 export const DEFAULT_API_PORT = 4100;
 export const DEFAULT_CONSOLE_URL = "http://localhost:4200";
@@ -44,7 +45,7 @@ export interface ServeOptions {
   /** Where that agent keeps its own files. Null to do without one. */
   helperHome: string | null;
   /** How to start it. Only tests change it. */
-  helperCommand?: string[];
+  helperCommands?: TextHelperOptions["commands"];
   phoneFiles: PhoneFiles;
   /** Null when this BrowserNet cannot text phones. */
   photon: PhotonOptions | null;
@@ -54,7 +55,7 @@ export interface ServeOptions {
 }
 
 /** Opens the API on this computer only, and returns its address. */
-export async function serve({ service, catalog, storeAccount, credentials, mode, limits, agentsFile, textsFile, helperFile, helperHome, helperCommand, phoneFiles, photon, consoleUrl, port, closers }: ServeOptions): Promise<string> {
+export async function serve({ service, catalog, storeAccount, credentials, mode, limits, agentsFile, textsFile, helperFile, helperHome, helperCommands, phoneFiles, photon, consoleUrl, port, closers }: ServeOptions): Promise<string> {
   const space = await openSpace({
     service,
     catalog,
@@ -64,7 +65,7 @@ export async function serve({ service, catalog, storeAccount, credentials, mode,
     limits,
     files: { agents: agentsFile, texts: textsFile, helper: helperFile },
     helperHome,
-    ...(helperCommand && { helperCommand }),
+    ...(helperCommands && { helperCommands }),
     openPhone: (texts) => openPhone({ texts, photon, files: phoneFiles, conversation: mode }),
     closers,
   });

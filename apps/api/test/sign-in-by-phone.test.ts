@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LINE_NUMBER } from "../../../packages/texting/test/fake-photon.ts";
+import { NewAgentKeySchema } from "@browsernet/contracts";
 import { type Database, openPglite } from "@browsernet/core";
 import { faulty } from "./faulty-database.ts";
 import { ANN, BEN, CAT, codeIn, gate, openWorld, until } from "./shared-world.ts";
@@ -276,6 +277,38 @@ describe("a new account", () => {
     world.photon.receive(code, { from: ANN });
     await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/goes into the BrowserNet page/));
     await world.sessionFrom(id, code);
+  });
+
+  it("keeps a code from the agent that answers the texts, however it is written and wherever it is typed", async () => {
+    const world = await openWorld();
+    const session = await world.signUp(ANN);
+    const agent = await world.call(session, "POST", "/v1/agents", { name: "Hermes" });
+    const { key, agent: { id } } = NewAgentKeySchema.parse(agent.body);
+    await world.call(session, "POST", "/v1/texts/helpers", { id });
+    const heard: string[] = [];
+    const next = async (): Promise<void> => {
+      const { body } = await world.call(key, "POST", "/v1/texts/turns/next", { waitMs: 100 });
+      heard.push(JSON.stringify(body));
+    };
+    await next();
+
+    const before = world.photon.textsTo(ANN).length;
+    await world.ask(ANN);
+    await until(() => expect(world.photon.textsTo(ANN).length).toBeGreaterThan(before));
+    const code = codeIn(world.photon.textsTo(ANN).at(-1));
+    const spelled = [`${code.slice(0, 4)}.${code.slice(4)}`, [...code].join(" _ "), code.replace(/\d/g, (digit) => String.fromCharCode(0xff10 + Number(digit)))];
+    for (const text of spelled) {
+      const count = world.photon.textsTo(ANN).length;
+      world.photon.receive(text, { from: ANN });
+      await until(() => expect(world.photon.textsTo(ANN)).toHaveLength(count + 1));
+      expect(world.photon.textsTo(ANN).at(-1)).toMatch(/goes into the BrowserNet page/);
+      await world.call(session, "POST", "/v1/texts", { text: `it says ${text}`, seen: null });
+      await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/so I removed it/));
+    }
+    await next();
+    expect(heard).toEqual([expect.stringContaining('"turn":null'), expect.stringContaining('"turn":null')]);
+    const { body } = await world.call(session, "GET", "/v1/texts");
+    for (const text of [code, ...spelled]) expect(JSON.stringify(body)).not.toContain(text);
   });
 
   it("works in the second of two windows, without another text", async () => {

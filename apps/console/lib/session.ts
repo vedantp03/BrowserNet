@@ -72,6 +72,9 @@ const BROWSERS: [RegExp, string][] = [
 ];
 
 /** "Safari on iPhone", so that the owner can tell their sign-ins apart. Null when the browser does not say. */
+/** Programs with an address on the device itself, as agents have, run on computers. */
+export const isPhone = (userAgent: string | null): boolean => /\b(?:iPhone|iPod|iPad|Android)\b/.test(userAgent ?? "");
+
 export function describeBrowser(userAgent: string | null): string | null {
   const find = (names: [RegExp, string][]): string | undefined => names.find(([pattern]) => pattern.test(userAgent ?? ""))?.[1];
   const [browser, system] = [find(BROWSERS), find(SYSTEMS)];

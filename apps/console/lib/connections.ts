@@ -62,7 +62,10 @@ export async function chooseHelper(headers: HeaderReader, form: FormData, source
   if (!wanted.success) return refused("This request was incomplete, so it was not sent.");
   return runAnswered(headers, source, async (api) => {
     const chosen = await api.chooseTextHelper(wanted.data);
-    return chosen.ok ? { ok: true, data: { problem: chosen.data.available.find(({ id }) => id === wanted.data)?.problem ?? null } } : chosen;
+    if (!chosen.ok) return chosen;
+    if (chosen.data.chosen === wanted.data) return { ok: true, data: { problem: null } };
+    const option = chosen.data.available.find(({ id }) => id === wanted.data);
+    return { ok: true, data: { problem: option?.problem ?? "This agent is not connected any more. Reload the page." } };
   });
 }
 

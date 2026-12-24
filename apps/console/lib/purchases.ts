@@ -1,4 +1,4 @@
-import { type AccountInfo, type AgentConnection, type Caution, formatMoney, isPlayMoney, isSettled, type PhoneSignIn, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus, type TextConversation } from "@browsernet/contracts";
+import { type AccountInfo, type AgentConnection, type Caution, formatMoney, isPlayMoney, isSettled, type PhoneSignIn, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus, type TextConversation, type TextHelpers } from "@browsernet/contracts";
 import type { Audit } from "./api.ts";
 import { FAILURE_COPY, HANDOFF_COPY, STATE_COPY, stateSentence } from "./copy.ts";
 import type { Times } from "./format.ts";
@@ -172,7 +172,8 @@ export function versionOf(value: Purchase[] | { purchase: Purchase; audit: Audit
 }
 
 /** The account counts too, because the page asks for it while it is not connected. */
-export const textsVersion = (conversation: TextConversation, account: StoreAccountStatus | null): string => sha256Canonical({ conversation, account: account?.state ?? null }).slice(0, 32);
+export const textsVersion = (conversation: TextConversation, account: StoreAccountStatus | null, helpers: TextHelpers): string => sha256Canonical({ conversation, account: account?.state ?? null, helpers }).slice(0, 32);
+
 /** The list of all purchases, with what stands above it. When an agent was last used is not shown there. */
 export function listVersion(purchases: Purchase[], account: StoreAccountStatus | null, agents: AgentConnection[]): string {
   return sha256Canonical({ purchases: versionOf(purchases), account: account && { state: account.state, signIn: account.signIn }, agents: agents.map(({ id, name, disconnectedAt }) => ({ id, name, isConnected: disconnectedAt === null })) }).slice(0, 32);

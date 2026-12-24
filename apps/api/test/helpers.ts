@@ -2,11 +2,11 @@ import { type IncomingHttpHeaders, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { onTestFinished } from "vitest";
-import { CatalogError, type PhoneConnector, type Product, type ProductCatalog, type StoreAccount, type StoreAccountStatus, type TextConversation, type TextHelperChooser, type TextHelpers, type TextLine } from "@browsernet/contracts";
+import { CatalogError, type PhoneConnector, type Product, type ProductCatalog, type StoreAccount, type StoreAccountStatus, type TextConversation, type TextHelperChooser, type TextHelpers, type TextLine, type TextTurns } from "@browsernet/contracts";
 import { type AgentRegistry, openAgentRegistry } from "../src/agents.ts";
 import { type ApiOptions, createApi } from "../src/api.ts";
 import { createAppClients } from "../src/app-clients.ts";
-import { createSecretMemory } from "../src/secret-file.ts";
+import { createSecretMemory } from "@browsernet/contracts/secret-file";
 import { createSignIn } from "../src/sign-in.ts";
 import { onlyOwner, type Space } from "../src/space.ts";
 import { createFakeService, type FakeService, INTERNAL } from "./fake-service.ts";
@@ -33,7 +33,7 @@ const STATUS: StoreAccountStatus = { state: "connected", signIn: null, connected
 
 const CONVERSATION: TextConversation = { messages: [{ id: "t1", at: "2026-01-01T00:00:00.000Z", from: "owner", text: "socks" }], working: true, answeredBy: null, phone: null };
 
-const HELPERS: TextHelpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", problem: null }] };
+const HELPERS: TextHelpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", kind: "program", problem: null, isListening: true }] };
 
 /** Everything the API needs besides the service. `calls` names what was used of the catalog and the store account. */
 export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, "identify"> & { calls: string[]; agents: AgentRegistry; space: Omit<Space, "service"> }> {
@@ -59,12 +59,13 @@ export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, 
     receive: answer("receive", CONVERSATION),
   };
   const helpers: TextHelperChooser = { list: answer("helpers", HELPERS), choose: answer("choose", HELPERS) };
+  const turns: TextTurns = { next: answer("next text", { isChosen: true, turn: null, isOver: false }), answer: () => (calls.push("answer text"), true), heard: () => undefined };
   const phone: PhoneConnector = { connect: answer("phone", { problem: null }), disconnect: answer("no phone", { problem: null }) };
   const agents = await openAgentRegistry({ file: createSecretMemory(), ...(clock && { clock }) });
   return {
     calls,
     agents,
-    space: { catalog, storeAccount, texts, helpers, phone, agents },
+    space: { catalog, storeAccount, texts, helpers, turns, phone, agents },
     signIn: createSignIn({ clients: createAppClients({ key: OWNER_TOKEN }), agentsOf: async () => agents, consoleUrl: CONSOLE_URL, ...(clock && { clock }) }),
     accounts: null,
     info: { mode: "live", canTextPhones: true, limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" }, stdio: { command: "node", args: ["mcp.ts"], keyVariable: "BROWSERNET_AGENT_KEY" } },

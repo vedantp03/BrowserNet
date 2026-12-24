@@ -1,7 +1,7 @@
 import { AppInfoSchema, Secret, type TextConversation, TextConversationSchema } from "@browsernet/contracts";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { LINE_NUMBER, OWNER_NUMBER, PHOTON_KEY, PROJECT, startFakePhoton } from "../../../packages/texting/test/fake-photon.ts";
-import { createSecretMemory } from "../src/secret-file.ts";
+import { createSecretMemory } from "@browsernet/contracts/secret-file";
 import { startStack } from "../src/stack.ts";
 
 const SETUP = { owner: "(415) 555-0100" };

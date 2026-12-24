@@ -1,4 +1,4 @@
-import { type Actor, type AppInfo, type PhoneConnector, type ProductCatalog, type PurchaseService, type PurchaseState, ServiceError, type StoreAccount, TEXT_AGENT, type TextHelperChooser, type TextLine } from "@browsernet/contracts";
+import { type Actor, type AppInfo, type PhoneConnector, type ProductCatalog, type PurchaseService, type PurchaseState, ServiceError, type StoreAccount, TEXT_AGENT, type TextHelperChooser, type TextLine, type TextTurns } from "@browsernet/contracts";
 import { openTextShopper, type TextShopper } from "@browsernet/texting";
 import { type AgentRegistry, openAgentRegistry } from "./agents.ts";
 import { type ApiAuth, createAuthenticator } from "./auth.ts";
@@ -6,8 +6,8 @@ import type { Closer } from "./closers.ts";
 import { ApiError } from "./errors.ts";
 import type { Phone } from "./phone.ts";
 import type { Session } from "./people.ts";
-import type { SecretFile } from "./secret-file.ts";
-import { openTextHelpers, type TextHelperRegistry } from "./text-helpers.ts";
+import type { SecretFile } from "@browsernet/contracts/secret-file";
+import { openTextHelpers, spokenName, type TextHelperOptions, type TextHelperRegistry } from "./text-helpers.ts";
 
 /** Everything that belongs to one owner. Two owners share none of it, so nothing here ever has to ask whose it is. */
 export interface Space {
@@ -17,6 +17,8 @@ export interface Space {
   storeAccount: StoreAccount | null;
   texts: TextLine;
   helpers: TextHelperChooser;
+  /** The owner's texts, for an agent of theirs that comes for them. */
+  turns: TextTurns;
   phone: PhoneConnector;
   agents: AgentRegistry;
 }
@@ -68,7 +70,9 @@ export interface SpaceOptions<P extends Phone> {
   /** Whether Shop also stays connected when it is connected on that page. */
   isShopLasting?: boolean;
   /** How to start it. Only tests change it. */
-  helperCommand?: string[];
+  helperCommands?: TextHelperOptions["commands"];
+  /** Whether a text holds a code that lets somebody into the owner's account. */
+  holdsCode?: (text: string) => boolean;
   /** Connects the conversation to the owner's phone. */
   openPhone: (texts: TextShopper) => Promise<P>;
   closers: Closer[];
@@ -100,13 +104,27 @@ async function callOff(service: PurchaseService, owner: Actor, isTheirs: (agentI
 }
 
 /** Opens what an owner has besides their purchases: agents, the conversation by text, and the phone that it goes to. */
-export async function openSpace<P extends Phone>({ service, catalog, storeAccount, owner, personId, mode, limits, files, helperHome, connectionsUrl, isShopLasting, helperCommand, openPhone, closers }: SpaceOptions<P>): Promise<OpenSpace<P>> {
+export async function openSpace<P extends Phone>({ service, catalog, storeAccount, owner, personId, mode, limits, files, helperHome, connectionsUrl, isShopLasting, helperCommands, holdsCode, openPhone, closers }: SpaceOptions<P>): Promise<OpenSpace<P>> {
   let texts: TextShopper | null = null;
-  const agents = await openAgentRegistry({ file: files.agents, ...(personId !== undefined && { personId }), onSignIn: ({ name }) => void texts?.announceAgent(name), onDisconnect: ({ id }) => callOff(service, owner, (agentId) => agentId === id) });
+  let helpers: TextHelperRegistry | null = null;
+  const agents = await openAgentRegistry({
+    file: files.agents,
+    ...(personId !== undefined && { personId }),
+    async onSignIn({ id, name }, { wantsTexts }) {
+      if (wantsTexts) await helpers?.welcome(id);
+      void texts?.announceAgent(wantsTexts ? spokenName(name) : name, wantsTexts);
+    },
+    async onDisconnect({ id, name }, { isUnexpected }) {
+      const answered = (await helpers?.forget(id)) === true;
+      if (isUnexpected) void texts?.announceLoss(spokenName(name), answered);
+      await callOff(service, owner, (agentId) => agentId === id);
+    },
+  });
   closers.push(() => agents.close());
   // BrowserNet may have stopped between the two halves of a disconnect.
   await callOff(service, owner, (agentId) => agents.isDisconnected(agentId));
-  const helpers = await openTextHelpers({ agents, file: files.helper, home: helperHome, limits, mode, ...(helperCommand && { command: helperCommand }) });
+  const answering = await openTextHelpers({ agents, file: files.helper, home: helperHome, limits, mode, ...(helperCommands && { commands: helperCommands }) });
+  helpers = answering;
   let phone: P | null = null;
   const shopper = await openTextShopper({
     service,
@@ -114,8 +132,9 @@ export async function openSpace<P extends Phone>({ service, catalog, storeAccoun
     account: storeAccount,
     owner,
     limit: { perPurchase: limits.perPurchase, currency: limits.currency },
+    ...(holdsCode && { holdsCode }),
     agentName: (id) => agents.list().find((agent) => agent.id === id)?.name ?? (id === TEXT_AGENT.id ? TEXT_AGENT.name : "One of your agents"),
-    helper: () => helpers.current(),
+    helper: () => answering.current(),
     phone: () => phone?.status() ?? null,
     ...(connectionsUrl !== undefined && { connectionsUrl, ...(isShopLasting && { lastingConnectUrl: connectionsUrl }) }),
     store: files.texts,
@@ -125,5 +144,5 @@ export async function openSpace<P extends Phone>({ service, catalog, storeAccoun
   const opened = await openPhone(shopper);
   phone = opened;
   closers.push(opened.close);
-  return { service, catalog, storeAccount, texts: shopper, helpers, phone: opened, agents };
+  return { service, catalog, storeAccount, texts: shopper, helpers: answering, turns: answering.turns, phone: opened, agents };
 }

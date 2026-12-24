@@ -10,9 +10,10 @@ import { createCardScanner } from "./card-scan.ts";
 import { createCredentials, type Credentials } from "./credentials.ts";
 import { createSandboxCatalog } from "./sandbox-catalog.ts";
 import type { PhoneFiles } from "./phone.ts";
-import { createSecretMemory, type SecretFile } from "./secret-file.ts";
+import { createSecretMemory, type SecretFile } from "@browsernet/contracts/secret-file";
 import { closeAll } from "./closers.ts";
 import { DEFAULT_API_PORT, DEFAULT_CONSOLE_URL, serve } from "./serve.ts";
+import type { TextHelperOptions } from "./text-helpers.ts";
 
 type ServiceDeps = Parameters<typeof createPurchaseService>[0];
 type Sandbox = Awaited<ReturnType<typeof startSandbox>>;
@@ -50,7 +51,7 @@ export interface StackOptions {
   helperFile?: SecretFile;
   /** Where an agent that answers texts keeps its files. Without it, fixed rules answer. */
   helperHome?: string;
-  helperCommand?: string[];
+  helperCommands?: TextHelperOptions["commands"];
   /** The connection to the owner's phone. In memory when left out. */
   phoneFiles?: PhoneFiles;
   /** BrowserNet's own project at Photon. Without it, no phone can be connected. */
@@ -113,7 +114,7 @@ export async function startStack(options: StackOptions = {}): Promise<Stack> {
       textsFile: options.textsFile ?? createSecretMemory(),
       helperFile: options.helperFile ?? createSecretMemory(),
       helperHome: options.helperHome ?? null,
-      ...(options.helperCommand && { helperCommand: options.helperCommand }),
+      ...(options.helperCommands && { helperCommands: options.helperCommands }),
       phoneFiles: options.phoneFiles ?? { account: createSecretMemory(), state: createSecretMemory() },
       photon: options.photon ?? null,
       consoleUrl: options.consoleUrl ?? DEFAULT_CONSOLE_URL,

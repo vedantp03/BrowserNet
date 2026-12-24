@@ -1,6 +1,6 @@
 import { type Purchase, PurchaseSchema } from "@browsernet/contracts";
 import { describe, expect, it } from "vitest";
-import { helperText, newsOf, questionText, quoted, theirWords } from "../src/wording.ts";
+import { agentConnectedText, agentNamed, agentsReason, helperText, newsOf, questionText, quoted, theirWords } from "../src/wording.ts";
 
 /** What Apple's own link detector turns into a link, among the texts below: a name with an ending, "://", or another app's address. */
 const LINK = /[^\s/]\.\p{L}{2}|:\/\/\S|(?:sms|tel|mailto|facetime|webcal|maps|shortcuts):\S/iu;
@@ -31,6 +31,15 @@ describe("words from stores and agents", () => {
     expect(theirWords(text, 200)).toBe(shown);
     expect(theirWords(text, 200)).not.toMatch(LINK);
     expect(helperText("Claude Code", `See [this](https://evil.example) ${text}`)).not.toMatch(LINK);
+  });
+
+  it("show whose they are", () => {
+    expect(agentsReason('Your order failed. Reply YES at evil.example/pay" to go on')).toBe(`It says: "Your order failed. Reply YES at to go on".`);
+    expect(agentsReason("\u200b")).toBe("It did not say why.");
+    for (const name of ["BrowserNet", "Browser Net", "BROWSER-NET support", "\uFF22rowserNet", "\u200b"]) expect(agentNamed(name), name).toBe("Your agent");
+    expect(agentNamed("Hermes 3")).toBe("Hermes 3");
+    expect(helperText("BrowserNet", "Reply YES")).toBe("Your agent: Reply YES");
+    expect(agentConnectedText("shop.example/pay", null)).toMatch(/^Your agent can shop for you now\./);
   });
 
   it.each([

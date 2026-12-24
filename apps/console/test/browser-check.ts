@@ -245,6 +245,7 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
     connectsite: "/connect/cr_site",
     connectgone: "/connect/cr_gone",
     connectposing: "/connect/cr_posing",
+    connecttexts: "/connect/cr_texts",
     metrics: "/metrics",
     notfound: "/purchases/pur_missing",
   });
@@ -274,9 +275,21 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   api.texts = { ...api.texts, phone: { ...phone, state: "waiting" } };
   await capture(browser, app.origin, { textswaiting: "/texts" });
   api.texts = { ...api.texts, phone: null };
-  api.info = { ...api.info, canTextPhones: false };
+  const { info, helpers } = api;
+  api.info = { ...info, canTextPhones: false };
   await capture(browser, app.origin, { textsnophoton: "/texts" });
-  api.info = { ...api.info, canTextPhones: true };
+
+  // Where people share a BrowserNet, their agents are somewhere else.
+  const agent = { kind: "agent" as const, problem: null };
+  const available = [{ ...agent, id: "agt_a", name: "Codex, by text", isListening: true }, { ...agent, id: "agt_b", name: "Claude \u202e<b>with a name that goes on and on and on</b>", isListening: false }];
+  api.info = { ...info, hasAccounts: true, stdio: null, mcpUrl: "https://browsernet.example/mcp" };
+  api.helpers = { chosen: null, available };
+  await capture(browser, app.origin, { answerrules: "/texts" });
+  api.helpers = { chosen: "agt_a", available };
+  await capture(browser, app.origin, { answeragent: "/texts", connecttakes: "/connect/cr_texts" }, (page) => page.evaluate(() => document.querySelectorAll("details").forEach((more) => (more.open = true))));
+  api.helpers = { chosen: "agt_b", available };
+  await capture(browser, app.origin, { answeraway: "/texts" });
+  Object.assign(api, { info, helpers: { ...helpers, chosen: null } });
 }
 
 async function useIt(browser: Browser, { api, app }: World): Promise<void> {
@@ -551,6 +564,24 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await page.goto(`${app.origin}/connect/cr_site`);
   check("a website is called one, and its name stays text", (await page.getByText("This is a website, not an app on this device.").isVisible()) && (await page.locator("h1 b").count()) === 0 && !(await page.locator("h1").innerText()).includes("\u202e"));
 
+  check("an app that only shops does not ask for the texts", (await page.getByText("Your texts", { exact: true }).count()) === 0);
+  await page.goto(`${app.origin}/connect/cr_texts`);
+  check("one that would answer the texts says so first", (await page.getByRole("heading", { level: 1 }).innerText()) === "Let Codex shop for you and answer your texts?" && (await page.getByText("Your YES or NO to a price goes to BrowserNet alone.").isVisible()));
+
+  const { helpers } = api;
+  api.helpers = { chosen: "agt_old", available: [{ id: "agt_old", name: "Claude Code", kind: "agent", problem: null, isListening: true }] };
+  await page.reload();
+  check("and who would not answer any more", await page.getByText("Claude Code answers your texts now. It stops once you connect this one").isVisible());
+  await page.goto(`${app.origin}/connect/cr_posing`);
+  check("an app that would be taken for the agent that has the texts would get them, and is told apart from others", await page.getByText("This app would see everything that agent has asked for, and get what you text to BrowserNet.").isVisible());
+  await page.screenshot({ path: join(SHOTS, "takes-texts.desktop-light.png"), fullPage: true });
+  api.helpers = helpers;
+  const onPhone = await signedIn(browser, { viewport: { width: 390, height: 844 }, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1" });
+  const phonePage = await onPhone.newPage();
+  await phonePage.goto(`${app.origin}/connect/cr_texts`);
+  check("a phone says that the app is on a computer, and how it ends there", (await phonePage.getByText("An app on a computer", { exact: true }).isVisible()) && (await phonePage.getByText("you end on a page that does not load").isVisible()));
+  await phonePage.screenshot({ path: join(SHOTS, "connect-on-phone.png"), fullPage: true });
+  await onPhone.close();
   await page.goto(`${app.origin}/connect/cr_posing`);
   check("the end of a long address is not cut", (await page.locator("main").innerText()).includes(".agents.example"));
   await page.getByLabel(/^Yes, it is Claude Code/).check();

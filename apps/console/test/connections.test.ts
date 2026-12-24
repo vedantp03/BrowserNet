@@ -61,9 +61,10 @@ describe("connections against the API", () => {
     expect(fake.helpers.chosen).toBe("claude-code");
     expect(await chooseHelper(headers, form({}), source)).toEqual({ kind: "done", value: null });
     expect(fake.helpers.chosen).toBeNull();
-    fake.helpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", problem: "Claude Code is not signed in." }] };
+    fake.helpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", kind: "program", problem: "Claude Code is not signed in.", isListening: true }] };
     expect(await chooseHelper(headers, form({ helper: "claude-code" }), source)).toEqual({ kind: "refused", message: "Claude Code is not signed in." });
-    expect((await chooseHelper(headers, form({ helper: "other" }), source)).kind).toBe("refused");
+    expect(await chooseHelper(headers, form({ helper: "agt_gone" }), source)).toEqual({ kind: "refused", message: "This agent is not connected any more. Reload the page." });
+    expect((await chooseHelper(headers, form({ helper: "" }), source)).kind).toBe("refused");
   });
 
   it("disconnects an agent", async () => {
@@ -131,12 +132,19 @@ describe("setup steps", () => {
 
   it("send people to Claude and ChatGPT only when those can reach BrowserNet", () => {
     const mcpUrl = "https://browsernet.example/mcp";
-    const [claude, chatgpt] = agentApps({ mcpUrl, stdio: null });
+    const [claude, chatgpt] = agentApps({ mcpUrl, stdio: null, hasAccounts: false });
     expect([claude?.steps, chatgpt?.steps].map((steps) => steps?.flatMap(({ copy, link }) => copy ?? link?.href ?? []))).toEqual([
       ["https://claude.ai/customize/connectors", mcpUrl],
       ["https://chatgpt.com/plugins", mcpUrl],
     ]);
     expect(apps.map(({ id }) => id)).not.toContain("claude");
+  });
+
+  it("begin with the one command after which everything happens by text, where BrowserNet does not start agents itself", () => {
+    const [first] = agentApps({ mcpUrl: "https://browsernet.example/mcp", stdio: null, hasAccounts: true });
+    expect(first).toMatchObject({ name: "Your agent answers your texts", hint: "Claude Code, Codex, OpenCode or OpenClaw" });
+    expect(first?.steps[0]?.copy).toBe("curl -fsSL https://browsernet.example/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs");
+    expect(apps.map(({ id }) => id)).not.toContain("by-text");
   });
 
   it("give links that hold a readable configuration", () => {
@@ -164,7 +172,7 @@ describe("setup steps", () => {
 
   it("offer apps that run elsewhere only when they can reach BrowserNet", () => {
     const mcpUrl = "https://browsernet.example/mcp";
-    const onInternet = agentApps({ mcpUrl, stdio: null });
+    const onInternet = agentApps({ mcpUrl, stdio: null, hasAccounts: false });
     expect(onInternet.slice(0, 2).map(({ id }) => id)).toEqual(["claude", "chatgpt"]);
     for (const { id, steps } of onInternet) expect(steps.map(({ copy, link }) => `${copy ?? ""} ${link ? decodeURIComponent(link.href) : ""}`).join(" "), id).toContain(mcpUrl);
     expect(apps.map(({ id }) => id)).not.toContain("chatgpt");

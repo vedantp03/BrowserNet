@@ -66,7 +66,10 @@ A reviewer should try to break each one.
    A YES by text approves only the quote that was in the last question, and only when our last text about it had reached the owner before they sent it.
    Only a sender that is known to be the owner may be passed to `TextLine.receive` or `TextShopper.take`, and only the owner can say which phone number is theirs.
    A text that came as SMS or RCS is not acted on, because its sender can be faked.
-   An agent that answers the owner's texts never gets to hear a YES, and what it says cannot contain a link.
+   While the owner is asked about a price, a text that holds nothing but a yes or a no never reaches the agent that answers their texts, however it is written.
+   BrowserNet acts on a plain one and asks again after any other.
+   A text to stop never reaches that agent at all, and neither does a code for signing in.
+   What the agent says cannot contain a link, what it gives as the reason for not answering stands in quotation marks, and no agent is spoken of by a name that holds "BrowserNet".
 9. **Merchant text is data.**
    Titles, messages and errors from merchants are length-limited and stripped of characters that nobody sees before they are stored, and are escaped when shown.
    `replaceUnseen` in `packages/contracts` is the one list of those characters, and it keeps emoji whole.
@@ -131,6 +134,11 @@ openPhoneLine(options: { texts: TextShopper; service: PhoneService; owner: strin
 createPhotonService(options: { projectId: string; apiKey: Secret }): PhoneService                                          // Apple's Messages app
 openPhoneHub(options: { service: PhoneService; store; hasLine; onOther; ... }): Promise<PhoneHub>                          // one connection for many phones
 
+// packages/programs
+createProgram(id: AgentProgramId, options: { home: string; env?; command?; clock? }): AgentProgram   // answer(turn, connection, signal), problem()
+installedPrograms(env?): Promise<AgentProgramId[]>
+shopperInstructions(options: { limits; mode }): string
+
 // packages/route-ucp
 createUcpRoute(options?: { fetch?: typeof fetch; timing?: ... }): RouteAdapter
 
@@ -151,6 +159,9 @@ startShared(options: SharedOptions): Promise<{ apiUrl: string; operatorToken: st
 
 // apps/mcp
 createMcpServer(options: { apiUrl: string; agentKey: string }): McpServer
+
+// apps/agent
+run(options: { args: string[]; defaultUrl: string | null; env; signal; ... }): Promise<number>        // the exit code
 
 // packages/eval
 runEval(options): Promise<EvalReport>
@@ -330,6 +341,7 @@ The owner's own agent answers when they have chosen one on the Texts page, and f
 
 - BrowserNet keeps the plainest words for itself: YES, NO, STOP, START, HELP, DONE, LINK and a few that mean the same.
   Everything else goes to the agent as it is, together with which purchase the owner is being asked about.
+  A YES goes to the agent as well while BrowserNet is not asking anything, because then it answers something that the agent has said.
 - The agent shops with the same tools as any other, under a key of its own, and shows an item by requesting it.
   BrowserNet then asks the question with the exact total, so the agent cannot get a price or an address wrong.
 - What the agent says comes with its name in front and without links, because stores write what it reads.
@@ -342,12 +354,58 @@ The owner's own agent answers when they have chosen one on the Texts page, and f
   An item that gets no price goes back to the agent, at most three times before the owner has said something again.
 - When the agent fails or takes longer than 4 minutes, the owner is told why and the fixed rules answer, except about an item that the agent had picked.
 
-The only agent so far is Claude Code on the owner's computer, in `apps/api/src/claude-code.ts`.
-BrowserNet starts the unchanged program once for each text, signed in as the owner, so the owner's own Claude plan pays for it.
-It gets BrowserNet's tools and no others, a folder of its own, and none of the owner's settings, so a store's words cannot make it touch a file.
-Its key is in a 0600 file and never on a command line, and it does not see BrowserNet's own secrets.
-Agents on somebody else's servers cannot be started from here.
-They would have to ask for new texts themselves.
+There are two ways to get a text to an agent.
+
+**BrowserNet starts it.**
+`packages/programs` starts Claude Code, Codex, OpenCode or OpenClaw once for each text.
+It is the unchanged program, signed in as the owner, so the owner's own plan pays for it.
+It gets BrowserNet's shopping tools and no others, a folder of its own, and none of the owner's settings but which AI to use, so a store's words cannot make it touch a file.
+Leaving out the tools is not enough for that.
+Claude Code puts a file into the conversation by itself when a text names one after an at sign, and OpenCode's settings can stand for files and variables, so both are kept from it.
+Its key is never on a command line, and it does not see BrowserNet's own secrets.
+Which AI to use can stand in many places, so each adapter reads the few settings that say so from the owner's own files: Claude Code's sign-in and service, Codex's provider, and OpenCode's providers and model.
+OpenClaw includes the owner's whole file and gets one more agent, with all that the owner may have taken from every agent set again for that one.
+OpenCode's free models are left out unless the owner has chosen that service, because some of them learn from what they are told.
+OpenCode 2 is refused, because it runs in a service that knows nothing of the limits that are set for one start.
+Every program is limited in its own way, and what none of them says about itself is not assumed: Codex is asked which abilities it has, all but a few are turned off, and it is not started when that cannot be found out.
+`npm run check:programs` runs the real ones against an AI that tries to get out, and once in each of the ways in which people usually have them set up.
+
+**It comes for the text.**
+Nothing can be started on somebody else's computer, so an agent there calls the MCP tool `wait_for_text` again and again, and answers with `answer_text`.
+`apps/api/src/text-turns.ts` keeps the one text that waits, in memory only, because the conversation itself is what lasts.
+
+- Only the agent that the owner has chosen gets anything, and any other learns that it is not the one.
+  Nothing is said about who is.
+  It can go on waiting all the same, so that it is there at once when it is chosen.
+- When the owner chooses somebody else, whoever answers now gets the texts that the one before has not answered yet.
+- One agent answers from one computer.
+  A new sign-in for texts ends the earlier one of the same agent, or two of them would take the texts from each other.
+- An agent listens while it waits, and for a minute after.
+  A text for one that does not listen goes to the fixed rules at once, and the owner is told so the first time for each agent.
+- An agent can say with each wait which text it still works on.
+  An open text that it does not name got lost on its way and is handed out again, because BrowserNet cannot know whether an answer has arrived.
+  When nobody waits any more for the one that it names, it hears that at once and can stop, for example after a DONE.
+- An agent that does not say so, such as a chat, gets an open text again when it asks for the next one, unless several of its windows are waiting.
+- One that has not picked a text up after 20 seconds counts as gone.
+  So does one that has a text and has not been heard from in 90 seconds, or in 45 seconds when it says what it works on.
+  Any request but a wait counts as a sign of life.
+- An answer that is sent again because its confirmation got lost is confirmed again.
+- An agent whose connection has just ended gets 10 seconds to come back.
+- An agent that the owner is told about but that nobody has seen since BrowserNet started gets a minute to come back, because every update cuts all connections.
+
+`apps/agent` is the program that waits on the owner's own computer, and then starts their agent through `packages/programs`.
+BrowserNet serves it at `/agent.mjs`, as one file that needs only Node and can be read before it is run.
+It signs in as any other app, and keeps its tokens in `~/.browsernet/<host>/account.json`, which is 0600.
+New tokens are saved before they are used, because the old ones stop working then.
+It goes on waiting while the agent works, so the agent is stopped as soon as the owner has moved on.
+
+An app that wants to answer texts asks for the scope `texts` when it signs in.
+The page where the owner decides then says so, and whom it would take over from, and a yes makes it the one that answers.
+The metadata does not offer that scope, because some apps ask for all that is on offer.
+An agent that is already connected needs no new sign-in: the owner chooses it on the Texts page.
+An app can also ask to be taken for an agent that is already connected, and the page says so when that one gets the texts now.
+Disconnecting an agent ends its choice for good, so that it does not get the texts back by connecting again.
+A new choice takes effect once it is saved, and the agent before has no say any more about a text that it still works on.
 
 ### The phone
 
@@ -510,7 +568,7 @@ Whoever has the phone can approve purchases by text anyway.
 An agent's tokens begin with whose they are, such as `bn_access_<person>_`, so a request finds its space without a list of all tokens.
 That part is no secret, and the rest is compared with the hashes in that person's space.
 An app registers without an account, so its registration is not kept: its client ID is what it said about itself, signed.
-No agent runs on the server, so nobody can choose Claude Code to answer their texts yet, and the fixed rules answer.
+No agent runs on the server, so BrowserNet starts none there, and an agent that answers texts [comes for them](#who-answers).
 
 ### One connection for all phones
 
@@ -542,7 +600,7 @@ Something in front of it does the HTTPS and passes everything on to one port.
 `apps/api/src/gate.ts` is the only thing that listens on an outside address.
 The API and the console stay on `127.0.0.1`, and their own checks of host, origin and credentials all still apply.
 
-- `/mcp`, `/oauth/*` and `/.well-known/*` go to the API, and everything else to the console.
+- `/mcp`, `/oauth/*`, `/.well-known/*` and `/agent.mjs` go to the API, and everything else to the console.
   `/v1` has no way in, so nobody outside can make an invitation or try the owner's part of the API.
 - Only requests for the public host name are passed on.
   `/healthz` answers under any name, because whatever watches over the server uses its own, and it only says whether both parts are up.
@@ -560,6 +618,8 @@ The API and the console stay on `127.0.0.1`, and their own checks of host, origi
   They only keep one visitor from using up what everybody shares.
 - All of them together have a limit for each day, `BROWSERNET_MAX_DAILY_MB`, because whoever runs BrowserNet pays for what strangers load.
   Once it is used up, everything but `/healthz` is refused until midnight UTC, and BrowserNet says so in its log.
+  One visitor, or one person's agents, can get a tenth of it at most, so that nobody closes BrowserNet for everybody else with a script.
+- A connection on which nothing moves for two minutes is ended.
 - An agent whose key was good before is counted by whose it is instead, together with that person's other agents.
   Renewing a sign-in has a limit of its own, so that nobody else at the same address can use it up.
   The servers of Claude and ChatGPT speak for all of their users from a few addresses.
@@ -740,6 +800,8 @@ Compare tokens in constant time.
 | `POST /v1/store-account/finish` | owner | `{ state, code }` or `{ state, error }`, what Shop sent back through the owner's browser |
 | `GET /v1/texts`, `POST /v1/texts` | owner | the conversation by text, `{ text, seen }` adds to it and returns 202. `seen` is the ID of the last message that was shown, or null |
 | `GET /v1/texts/helpers`, `POST /v1/texts/helpers` | owner | which agent answers, `{ id }` with null for the fixed rules |
+| `POST /v1/texts/turns/next` | agent | `{ waitMs }`, long poll for the next text, at most 25 seconds. Only the agent that was chosen gets one |
+| `POST /v1/texts/turns/:id/answer` | agent | `{ text, isProblem }`. False in the answer when nobody waits for it any more |
 | `POST /v1/texts/phone`, `POST /v1/texts/phone/disconnect` | owner | `{ owner }`, the number or email that they text from |
 | `GET /v1/agents`, `POST /v1/agents`, `POST /v1/agents/:id/disconnect` | owner | a new key is in the answer once and is only kept as a hash |
 | `GET /v1/connect-requests/:id`, `POST .../approve`, `.../decline` | owner | an app that asks to be connected |
@@ -748,9 +810,10 @@ Compare tokens in constant time.
 | `GET /v1/account` | session | sessions, and how many purchases are under way |
 | `POST /v1/account/sign-out`, `/sign-out-elsewhere`, `/delete` | session | |
 | `POST /mcp` | agent | the MCP server over Streamable HTTP, without sessions. One message for each request, so that the limits count each call |
+| `GET /agent.mjs` | anyone | the program that lets an agent on somebody's own computer answer their texts |
 | `/.well-known/oauth-*`, `/oauth/register`, `/authorize`, `/token`, `/revoke` | anyone | sign-in for agent apps |
 
-MCP tools: `search_products`, `get_product`, `request_purchase`, `list_purchases`, `get_purchase`, `wait_for_purchase`, `get_receipt`, `cancel_purchase`.
+MCP tools: `search_products`, `get_product`, `request_purchase`, `list_purchases`, `get_purchase`, `wait_for_purchase`, `get_receipt`, `cancel_purchase`, and for answering texts `wait_for_text` and `answer_text`.
 The MCP server is a thin client of the HTTP API with an agent's credential.
 There is no approve tool, and `request_purchase` tells the agent that its owner has to approve.
 The same server also runs over stdio, for apps that can only start a program.
@@ -767,7 +830,9 @@ An agent app needs nothing but the address of `/mcp`.
    The page warns when that agent has never signed in from there before.
 4. The app trades a one-time code for an access token of 1 hour and a refresh token of 90 days.
    Each refresh token works once.
-   Using an old one again ends that sign-in, because it means that somebody else has a copy.
+   Using an old one again ends that sign-in, because it means that somebody else has a copy, and the owner gets a text about it.
+   Two cases look the same and are not: windows of one app that renew at the same moment, which have a minute for that, and an app that never got the answer.
+   So an old one goes on working for as long as nothing that came from it has been used.
    The agent's other sign-ins carry on.
 
 Return addresses must be HTTPS, a port on this computer, or the scheme of an app.

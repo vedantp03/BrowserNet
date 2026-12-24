@@ -3,7 +3,7 @@ import { createPurchaseService, type Store } from "@browsernet/core";
 import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findPlayMerchant, findShopMerchant, type ShopRegistration, withPlayMoney } from "@browsernet/shop";
 import { createSandboxWallet } from "@browsernet/wallet";
 import type { Closer } from "./closers.ts";
-import type { SecretFile } from "./secret-file.ts";
+import type { SecretFile } from "@browsernet/contracts/secret-file";
 
 type ServiceDeps = Parameters<typeof createPurchaseService>[0];
 

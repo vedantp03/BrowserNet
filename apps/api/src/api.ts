@@ -22,9 +22,13 @@ import {
   SignInAnswerSchema,
   type StoreAccount,
   StoreAccountStatusSchema,
+  TextAnswerResultSchema,
+  TextAnswerSchema,
   TextConversationSchema,
   TextHelperChoiceSchema,
   TextHelpersSchema,
+  TextWaitResultSchema,
+  TextWaitSchema,
 } from "@browsernet/contracts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { agentRoutes, resourceMetadataUrl } from "./agent-routes.ts";
@@ -48,6 +52,7 @@ import {
   PublicMerchantsSchema,
   PurchaseListSchema,
   PurchaseParamsSchema,
+  TextTurnParamsSchema,
 } from "./schemas.ts";
 import { SCOPE, type SignIn } from "./sign-in.ts";
 import { type Caller, type Identify, type Space, spaceUnavailable } from "./space.ts";
@@ -80,8 +85,11 @@ export interface ApiOptions {
 }
 
 const BODY_LIMIT_BYTES = 8 * 1024;
+/** The longest answer to a text, in a script that takes many bytes for each character. */
+const ANSWER_LIMIT_BYTES = 32 * 1024;
 /** Time for requests in progress to finish once the server is closing. */
 const CLOSE_GRACE_MS = 1_000;
+const WAIT_FOR_TEXT = "/v1/texts/turns/next";
 
 export function callerOf(request: FastifyRequest): Caller {
   if (request.caller === null) throw new Error("A handler ran for nobody in particular");
@@ -191,6 +199,8 @@ export function createApi(options: ApiOptions): FastifyInstance {
       throw new ApiError(403, "FORBIDDEN", access === "owner" ? "Only the owner can do this" : "Only an agent can do this");
     }
     request.caller = caller;
+    // Several windows of an agent can wait, and that says nothing about the one that works on a text.
+    if (caller.actor.kind === "agent" && request.routeOptions.url !== WAIT_FOR_TEXT) caller.space?.turns.heard(caller.actor.id);
   });
 
   app.addHook("onSend", async (_request, reply) => {
@@ -206,13 +216,21 @@ export function createApi(options: ApiOptions): FastifyInstance {
 
   /** Aborts when the client hangs up or the server closes. */
   async function whileConnected<T>(reply: FastifyReply, work: (signal: AbortSignal) => Promise<T>): Promise<T | FastifyReply> {
-    const clientGone = new AbortController();
-    const onClose = () => clientGone.abort();
+    const stop = new AbortController();
+    let isClientGone = false;
+    const onClose = (): void => {
+      isClientGone = true;
+      stop.abort();
+    };
+    // AbortSignal.any would leave something behind at the signal that lives as long as the server, each time.
+    const onClosing = (): void => stop.abort();
+    if (closing.signal.aborted) stop.abort();
+    closing.signal.addEventListener("abort", onClosing, { once: true });
     reply.raw.once("close", onClose);
     try {
-      return await work(AbortSignal.any([closing.signal, clientGone.signal]));
+      return await work(stop.signal);
     } catch (error) {
-      if (clientGone.signal.aborted) {
+      if (isClientGone) {
         reply.hijack();
         return reply;
       }
@@ -220,6 +238,7 @@ export function createApi(options: ApiOptions): FastifyInstance {
       throw error;
     } finally {
       reply.raw.off("close", onClose);
+      closing.signal.removeEventListener("abort", onClosing);
     }
   }
 
@@ -401,6 +420,20 @@ export function createApi(options: ApiOptions): FastifyInstance {
     parseInput(NoQuerySchema, request.query, "query");
     const { id } = parseInput(TextHelperChoiceSchema, request.body, "body");
     return TextHelpersSchema.parse(await spaceOf(request).helpers.choose(id));
+  });
+
+  /** For the one agent that the owner has chosen to answer. Any other learns that it is not the one, and nothing else. */
+  app.post(WAIT_FOR_TEXT, { config: { access: "agent" } }, async (request, reply) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    const wait = parseInput(TextWaitSchema, request.body, "body");
+    return whileConnected(reply, async (signal) => TextWaitResultSchema.parse(await spaceOf(request).turns.next(actorOf(request).id, wait, signal)));
+  });
+
+  app.post("/v1/texts/turns/:id/answer", { config: { access: "agent" }, bodyLimit: ANSWER_LIMIT_BYTES }, async (request) => {
+    const { id } = parseInput(TextTurnParamsSchema, request.params, "params");
+    parseInput(NoQuerySchema, request.query, "query");
+    const answer = parseInput(TextAnswerSchema, request.body, "body");
+    return TextAnswerResultSchema.parse({ isDelivered: spaceOf(request).turns.answer(actorOf(request).id, id, answer) });
   });
 
   /** Whoever texts from the owner's number can approve purchases, so only the owner says which number that is. */

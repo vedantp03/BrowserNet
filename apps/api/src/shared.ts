@@ -125,6 +125,8 @@ export async function startShared({ key, database, photon, publicUrl, consoleUrl
         const area = people.area(id);
         const store = await openStore(area.database);
         own.push(() => store.close());
+        const phoneFiles = { account: area.file("phone"), state: area.file("phone-state") };
+        const { owner } = await phoneIn(phoneFiles.account);
         const shopping = await stores.open({ id, store, accountFile: area.file("shop-account"), closers: own });
         const space = await openSpace({
           ...shopping,
@@ -139,11 +141,8 @@ export async function startShared({ key, database, photon, publicUrl, consoleUrl
           ...(publicUrl !== undefined && { connectionsUrl: `${publicUrl}/connections` }),
           // Only with a registration does Shop let BrowserNet renew a connection.
           isShopLasting: options.shopRegistration !== undefined,
-          openPhone: async (texts) => {
-            const files = { account: area.file("phone"), state: area.file("phone-state") };
-            const { owner } = await phoneIn(files.account);
-            return openOwnPhone({ texts, service: hub.serviceFor(owner), files, conversation: stores.mode, aside: (text) => desk.aside(owner, text), keepSeat: (phone) => people.keepSeat(id, phone) });
-          },
+          holdsCode: (text) => desk.holdsCode(owner, text),
+          openPhone: (texts) => openOwnPhone({ texts, service: hub.serviceFor(owner), files: phoneFiles, conversation: stores.mode, aside: (text) => desk.aside(owner, text), keepSeat: (phone) => people.keepSeat(id, phone) }),
           closers: own,
         });
         return { space, closers: own };

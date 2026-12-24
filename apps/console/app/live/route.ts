@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { PurchaseIdSchema } from "@/lib/api.ts";
 import type { Problem } from "@/lib/copy.ts";
 import { accountVersion, connectionsVersion, listVersion, textsVersion, versionOf } from "@/lib/purchases.ts";
-import { loadAccount, loadAgents, loadPurchase, loadPurchases, loadStoreAccount, loadTexts } from "@/lib/server.ts";
+import { loadAccount, loadAgents, loadPurchase, loadPurchases, loadStoreAccount, loadTextHelpers, loadTexts } from "@/lib/server.ts";
 
 const answer = (body: string, status = 200) =>
   new Response(body, { status, headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
@@ -16,8 +16,8 @@ export async function GET(request: NextRequest): Promise<Response> {
     return agents.ok && account.ok ? answer(connectionsVersion(agents.data, account.data)) : failed([agents, account]);
   }
   if (request.nextUrl.searchParams.has("texts")) {
-    const [texts, account] = await Promise.all([loadTexts(), loadStoreAccount()]);
-    return texts.ok && account.ok ? answer(textsVersion(texts.data, account.data)) : failed([texts, account]);
+    const [texts, account, helpers] = await Promise.all([loadTexts(), loadStoreAccount(), loadTextHelpers()]);
+    return texts.ok && account.ok && helpers.ok ? answer(textsVersion(texts.data, account.data, helpers.data)) : failed([texts, account, helpers]);
   }
   if (request.nextUrl.searchParams.has("account")) {
     const account = await loadAccount();

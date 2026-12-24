@@ -1,6 +1,7 @@
 import { createMcpServer } from "@browsernet/mcp";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { createAgentProgram } from "./agent-program.ts";
 import { bearerOf } from "./auth.ts";
 import { ApiError, toApiError } from "./errors.ts";
 import { portOf } from "./origin.ts";
@@ -58,6 +59,9 @@ export async function agentRoutes(app: FastifyInstance, { signIn, isOnInternet }
   });
 
   const open = { config: { access: "public" } } as const;
+  const agentProgram = createAgentProgram();
+  app.get("/agent.mjs", open, async (request, reply) => reply.type("text/javascript; charset=utf-8").send(await agentProgram(request.ownOrigin)));
+
   const resourceMetadata = async (request: FastifyRequest) => signIn.resourceMetadata(request.ownOrigin);
   app.get("/.well-known/oauth-protected-resource", open, resourceMetadata);
   app.get("/.well-known/oauth-protected-resource/mcp", open, resourceMetadata);

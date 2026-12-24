@@ -70,21 +70,39 @@ export interface PhoneConnector {
   disconnect(): Promise<PhoneAnswer>;
 }
 
-/** An agent of the owner's that BrowserNet can start for each text. */
-export const TextHelperIdSchema = z.enum(["claude-code"]);
+/** Agent programs that can be started for each text, on the computer that they are installed on. */
+export const AGENT_PROGRAM_IDS = ["claude-code", "codex", "opencode", "openclaw"] as const;
+export const AgentProgramIdSchema = z.enum(AGENT_PROGRAM_IDS);
+export type AgentProgramId = z.infer<typeof AgentProgramIdSchema>;
+
+/** What BrowserNet lets an agent do, by the names of its tools. */
+export const SHOPPING_TOOLS = ["search_products", "get_product", "request_purchase", "list_purchases", "get_purchase", "wait_for_purchase", "get_receipt", "cancel_purchase"] as const;
+/** For an agent that fetches the owner's texts itself. One that is started for each text gets them anyway. */
+export const TEXT_TOOLS = ["wait_for_text", "answer_text"] as const;
+
+/** An agent that is started for the owner's texts goes by the name of its program with this behind it. */
+export const BY_TEXT = ", by text";
+
+/** The ID of a program on the computer that BrowserNet runs on, or of a connected agent. */
+export const TextHelperIdSchema = z.string().min(1).max(100);
 export type TextHelperId = z.infer<typeof TextHelperIdSchema>;
+
+export const TextHelperOptionSchema = z.object({
+  id: TextHelperIdSchema,
+  name: z.string(),
+  /** "program": BrowserNet starts it for each text. "agent": it is connected, and comes for the texts by itself. */
+  kind: z.enum(["program", "agent"]),
+  /** What the owner has to do before it can answer. Null when it can. */
+  problem: z.string().nullable(),
+  /** Whether it is waiting for texts or answering one right now. Always true for a program. */
+  isListening: z.boolean(),
+});
+export type TextHelperOption = z.infer<typeof TextHelperOptionSchema>;
 
 export const TextHelpersSchema = z.object({
   /** Null for BrowserNet's fixed rules. */
   chosen: TextHelperIdSchema.nullable(),
-  available: z.array(
-    z.object({
-      id: TextHelperIdSchema,
-      name: z.string(),
-      /** What the owner has to do before it can answer. Null when it can. */
-      problem: z.string().nullable(),
-    }),
-  ),
+  available: z.array(TextHelperOptionSchema),
 });
 export type TextHelpers = z.infer<typeof TextHelpersSchema>;
 
@@ -95,4 +113,56 @@ export interface TextHelperChooser {
   list(): Promise<TextHelpers>;
   /** Leaves everything as it was when the wanted one has a problem, which is in the answer. */
   choose(id: TextHelperId | null): Promise<TextHelpers>;
+}
+
+/** What the owner texted, for the agent of theirs that answers. */
+export const TextTurnSchema = z.object({
+  id: z.string(),
+  /** With what BrowserNet adds, one line each. */
+  text: z.string(),
+  /** How to shop and to write. They can change with every text. */
+  instructions: z.string(),
+  /** After this, nobody waits for the answer any more. */
+  expiresAt: z.iso.datetime(),
+});
+export type TextTurn = z.infer<typeof TextTurnSchema>;
+
+export const MAX_TEXT_WAIT_MS = 25_000;
+export const TextWaitSchema = z.strictObject({
+  waitMs: z.number().int().min(0).max(MAX_TEXT_WAIT_MS),
+  /**
+   * The text that the agent still works on. Null when there is none, and left out by an agent that does not
+   * say. An open text that is not named here got lost on its way, so it is handed out again.
+   */
+  workingOn: z.string().max(64).nullable().optional(),
+});
+export type TextWait = z.infer<typeof TextWaitSchema>;
+
+export const TextWaitResultSchema = z.object({
+  /** Whether the owner wants this agent to answer. If not, it learns nothing about their texts. */
+  isChosen: z.boolean(),
+  /** Null when no text came in that time. */
+  turn: TextTurnSchema.nullable(),
+  /** Whether nobody waits any more for the answer that it works on. */
+  isOver: z.boolean(),
+});
+export type TextWaitResult = z.infer<typeof TextWaitResultSchema>;
+
+export const TextAnswerSchema = z.strictObject({
+  text: z.string().trim().min(1).max(4_000),
+  /** Whether the text says why the agent cannot answer, and not what it answers. */
+  isProblem: z.boolean().default(false),
+});
+export type TextAnswer = z.infer<typeof TextAnswerSchema>;
+
+/** False when nobody waited for it any more. */
+export const TextAnswerResultSchema = z.object({ isDelivered: z.boolean() });
+
+/** The owner's texts, for the agents of theirs that come for them. */
+export interface TextTurns {
+  /** Resolves with the next text, or once the time is over, the owner has chosen somebody else, or has moved on from what it works on. An agent that is not chosen can wait for that too. */
+  next(agentId: string, wait: TextWait, signal: AbortSignal): Promise<TextWaitResult>;
+  answer(agentId: string, turnId: string, answer: TextAnswer): boolean;
+  /** The agent has just done something other than waiting, so it is still at work. */
+  heard(agentId: string): void;
 }

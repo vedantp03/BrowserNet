@@ -358,6 +358,18 @@ describe("connecting Shop by text", () => {
     expect(await text("done")).toEqual(['OK, I turned down "Keyboard one". Text me whenever you want something.']);
   });
 
+  it("takes a second DONE right after Shop was connected for the end of everything", async () => {
+    const { account, text, hears, quiet, purchases } = await openWithShop();
+    await text("keyboard");
+    await account.approve();
+    await hears(/^"Keyboard one"\n/);
+    await quiet();
+    // The first one could still be about Shop.
+    expect(await text("DONE")).toEqual(['"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
+    expect(await text("DONE")).toEqual(['OK, I turned down "Keyboard one". Text me whenever you want something.']);
+    expect((await purchases()).map(({ state }) => state)).toEqual(["abandoned"]);
+  });
+
   it("answers what the owner says about Shop, and never searches a store for it", async () => {
     const { world, account, text, purchases } = await openWithShop();
     await text("keyboard");

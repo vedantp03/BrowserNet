@@ -1,164 +1,79 @@
-import type { AppInfo } from "@browsernet/contracts";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createSecretMemory } from "@browsernet/contracts/secret-file";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { type FakePrograms, installFakePrograms } from "../../../packages/programs/test/fake-programs.ts";
 import { openAgentRegistry } from "../src/agents.ts";
-import { claudeCodeProblem, createClaudeCode } from "../src/claude-code.ts";
-import { createSecretMemory } from "../src/secret-file.ts";
-import { openTextHelpers } from "../src/text-helpers.ts";
+import { openTextHelpers, type TextHelperOptions } from "../src/text-helpers.ts";
 
-/** Stands in for Claude Code. It writes down how it was started, and does what `plan.json` says. */
-const PROGRAM = `
-import { appendFileSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-const here = dirname(process.argv[1]);
-const plan = JSON.parse(readFileSync(join(here, "plan.json"), "utf8"));
-const args = process.argv.slice(2);
-if (args[0] === "auth") {
-  console.log(JSON.stringify({ loggedIn: plan.loggedIn ?? true }));
-} else {
-  const input = readFileSync(0, "utf8");
-  const config = args[args.indexOf("--mcp-config") + 1];
-  appendFileSync(join(here, "starts.jsonl"), JSON.stringify({ args, input, cwd: process.cwd(), env: Object.keys(process.env), config: JSON.parse(readFileSync(config, "utf8")) }) + "\\n");
-  if (plan.hang) setInterval(() => undefined, 1000);
-  else if (plan.gone && args.includes("--resume")) process.exitCode = 1;
-  else if (plan.say !== undefined) console.log(JSON.stringify({ type: "result", is_error: plan.error ?? false, result: plan.say }));
-}
-`;
-const KEY = "bn_agent_secret";
-const LIMITS = { perPurchase: 50_000, currency: "USD" };
 const NEVER = new AbortController().signal;
-
-interface Start {
-  args: string[];
-  input: string;
-  cwd: string;
-  env: string[];
-  config: unknown;
-}
-
 let home: string;
-let command: string[];
+let programs: FakePrograms;
 let now: number;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "browsernet-helper-"));
-  await writeFile(join(home, "claude.mjs"), PROGRAM);
-  await writeFile(join(home, "package.json"), "{}");
-  command = [process.execPath, join(home, "claude.mjs")];
+  programs = await installFakePrograms(join(home, "bin"));
   now = 1_000_000;
-  await plan({ say: "Here you go." });
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
   await rm(home, { recursive: true, force: true });
 });
 
-const plan = (what: Record<string, unknown>): Promise<void> => writeFile(join(home, "plan.json"), JSON.stringify(what));
-const starts = async (): Promise<Start[]> =>
-  (await readFile(join(home, "starts.jsonl"), "utf8").catch(() => ""))
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as Start);
-const claude = (mode: AppInfo["mode"] = "live") => createClaudeCode({ mode, home, agentId: "agent-1", key: KEY, mcpUrl: Promise.resolve("http://127.0.0.1:4100/mcp"), limits: LIMITS, command, clock: () => now });
-const valueOf = (start: Start | undefined, flag: string): string | undefined => start?.args[start.args.indexOf(flag) + 1];
+const CLAUDE = { id: "claude-code", name: "Claude Code", kind: "program", problem: null, isListening: true };
+const CODEX = { ...CLAUDE, id: "codex", name: "Codex" };
 
-describe("Claude Code", () => {
-  it("gets the text, BrowserNet's tools and nothing else", async () => {
-    vi.stubEnv("BROWSERNET_OWNER_TOKEN", "owner-secret");
-    vi.stubEnv("SHOP_CLIENT_SECRET", "shop-secret");
-    vi.stubEnv("PHOTON_API_KEY", "photon-secret");
-    vi.stubEnv("CLAUDE_CODE_SESSION_ID", "the one that BrowserNet runs in");
-    expect(await claude().answer("a mug; rm -rf $HOME", NEVER)).toBe("Here you go.");
-    const [start] = await starts();
-    expect(start?.input).toBe("a mug; rm -rf $HOME");
-    expect(start?.args).not.toContain("a mug; rm -rf $HOME");
-    expect(valueOf(start, "--tools")).toBe("");
-    expect(valueOf(start, "--allowedTools")).toBe("mcp__browsernet");
-    expect(valueOf(start, "--setting-sources")).toBe("");
-    expect(start?.args).toContain("--strict-mcp-config");
-    expect(start?.args.join(" ")).not.toMatch(/dangerously|bypass/i);
-    expect(start?.config).toEqual({ mcpServers: { browsernet: { type: "http", url: "http://127.0.0.1:4100/mcp", headers: { Authorization: `Bearer ${KEY}` } } } });
-    expect(start?.args.join(" ")).not.toContain(KEY);
-    expect(start?.env.filter((name) => /^(?:BROWSERNET_OWNER_TOKEN|SHOP_CLIENT_SECRET|PHOTON_API_KEY|CLAUDE_CODE_SESSION_ID)$/.test(name))).toEqual([]);
-    expect(start?.cwd).toMatch(/claude-code$/);
-    expect((await stat(join(home, "claude-code-mcp.json"))).mode & 0o777).toBe(0o600);
-  });
-
-  it("goes on with the same conversation, also after a restart, and starts over after a long pause", async () => {
-    await claude().answer("a mug", NEVER);
-    await claude().answer("cheaper", NEVER);
-    now += 7 * 60 * 60_000;
-    await claude().answer("a kettle", NEVER);
-    const [first, second, third] = await starts();
-    expect(valueOf(second, "--resume")).toBe(valueOf(first, "--session-id"));
-    expect(third?.args).not.toContain("--resume");
-    expect(valueOf(third, "--session-id")).not.toBe(valueOf(first, "--session-id"));
-  });
-
-  it("is told when nothing is real, or it would refuse to shop there", async () => {
-    await claude("sandbox").answer("a mug", NEVER);
-    await claude("play").answer("a mug", NEVER);
-    await claude().answer("a mug", NEVER);
-    const [practice, play, real] = (await starts()).map((start) => valueOf(start, "--system-prompt"));
-    expect(practice).toContain("This is a practice run");
-    expect(play).toContain("play money at real stores");
-    expect(real).not.toMatch(/practice|play money/);
-    expect(real).toContain("50000 ($500.00)");
-    // There is nothing to pay in the other two.
-    expect(real).toContain("payment link");
-    for (const other of [practice, play]) expect(other).not.toContain("payment link");
-  });
-
-  it("starts over when the conversation is gone", async () => {
-    await claude().answer("a mug", NEVER);
-    await plan({ gone: true, say: "New start." });
-    expect(await claude().answer("cheaper", NEVER)).toBe("New start.");
-    expect(await starts()).toHaveLength(3);
-  });
-
-  it("says what the owner has to do when it cannot answer", async () => {
-    await plan({ loggedIn: false, say: "Please run /login", error: true });
-    await expect(claude().answer("a mug", NEVER)).rejects.toThrow("Claude Code is not signed in. Open a terminal");
-    await plan({ say: "You have reached your limit.", error: true });
-    await expect(claude().answer("a mug", NEVER)).rejects.toThrow("It says: You have reached your limit.");
-    await plan({});
-    await expect(claude().answer("a mug", NEVER)).rejects.toThrow("ended without an answer");
-    expect(await claudeCodeProblem([join(home, "missing")])).toContain("not installed");
-  });
-
-  it("is ended when it is called off", async () => {
-    await plan({ hang: true });
-    const stop = new AbortController();
-    const answer = claude().answer("a mug", stop.signal);
-    await vi.waitFor(async () => expect(await starts()).toHaveLength(1), { timeout: 10_000 });
-    stop.abort(new Error("called off"));
-    // It only rejects once the program is gone.
-    await expect(answer).rejects.toThrow("called off");
-  });
-});
+async function openIt({ file = createSecretMemory(), agentsFile = createSecretMemory(), ...options }: Partial<TextHelperOptions> & { agentsFile?: TextHelperOptions["file"] } = {}) {
+  const agents = await openAgentRegistry({ file: agentsFile });
+  const commands = { "claude-code": programs.command("claude-code"), codex: programs.command("codex") };
+  const helpers = await openTextHelpers({ agents, file, home, limits: { perPurchase: 50_000, currency: "USD" }, mode: "live", commands, clock: () => (now += 120_000), ...options });
+  return { agents, file, agentsFile, helpers };
+}
 
 describe("who answers", () => {
-  const openIt = async (file = createSecretMemory(), agentsFile = createSecretMemory()) => {
-    const agents = await openAgentRegistry({ file: agentsFile });
-    return { agents, file, agentsFile, helpers: await openTextHelpers({ agents, file, home, limits: LIMITS, mode: "live", command, clock: () => (now += 120_000) }) };
-  };
-
   it("is BrowserNet until the owner chooses, and then an agent like any other", async () => {
     const { helpers, agents, file, agentsFile } = await openIt();
     expect(helpers.current()).toBeNull();
-    expect(await helpers.list()).toEqual({ chosen: null, available: [{ id: "claude-code", name: "Claude Code", problem: null }] });
-    expect((await helpers.choose("claude-code")).chosen).toBe("claude-code");
+    expect(await helpers.list()).toEqual({ chosen: null, available: [CLAUDE, CODEX] });
+    expect((await helpers.choose("codex")).chosen).toBe("codex");
     const [agent] = agents.list();
-    expect(agent).toMatchObject({ name: "Claude Code, by text", disconnectedAt: null });
-    expect(helpers.current()).toMatchObject({ name: "Claude", agentId: agent?.id });
+    expect(agent).toMatchObject({ name: "Codex, by text", disconnectedAt: null });
+    expect(helpers.current()).toMatchObject({ name: "Codex", agentId: agent?.id });
 
-    const again = await openIt(file, agentsFile);
+    const again = await openIt({ file, agentsFile });
     expect(again.helpers.current()?.agentId).toBe(agent?.id);
+    // It is not offered a second time as the agent that it is connected as.
+    expect(await again.helpers.list()).toEqual({ chosen: "codex", available: [CLAUDE, CODEX] });
     await again.helpers.choose(null);
     expect(again.helpers.current()).toBeNull();
     await again.helpers.choose("claude-code");
-    expect(again.agents.list()).toHaveLength(1);
+    await again.helpers.choose("codex");
+    expect(again.agents.list().map(({ name }) => name).toSorted()).toEqual(["Claude Code, by text", "Codex, by text"]);
+  });
+
+  it("is still the one that was chosen when Claude Code was the only choice", async () => {
+    const agentsFile = createSecretMemory();
+    const { agent, key } = await (await openAgentRegistry({ file: agentsFile })).createKey("Claude Code, by text");
+    const file = createSecretMemory();
+    await file.save({ chosen: "claude-code", agent: { id: agent.id, key } });
+    const { helpers } = await openIt({ file, agentsFile });
+    expect(helpers.current()).toMatchObject({ name: "Claude Code", agentId: agent.id });
+  });
+
+  it("is started with its own key and none of BrowserNet's secrets", async () => {
+    for (const name of ["BROWSERNET_OWNER_TOKEN", "SHOP_CLIENT_SECRET", "PHOTON_API_KEY"]) vi.stubEnv(name, "secret");
+    const { helpers, agents } = await openIt();
+    helpers.open("http://127.0.0.1:4100/mcp");
+    await helpers.choose("claude-code");
+    expect(await helpers.current()?.answer("a mug", NEVER)).toBe("Here you go.");
+    const [start] = await programs.starts("claude-code");
+    expect(start?.mcp.url).toBe("http://127.0.0.1:4100/mcp");
+    expect(agents.identify(start?.mcp.key ?? "")).toBe(helpers.current()?.agentId);
+    expect(start?.instructions).toContain("50000 ($500.00)");
+    expect(Object.values(start?.env ?? {})).not.toContain("secret");
+    await programs.plan({ say: "You have reached your limit.", isError: true });
+    await expect(helpers.current()?.answer("a mug", NEVER)).rejects.toMatchObject({ name: "HelperError", message: "You have reached your limit.", isTheirs: true });
   });
 
   it("is BrowserNet again once the owner has disconnected the agent", async () => {
@@ -172,10 +87,85 @@ describe("who answers", () => {
     expect(helpers.current()?.agentId).not.toBe(first);
   });
 
-  it("stays as it is when the agent is not ready", async () => {
-    await plan({ loggedIn: false });
+  it("stays as it is when the program is not ready, or there is no such agent", async () => {
+    await programs.plan({ isSignedOut: true });
     const { helpers, agents } = await openIt();
-    expect(await helpers.choose("claude-code")).toMatchObject({ chosen: null, available: [{ problem: expect.stringContaining("not signed in") }] });
+    expect(await helpers.choose("claude-code")).toMatchObject({ chosen: null, available: [{ problem: expect.stringContaining("not signed in") }, {}] });
+    for (const id of ["opencode", "agent_nobody"]) expect((await helpers.choose(id)).chosen).toBeNull();
     expect(agents.list()).toEqual([]);
+  });
+
+  it("can be any connected agent, also where no program may be started", async () => {
+    const { helpers, agents } = await openIt({ home: null });
+    // Nobody may start something on a server that others share.
+    expect(await helpers.list()).toEqual({ chosen: null, available: [] });
+    expect((await helpers.choose("claude-code")).chosen).toBeNull();
+
+    const [quiet, listening] = [(await agents.createKey("Quiet")).agent, (await agents.createKey("Hermes, by text")).agent];
+    await helpers.choose(listening.id);
+    const next = helpers.turns.next(listening.id, { waitMs: 25_000 }, NEVER);
+    expect(await helpers.list()).toEqual({
+      chosen: listening.id,
+      available: [
+        { id: listening.id, name: "Hermes, by text", kind: "agent", problem: null, isListening: true },
+        { id: quiet.id, name: "Quiet", kind: "agent", problem: null, isListening: false },
+      ],
+    });
+    expect(helpers.current()).toMatchObject({ name: "Hermes", agentId: listening.id });
+    const said = helpers.current()?.answer("a mug", NEVER);
+    const { turn } = await next;
+    expect(turn).toMatchObject({ text: "a mug", instructions: expect.stringContaining("personal shopper") });
+    // The other one can neither listen nor answer.
+    expect(await helpers.turns.next(quiet.id, { waitMs: 0 }, NEVER)).toEqual({ isChosen: false, turn: null, isOver: false });
+    expect(helpers.turns.answer(quiet.id, turn?.id ?? "", { text: "Buy mine.", isProblem: false })).toBe(false);
+    expect(helpers.turns.answer(listening.id, turn?.id ?? "", { text: "Here.", isProblem: false })).toBe(true);
+    expect(await said).toBe("Here.");
+
+    await agents.disconnect(listening.id);
+    expect(helpers.current()).toBeNull();
+    expect(await helpers.turns.next(listening.id, { waitMs: 0 }, NEVER)).toEqual({ isChosen: false, turn: null, isOver: false });
+  });
+
+  it("is BrowserNet for good after a disconnect, and not whoever connects as that agent later", async () => {
+    const { helpers, agents, file, agentsFile } = await openIt({ home: null });
+    const { agent, key } = await agents.createKey("Hermes");
+    await helpers.choose(agent.id);
+    await helpers.forget(agent.id);
+    expect((await helpers.list()).chosen).toBeNull();
+    // The same when BrowserNet stopped before it had written that down.
+    await helpers.choose(agent.id);
+    await agents.disconnect(agent.id);
+    const again = await openIt({ file, agentsFile, home: null });
+    expect(await file.load()).toMatchObject({ chosen: null });
+    expect(again.agents.identify(key)).toBeNull();
+    expect(again.helpers.current()).toBeNull();
+  });
+
+  it("changes at once, also for the text that the one before still works on", async () => {
+    const { helpers, agents } = await openIt();
+    helpers.open("http://127.0.0.1:4100/mcp");
+    await helpers.choose("claude-code");
+    await programs.plan({ hangs: true });
+    const said = helpers.current()?.answer("a mug", NEVER);
+    await vi.waitFor(async () => expect(await programs.starts("claude-code")).toHaveLength(1), { timeout: 10_000 });
+    const { agent } = await agents.createKey("Hermes");
+    await Promise.all([expect(said).rejects.toMatchObject({ name: "HelperError", isReplaced: true }), helpers.choose(agent.id)]);
+    const [start] = await programs.starts("claude-code");
+    expect(() => process.kill(start?.pid ?? 0, 0)).toThrow();
+  });
+
+  it("stays the same when it cannot be written down", async () => {
+    const memory = createSecretMemory();
+    let isFull = false;
+    const file = { ...memory, save: (value: unknown) => (isFull ? Promise.reject(new Error("no room")) : memory.save(value)) };
+    const { helpers, agents } = await openIt({ file, home: null });
+    const [one, two] = [(await agents.createKey("One")).agent, (await agents.createKey("Two")).agent];
+    await helpers.choose(one.id);
+    isFull = true;
+    await expect(helpers.choose(two.id)).rejects.toThrow("no room");
+    expect(helpers.current()?.agentId).toBe(one.id);
+    isFull = false;
+    await helpers.choose(two.id);
+    expect(helpers.current()?.agentId).toBe(two.id);
   });
 });

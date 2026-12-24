@@ -4,7 +4,7 @@
  * owner. Run it with `npm run check:e2e`. It builds the console when that is needed.
  */
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ import { TOO_MUCH_AT_ONCE } from "@browsernet/contracts/entrance";
 import { type Browser, type BrowserContextOptions, chromium, devices, type Page, type Route } from "playwright";
 import { z } from "zod";
 import type { RunOptions } from "../../api/src/run.ts";
+import { installFakePrograms } from "../../../packages/programs/test/fake-programs.ts";
 import { ADDRESS, FakeShop, KEY, STORE } from "../../../packages/shop/test/fake-shop.ts";
 import { type FakePhoton, PHOTON_KEY, PROJECT, startFakePhoton } from "../../../packages/texting/test/fake-photon.ts";
 import { type Front, PUBLIC_NAME, startFront } from "./front.ts";
@@ -431,6 +432,66 @@ async function holdScripts(page: Page): Promise<() => void> {
   return letIn;
 }
 
+/** The name of the test's own address leads nowhere, except in Chrome and in this. */
+const FINDS_IT = `--import=data:text/javascript,${encodeURIComponent(`import dns from "node:dns"; const { lookup } = dns; dns.lookup = (name, ...rest) => lookup(name === "${PUBLIC_NAME}" ? "127.0.0.1" : name, ...rest);`)}`;
+
+/** Somebody's own computer: they copy the command from the page, say yes in the browser, and only text from then on. */
+async function answeredByOwnAgent(page: Page, app: App, photon: FakePhoton, phone: string, label: string): Promise<void> {
+  const address = app.front?.url ?? app.apiUrl;
+  const home = await mkdtemp(join(tmpdir(), "browsernet-own-"));
+  const programs = await installFakePrograms(join(home, "bin"), ["codex"]);
+  await programs.plan({ calls: [{ tool: "list_purchases", args: {} }], say: "Yes, they are **warm**." });
+  await page.goto(`${app.consoleUrl}/texts`);
+  await page.getByText("BrowserNet, by simple rules.").waitFor();
+  check(`${label}: the page has the command that lets an own agent answer`, (await page.locator(".copy").innerText()).includes(`curl -fsSL ${address}/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs`));
+  await look(page, `${label}-answers-1-rules`);
+
+  const file = join(home, "browsernet-agent.mjs");
+  await writeFile(file, await (await (app.front?.fetch ?? fetch)(`${address}/agent.mjs`)).text());
+  await writeFile(join(home, "front.pem"), app.front?.certificate ?? "");
+  const child = spawn(process.execPath, [file], { cwd: home, env: { NODE_ENV: "production", HOME: home, PATH: `${join(home, "bin")}:/usr/bin:/bin`, NODE_OPTIONS: FINDS_IT, ...(app.front && { NODE_EXTRA_CA_CERTS: join(home, "front.pem") }) }, stdio: ["ignore", "pipe", "pipe"] });
+  const ended = new Promise((resolve) => child.once("close", resolve));
+  let output = "";
+  for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
+  const says = async (wanted: RegExp): Promise<string> => {
+    for (const deadline = Date.now() + 20_000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 50))) {
+      const found = wanted.exec(output);
+      if (found !== null) return found[0];
+    }
+    throw new Error(`The program never said ${wanted.source}, but: ${output}`);
+  };
+  try {
+    const asked = await page.context().newPage();
+    await asked.goto(await says(/https?:\S+\/oauth\/authorize\S+/));
+    await asked.getByRole("heading", { name: "Let Codex shop for you and answer your texts?" }).waitFor();
+    await look(asked, `${label}-answers-2-asks`);
+    await asked.getByRole("button", { name: "Connect", exact: true }).click();
+    await asked.getByText("You can close this page").waitFor();
+    await look(asked, `${label}-answers-3-done`);
+    await asked.close();
+    await says(/answers your texts now/);
+    await until(photon, phone, /^Codex answers your texts from now on/);
+    await page.getByText("It is listening.").waitFor();
+    await look(page, `${label}-answers-4-listening`);
+    photon.receive("are the socks warm?", { from: phone });
+    await until(photon, phone, /^Codex: Yes, they are warm\.$/);
+    const [start] = await programs.starts("codex");
+    // An agent only ever sees what it has asked for itself.
+    check(`${label}: somebody's own agent answers their texts, and can use BrowserNet's tools`, start?.input.endsWith("The owner texts: are the socks warm?") === true && start.results.join().includes("You have not requested any purchases"), `${start?.input} ${start?.results.join()}`);
+    child.kill("SIGINT");
+    await ended;
+    await page.getByText("It is not listening right now").waitFor();
+    await look(page, `${label}-answers-5-away`);
+    await page.getByRole("button", { name: "Use simple rules instead" }).click();
+    await page.getByText("BrowserNet, by simple rules.").waitFor();
+    check(`${label}: the page follows whether it listens`, true);
+  } finally {
+    child.kill("SIGKILL");
+    await ended;
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
 /** Two people on one BrowserNet, with nothing replaced but Shop, the service that carries the texts and the network in front. */
 async function people(browser: Browser, app: App, shop: FakeShop, photon: FakePhoton, label: string): Promise<void> {
   const [ANN, BEN] = ["+14155550111", "+14155550122"];
@@ -569,6 +630,7 @@ async function people(browser: Browser, app: App, shop: FakeShop, photon: FakePh
     await until(photon, ANN, /^Done with play money: "Merino Wool Socks/);
     await settle(tools, id, ["confirmed"]);
     check(`${label}: a YES counts for whoever sent it`, true);
+    await answeredByOwnAgent(page, app, photon, ANN, label);
 
     await page.goto(`${app.consoleUrl}/texts`);
     await page.getByText(/^BrowserNet: Done with play money/).waitFor();

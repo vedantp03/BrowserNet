@@ -22,7 +22,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && npm run typecheck -w @browsernet/console",
     "test": "vitest run",
     "check": "npm run typecheck && npm test",
-    "check:postgres": "tsx apps/api/test/check-postgres.ts"
+    "check:postgres": "tsx apps/api/test/check-postgres.ts",
+    "check:programs": "tsx packages/programs/test/real-programs.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -37,6 +38,7 @@
     "@electric-sql/pglite": "^0.6.4",
     "@fastify/formbody": "^9.0.2",
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "esbuild": "^0.28.2",
     "fastify": "^5.12.10",
     "next": "^16.5.3",
     "pg": "^8.23.1",

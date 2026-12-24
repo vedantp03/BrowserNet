@@ -61,7 +61,7 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     account: STORE_ACCOUNTS.connected,
     agents: makeAgents(),
     texts: { messages: [], working: false, answeredBy: null, phone: null },
-    helpers: { chosen: null, available: [{ id: "claude-code", name: "Claude Code", problem: null }] },
+    helpers: { chosen: null, available: [{ id: "claude-code", name: "Claude Code", kind: "program", problem: null, isListening: true }] },
     connectRequests: makeConnectRequests(),
     find(id) {
       const purchase = lookup(id);
@@ -121,7 +121,7 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
       json(response, 200, { problem: null });
     } else if (path === "/v1/texts/helpers") {
       const { id } = post ? TextHelperChoiceSchema.parse(JSON.parse(body)) : { id: api.helpers.chosen };
-      if (api.helpers.available.every((option) => option.id !== id || option.problem === null)) api.helpers = { ...api.helpers, chosen: id };
+      if (id === null || api.helpers.available.some((option) => option.id === id && option.problem === null)) api.helpers = { ...api.helpers, chosen: id };
       json(response, 200, api.helpers);
     } else if (path === "/v1/agents" && !post) json(response, 200, api.mode === "empty" ? [] : api.agents);
     else if (path === "/v1/agents") {

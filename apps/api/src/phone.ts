@@ -1,7 +1,7 @@
 import type { PhoneAnswer, PhoneConnector, PhoneSetup, PhoneStatus } from "@browsernet/contracts";
 import { createPhotonService, hintAt, openPhoneLine, PhoneError, type PhoneLine, type PhoneSeat, type PhoneService, type PhotonOptions, readOwner, type TextShopper } from "@browsernet/texting";
 import { z } from "zod";
-import type { SecretFile } from "./secret-file.ts";
+import type { SecretFile } from "@browsernet/contracts/secret-file";
 
 export const PHOTON_TIMEOUT_MS = 15_000;
 

@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } f
 import type { Secret } from "@browsernet/contracts";
 import type { Database, Sql } from "@browsernet/core";
 import { z } from "zod";
-import type { SecretFile } from "./secret-file.ts";
+import type { SecretFile } from "@browsernet/contracts/secret-file";
 
 const KEY_BYTES = 32;
 const NONCE_BYTES = 12;

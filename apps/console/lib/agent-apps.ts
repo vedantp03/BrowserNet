@@ -20,6 +20,15 @@ export interface AgentApp {
 
 const NAME = "browsernet";
 
+/** What BrowserNet's own program can start for each text. */
+export const PROGRAMS = "Claude Code, Codex, OpenCode or OpenClaw";
+
+/** What the owner says to an agent that is connected and has to begin listening. */
+export const TELL_AGENT = "Answer my texts on BrowserNet";
+
+/** Gets the program for letting one's own agent answer texts, or its newest version, and starts it. */
+export const answerCommand = (mcpUrl: string): string => `curl -fsSL ${new URL("agent.mjs", mcpUrl).href} -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs`;
+
 const base64 = (value: unknown): string => Buffer.from(JSON.stringify(value), "utf8").toString("base64");
 
 /** Whether apps that run on somebody else's servers can reach this BrowserNet. */
@@ -53,9 +62,21 @@ const elsewhere = (mcpUrl: string, signIn: string): AgentApp[] => [
 ];
 
 /** How each app is connected, in the words and commands of its own documentation. */
-export function agentApps({ mcpUrl, stdio }: Pick<AppInfo, "mcpUrl" | "stdio">): AgentApp[] {
+export function agentApps({ mcpUrl, stdio, hasAccounts }: Pick<AppInfo, "mcpUrl" | "stdio" | "hasAccounts">): AgentApp[] {
   const signIn = "Your browser opens a BrowserNet page. Choose Connect there.";
+  const byText: AgentApp = {
+    id: "by-text",
+    name: "Your agent answers your texts",
+    hint: PROGRAMS,
+    steps: [
+      { text: "Let your agent answer your texts. Run this in a terminal on your computer, on a Mac or Linux with Node 22 or newer:", copy: answerCommand(mcpUrl) },
+      { text: signIn },
+      { text: "Text what you want. Your agent answers for as long as that terminal stays open. It gets BrowserNet’s tools and nothing else." },
+    ],
+  };
   const apps: AgentApp[] = [
+    // Where BrowserNet runs on the owner's own computer, it starts these itself.
+    ...(hasAccounts ? [byText] : []),
     ...(isOnInternet(mcpUrl) ? elsewhere(mcpUrl, signIn) : []),
     {
       id: "claude-code",

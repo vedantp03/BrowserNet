@@ -53,6 +53,7 @@ export const IdempotencyKeySchema = z
   .regex(/^[\x21-\x7e]{1,200}$/, "must be 1 to 200 visible ASCII characters, sent once");
 
 export const AgentParamsSchema = z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "is not an agent id") });
+export const TextTurnParamsSchema = z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "is not the id of a text") });
 export const ConnectParamsSchema = z.strictObject({ id: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, "is not a connect request id") });
 export const NewAgentBodySchema = z.strictObject({ name: AgentNameSchema });
 export const AgentListSchema = z.array(AgentConnectionSchema);

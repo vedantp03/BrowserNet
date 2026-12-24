@@ -406,10 +406,11 @@ export const makeAgents = (): AgentConnection[] => [
 ];
 
 export const makeConnectRequests = (): ConnectRequest[] => [
-  { id: "cr_new", appName: "Codex", returnsTo: "127.0.0.1:52001", local: true, expiresAt: AT, earlier: [] },
-  { id: "cr_local", appName: "Claude Code", returnsTo: "localhost:52000", local: true, expiresAt: AT, earlier: makeAgents().filter(({ id }) => id === "agt_old") },
-  { id: "cr_site", appName: "Claude Code \u202e<b>official</b>", returnsTo: "agents.example", local: false, expiresAt: AT, earlier: [] },
-  { id: "cr_posing", appName: "Claude Code", returnsTo: `${"a-long-name-that-hides-its-end.".repeat(7)}agents.example`, local: false, expiresAt: AT, earlier: makeAgents().filter(({ id }) => id === "agt_old") },
+  { id: "cr_new", appName: "Codex", returnsTo: "127.0.0.1:52001", local: true, expiresAt: AT, wantsTexts: false, earlier: [] },
+  { id: "cr_local", appName: "Claude Code", returnsTo: "localhost:52000", local: true, expiresAt: AT, wantsTexts: false, earlier: makeAgents().filter(({ id }) => id === "agt_old") },
+  { id: "cr_site", appName: "Claude Code \u202e<b>official</b>", returnsTo: "agents.example", local: false, expiresAt: AT, wantsTexts: false, earlier: [] },
+  { id: "cr_posing", appName: "Claude Code", returnsTo: `${"a-long-name-that-hides-its-end.".repeat(7)}agents.example`, local: false, expiresAt: AT, wantsTexts: false, earlier: makeAgents().filter(({ id }) => id === "agt_old") },
+  { id: "cr_texts", appName: "Codex, by text", returnsTo: "127.0.0.1:52003", local: true, expiresAt: AT, wantsTexts: true, earlier: [] },
 ];
 
 export const TEXTS: TextConversation = {

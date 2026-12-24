@@ -48,8 +48,8 @@ async function FirstSteps({ hasAgent, account, isPublic }: { hasAgent: boolean; 
           <p className="lead">Connect your shopping agent{hasAgent && " - done"}</p>
           {!hasAgent && (
             <>
-              <p>{isPublic ? "Claude, ChatGPT, Claude Code, Codex, Cursor or another one." : "Claude Code, Codex, Cursor or another one."} It finds things and asks for them, and can never approve a purchase.</p>
-              {!isPublic && <p className="only-touch">These run on a computer, so do this step there. You can sign in on both.</p>}
+              <p>{isPublic ? "Claude, ChatGPT, Claude Code, Codex, OpenCode, OpenClaw or another one." : "Claude Code, Codex, OpenCode, OpenClaw or another one."} It finds things and asks for them, and can never approve a purchase.</p>
+              <p className="only-touch">{isPublic ? "All but Claude and ChatGPT run on a computer, so do this step there for those." : "These run on a computer, so do this step there."} You can sign in on both.</p>
               <Link href="/connections#connect" className="button">
                 Choose your agent
               </Link>

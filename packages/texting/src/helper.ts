@@ -8,10 +8,20 @@ export interface TextHelper {
   answer(text: string, signal: AbortSignal): Promise<string>;
 }
 
-/** The message is a full sentence for the owner. */
+/** The message is a full sentence for the owner, or what the agent itself gave as the reason. */
 export class HelperError extends Error {
-  constructor(message: string) {
+  /** Whether the agent is not there at all. The owner hears that once, and not with every text. */
+  readonly isAway: boolean;
+  /** Whether these are the agent's words. It reads what stores write, so the owner has to see that BrowserNet did not say them. */
+  readonly isTheirs: boolean;
+  /** Whether the owner wants somebody else to answer now. They did that themselves, so nobody has to tell them. */
+  readonly isReplaced: boolean;
+
+  constructor(message: string, { isAway = false, isTheirs = false, isReplaced = false }: { isAway?: boolean; isTheirs?: boolean; isReplaced?: boolean } = {}) {
     super(message);
     this.name = "HelperError";
+    this.isAway = isAway;
+    this.isTheirs = isTheirs;
+    this.isReplaced = isReplaced;
   }
 }

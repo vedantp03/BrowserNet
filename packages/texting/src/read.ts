@@ -252,11 +252,24 @@ function readSearch(text: string, currency: string, asked: boolean, about: strin
   return { kind: "search", search: { query, ...prices } };
 }
 
-/** What BrowserNet acts on by itself even when the owner's agent answers everything else. Null for all but the plainest words. */
-export function readPlainWord(text: string): Exclude<Word, "options"> | null {
+const ANSWERS = setOf([...WORDS.yes, ...WORDS.no.filter((word) => !NOT_ONLY_NO.has(word)), ...WORDS.thanks, "sure please do"].join(" "));
+/** Whether there is a yes or a no in it, and nothing but answers and courtesies. */
+const isOnlyAnswers = (plain: string): boolean => {
+  const said = plain.match(/[\p{L}\p{N}']+|\p{Extended_Pictographic}/gu) ?? [];
+  return said.every((word) => ANSWERS.has(word)) && said.some((word) => ["yes", "no"].includes(meaningOf(word) ?? ""));
+};
+
+/**
+ * What BrowserNet acts on by itself even when the owner's agent answers everything else. Null for all but the
+ * plainest words, and "unclear" for a yes or a no that is not plain enough to act on.
+ */
+export function readPlainWord(text: string): Exclude<Word, "options"> | "unclear" | null {
   const plain = plainOf(text);
   const known = meaningOf(plain);
-  return known === undefined || known === "options" || NOT_ONLY_NO.has(withoutMarks(plain)) ? null : known;
+  if (known !== undefined) return known === "options" || NOT_ONLY_NO.has(withoutMarks(plain)) ? null : known;
+  if (isOnlyAnswers(plain)) return answerIn(plain) === "no" ? "no" : "unclear";
+  // Phone companies would have only the plain word. Whoever writes more around it means it no less.
+  return answerIn(plain) === "stop" ? "stop" : null;
 }
 
 /** Questions about why any of this is needed, and not about the item. */

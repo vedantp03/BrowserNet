@@ -96,6 +96,8 @@ export interface FrontDesk {
   receive(event: Extract<PhoneEvent, { kind: "text" | "undelivered" }>): Promise<void>;
   /** The answer to a text from a phone with an account, when it has to do with signing in. */
   aside(owner: string, text: string): string | null;
+  /** Whether a text holds a code that would let somebody in now. Nobody but the owner may get to see one. */
+  holdsCode(owner: string, text: string): boolean;
   /** Gives a place back when nobody has it and its time on the list is over. When this fails, it stays on the list. */
   giveBack(seatId: string): Promise<void>;
   close(): Promise<void>;
@@ -384,7 +386,8 @@ export function openFrontDesk({ people, service, hub, phoneOf, consoleUrl, maxCo
   }
 
   const holdsCode = (owner: string, text: string): boolean => {
-    const typed = text.replace(/[\s-]/g, "");
+    // However it is written, because whoever reads it would understand it too.
+    const typed = text.normalize("NFKC").replace(/\D/g, "");
     return waitingFor(owner).some(({ code }) => isLive(code) && typed.includes(code.digits));
   };
 
@@ -483,6 +486,8 @@ export function openFrontDesk({ people, service, hub, phoneOf, consoleUrl, maxCo
       Object.assign(attempt, { state: "code_sent", code, problem: null });
       return codeText(code.digits);
     },
+
+    holdsCode,
 
     giveBack: (seatId) => giveBack(seatId),
 

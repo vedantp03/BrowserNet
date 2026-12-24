@@ -12,6 +12,10 @@ import {
   type PurchaseState,
   type Receipt,
   ReceiptSchema,
+  type TextAnswer,
+  TextAnswerResultSchema,
+  type TextWait, type TextWaitResult,
+  TextWaitResultSchema,
 } from "@browsernet/contracts";
 import { z } from "zod";
 
@@ -53,6 +57,10 @@ export interface ApiClient {
   wait(id: string, whileIn: PurchaseState[], waitMs: number, signal: AbortSignal): Promise<Purchase>;
   receipt(id: string, signal: AbortSignal): Promise<Receipt>;
   cancel(id: string, signal: AbortSignal): Promise<Purchase>;
+  /** What the owner texts, for the one agent that they want to answer. */
+  nextText(wait: TextWait, signal: AbortSignal): Promise<TextWaitResult>;
+  /** False when nobody waits for the answer any more. */
+  answerText(id: string, answer: TextAnswer, signal: AbortSignal): Promise<boolean>;
 }
 
 /** The agent key goes to this address on every call, so it has to be this machine or an https origin. */
@@ -133,5 +141,7 @@ export function createApiClient(options: { apiUrl: string; agentKey: string }): 
       }),
     receipt: (id, signal) => call(ReceiptSchema, purchasePath(id, "/receipt"), { method: "GET", signal }),
     cancel: (id, signal) => call(PurchaseSchema, purchasePath(id, "/cancel"), { method: "POST", signal }),
+    nextText: (wait, signal) => call(TextWaitResultSchema, "/v1/texts/turns/next", { method: "POST", body: wait, signal, timeoutMs: wait.waitMs + REQUEST_TIMEOUT_MS }),
+    answerText: async (id, answer, signal) => (await call(TextAnswerResultSchema, `/v1/texts/turns/${encodeURIComponent(id)}/answer`, { method: "POST", body: answer, signal })).isDelivered,
   };
 }

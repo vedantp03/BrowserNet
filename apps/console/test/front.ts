@@ -14,6 +14,8 @@ export interface Front {
   url: string;
   /** For programs. Goes the same way as a browser, and checks the certificate. */
   fetch: (url: string | URL, init?: RequestInit) => Promise<Response>;
+  /** For programs that check it themselves. */
+  certificate: string;
   close(): Promise<void>;
 }
 
@@ -40,6 +42,7 @@ export async function startFront(gatePort: number): Promise<Front> {
 
   return {
     url: `https://${PUBLIC_NAME}:${port}`,
+    certificate: cert.toString(),
     async fetch(url, init) {
       // Reads every kind of header and body that a program can give.
       const asked = new Request(url, init);

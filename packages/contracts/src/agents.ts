@@ -37,6 +37,8 @@ export const ConnectRequestSchema = SignInOriginSchema.extend({
   id: z.string(),
   appName: z.string(),
   expiresAt: z.iso.datetime(),
+  /** Whether it also asks to answer the owner's texts, instead of whoever does now. */
+  wantsTexts: z.boolean(),
   /** Agents with the same app name, newest first. Reconnecting as one of them keeps its purchases. */
   earlier: z.array(AgentConnectionSchema),
 });

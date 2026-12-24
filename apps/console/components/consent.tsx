@@ -13,6 +13,8 @@ interface EarlierAgent {
   since: string;
   /** The app asks from somewhere this agent has never signed in from. */
   isNewPlace: boolean;
+  /** It gets the owner's texts now, and the app has not asked for those itself. */
+  answersTexts: boolean;
 }
 
 /** `appName` and the names of earlier agents are already cleaned. */
@@ -53,14 +55,14 @@ export function Consent({ request }: { request: { id: string; appName: string; e
             <input type="radio" name="agent" value="new" checked={choice === "new"} onChange={() => setChoice("new")} />
             <span>No, it is a new one</span>
           </label>
-          {earlier.map(({ id, name, since, isNewPlace }) => (
+          {earlier.map(({ id, name, since, isNewPlace, answersTexts }) => (
             <label key={id}>
               {/* Choosing this one brings up a warning, which needs the scripts. */}
               <input type="radio" name="agent" value={id} checked={choice === id} onChange={() => setChoice(id)} disabled={isNewPlace && !isReady} />
               <span>
                 Yes, it is {name}
                 <span className="note">
-                  {since}. This app would see everything that agent has asked for.
+                  {since}. This app would see everything that agent has asked for{answersTexts && ", and get what you text to BrowserNet"}.
                 </span>
               </span>
             </label>

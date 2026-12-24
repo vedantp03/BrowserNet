@@ -73,9 +73,11 @@ export const StateSchema = z.object({
   unanswered: z.array(z.object({ from: z.enum(["owner", "browsernet"]), text: z.string() })).default([]),
   /** What the agent hears along with the next text, because it is no reason to say something by itself. */
   notes: z.array(z.string()).default([]),
+  /** Whether the owner has heard that their agent is not there, since it last answered. */
+  awaySaid: z.string().nullable().default(null),
   /** The latest texts from the phone that were dealt with. The service may deliver one twice. */
   taken: z.array(z.string()).default([]),
 });
 export type State = z.infer<typeof StateSchema>;
 
-export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, linkUntil: null, connectedAt: null, connection: null, shopText: "", wanted: null, lastEndedAt: null, isAnswerDue: false, told: [], unanswered: [], notes: [], taken: [] };
+export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, linkUntil: null, connectedAt: null, connection: null, shopText: "", wanted: null, lastEndedAt: null, isAnswerDue: false, told: [], unanswered: [], notes: [], awaySaid: null, taken: [] };

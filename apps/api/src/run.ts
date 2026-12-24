@@ -12,7 +12,7 @@ import { requireFree } from "./loopback.ts";
 import type { Bucket } from "./object-store.ts";
 import { openInBrowser, writeConsoleOpener } from "./open-console.ts";
 import type { PhoneFiles } from "./phone.ts";
-import { createSecretFile, type SecretFile } from "./secret-file.ts";
+import { createSecretFile, type SecretFile } from "@browsernet/contracts/secret-file";
 import { DEFAULT_API_PORT } from "./serve.ts";
 import { type SharedOptions, startShared } from "./shared.ts";
 import { type Stack, type StackOptions, startStack } from "./stack.ts";

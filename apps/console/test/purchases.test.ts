@@ -142,8 +142,11 @@ describe("a purchase that waits for the Shop account", () => {
   it("changes the pages that ask for the account once that is connected", () => {
     const list = [find("pur_hold")];
     expect(listVersion(list, STORE_ACCOUNTS.disconnected, [])).not.toBe(listVersion(list, STORE_ACCOUNTS.connected, []));
-    expect(textsVersion(TEXTS, STORE_ACCOUNTS.disconnected)).not.toBe(textsVersion(TEXTS, STORE_ACCOUNTS.connected));
-    expect(textsVersion(TEXTS, null)).toBe(textsVersion(TEXTS, null));
+    const helpers = { chosen: "agt_1", available: [{ id: "agt_1", name: "Codex", kind: "agent" as const, problem: null, isListening: true }] };
+    expect(textsVersion(TEXTS, STORE_ACCOUNTS.disconnected, helpers)).not.toBe(textsVersion(TEXTS, STORE_ACCOUNTS.connected, helpers));
+    expect(textsVersion(TEXTS, null, helpers)).toBe(textsVersion(TEXTS, null, structuredClone(helpers)));
+    // The page says when the agent that answers has gone away.
+    expect(textsVersion(TEXTS, null, { ...helpers, available: helpers.available.map((option) => ({ ...option, isListening: false })) })).not.toBe(textsVersion(TEXTS, null, helpers));
   });
 });
 

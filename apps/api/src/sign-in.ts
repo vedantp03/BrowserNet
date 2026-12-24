@@ -9,8 +9,13 @@ import { type AppClient, type AppClients, MAX_CLIENT_ID } from "./app-clients.ts
  * owner's browser here, and gets tokens once the owner has said yes in the BrowserNet console.
  */
 
-/** There is one permission: ask for purchases and follow them. Approving is never part of it. */
+/** What every agent may do: ask for purchases and follow them. Approving is never part of it. */
 export const SCOPE = "purchases";
+/**
+ * To read and answer the owner's texts as well. It is not among the scopes that apps can look up, because many
+ * of them ask for all that they find, and only one agent can answer.
+ */
+export const TEXTS_SCOPE = "texts";
 const REQUEST_TTL_MS = 10 * 60_000;
 const CODE_TTL_MS = 2 * 60_000;
 /** Of all owners together. The oldest that no owner has opened makes room for one more, because anybody can make them. */
@@ -83,6 +88,7 @@ interface Asked {
   redirectUri: string;
   challenge: string;
   state: string | undefined;
+  wantsTexts: boolean;
   issuer: string;
   expiresAt: number;
   /** An owner has it on their screen. */
@@ -148,12 +154,12 @@ export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }
     for (const map of [requests, codes]) for (const [id, { expiresAt }] of map) if (expiresAt <= now) map.delete(id);
   }
 
-  const answer = ({ accessToken, refreshToken, expiresInSeconds }: Tokens): Record<string, unknown> => ({
+  const answer = ({ accessToken, refreshToken, expiresInSeconds, forTexts }: Tokens): Record<string, unknown> => ({
     access_token: accessToken,
     token_type: "Bearer",
     expires_in: expiresInSeconds,
     refresh_token: refreshToken,
-    scope: SCOPE,
+    scope: forTexts ? `${SCOPE} ${TEXTS_SCOPE}` : SCOPE,
   });
 
   /** Tokens are for this BrowserNet only, under any of the names it has. */
@@ -228,7 +234,7 @@ export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }
       if (!client.redirectUris.some((registered) => matchesReturn(registered, redirectUri))) {
         throw new SignInError("invalid_request", "This app asked to return to an address that it did not register. BrowserNet has stopped the sign-in.");
       }
-      const { state, resource } = z.object({ state: z.string().optional().catch(undefined), resource: z.unknown().optional() }).parse(query);
+      const { state, resource, scope } = z.object({ state: z.string().optional().catch(undefined), scope: z.string().optional().catch(undefined), resource: z.unknown().optional() }).parse(query);
       // Said here and not at the app's address. Anybody can register an app, so a link to BrowserNet could lead people to any page without asking them.
       const details = AuthorizeDetailsSchema.safeParse(query);
       if (!details.success) throw new SignInError("invalid_request", "This app asked for a kind of sign-in that BrowserNet does not have. BrowserNet has stopped the sign-in.");
@@ -241,7 +247,7 @@ export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }
         if (oldest !== undefined) requests.delete(oldest);
       }
       const id = randomId();
-      requests.set(id, { client, redirectUri, challenge: details.data.code_challenge, state, issuer: origin, expiresAt: clock() + REQUEST_TTL_MS, isOpened: false });
+      requests.set(id, { client, redirectUri, challenge: details.data.code_challenge, state, wantsTexts: scope?.split(" ").includes(TEXTS_SCOPE) === true, issuer: origin, expiresAt: clock() + REQUEST_TTL_MS, isOpened: false });
       return `${consoleUrl}/connect/${id}`;
     },
 
@@ -276,7 +282,7 @@ export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }
         throw invalid;
       }
       // Used up by a wrong attempt as well, so that nobody can try again.
-      code.issued = fits ? code.agents.signIn(code.client, code.approval, { origin: describeReturn(code.redirectUri), at: code.approvedAt }) : Promise.resolve(null);
+      code.issued = fits ? code.agents.signIn(code.client, code.approval, { origin: describeReturn(code.redirectUri), at: code.approvedAt, wantsTexts: code.wantsTexts }) : Promise.resolve(null);
       const tokens = await code.issued;
       if (tokens === null) throw invalid;
       return answer(tokens);
@@ -293,8 +299,8 @@ export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }
       const asked = requests.get(id);
       if (asked === undefined) return null;
       asked.isOpened = true;
-      const { client, redirectUri, expiresAt } = asked;
-      return { id, appName: client.appName, ...describeReturn(redirectUri), expiresAt: new Date(expiresAt).toISOString(), earlier: agents.earlier(client.appName).slice(0, 5) };
+      const { client, redirectUri, wantsTexts, expiresAt } = asked;
+      return { id, appName: client.appName, ...describeReturn(redirectUri), expiresAt: new Date(expiresAt).toISOString(), wantsTexts, earlier: agents.earlier(client.appName).slice(0, 5) };
     },
 
     approve(id, approval, agents) {

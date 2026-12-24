@@ -55,10 +55,10 @@ const valuesOf = ({ rawHeaders }: Got, wanted: string): string[] => rawHeaders.f
 describe("the way in from the internet", () => {
   it("leads agents to the API and everybody else to the console", async () => {
     const { api, console, ask } = await open();
-    for (const path of ["/mcp", "/mcp?x=1", "/oauth/authorize?client_id=1", "/.well-known/oauth-protected-resource/mcp", "/.well-known/openid-configuration"]) expect((await ask(path)).body, path).toBe("api answers");
+    for (const path of ["/mcp", "/mcp?x=1", "/agent.mjs", "/oauth/authorize?client_id=1", "/.well-known/oauth-protected-resource/mcp", "/.well-known/openid-configuration"]) expect((await ask(path)).body, path).toBe("api answers");
     // The rest of the API is not reachable. The console has nothing under these names.
     for (const path of ["/", "/sign-in?next=%2Ftexts", "/v1/purchases", "/v1/invitations", "/mcpx", "/oauth", "//mcp", "/%6dcp"]) expect((await ask(path)).body, path).toBe("console answers");
-    expect(api.got.map(({ url }) => url)).toEqual(["/mcp", "/mcp?x=1", "/oauth/authorize?client_id=1", "/.well-known/oauth-protected-resource/mcp", "/.well-known/openid-configuration"]);
+    expect(api.got.map(({ url }) => url)).toEqual(["/mcp", "/mcp?x=1", "/agent.mjs", "/oauth/authorize?client_id=1", "/.well-known/oauth-protected-resource/mcp", "/.well-known/openid-configuration"]);
     expect(console.got[1]?.url).toBe("/sign-in?next=%2Ftexts");
   });
 
@@ -196,19 +196,44 @@ describe("how much one visitor can do", () => {
   it("ends for the day when all of them together have used up what it may send", async () => {
     let now = Date.UTC(2026, 11, 24, 23, 59);
     const said: string[] = [];
-    const { api, console, ask } = await open({ clock: () => now, maxDailyBytes: 5_000, say: (message) => void said.push(message) });
+    const { api, console, ask } = await open({ clock: () => now, maxDailyBytes: 20_000, say: (message) => void said.push(message) });
     const from = (visitor: number, path = "/") => ask(path, { headers: { "fly-client-ip": `203.0.113.${visitor}` } });
     // Each of them costs a little more than 1,000 bytes.
-    for (let visitor = 1; visitor <= 4; visitor += 1) expect((await from(visitor)).status).toBe(200);
+    for (let visitor = 101; visitor <= 119; visitor += 1) expect((await from(visitor)).status).toBe(200);
     const refused = await from(5);
     expect([refused.status, refused.headers["retry-after"]]).toEqual([503, "60"]);
     expect((await from(6, "/mcp")).status).toBe(503);
     expect(said).toEqual([expect.stringContaining("closed until midnight UTC")]);
     // Whoever watches over the server must not take it for broken and start it anew.
     expect((await from(7, "/healthz")).status).toBe(200);
-    expect([console.got.length, api.got.length]).toEqual([4, 0]);
+    expect([console.got.length, api.got.length]).toEqual([19, 0]);
     now += 60_000;
     expect((await from(5)).status).toBe(200);
+  });
+
+  it("gives nobody more than a tenth of that, and takes nothing from the others", async () => {
+    let now = Date.UTC(2026, 11, 24, 23, 59);
+    const { ask } = await open({ clock: () => now, maxDailyBytes: 50_000, say: () => undefined });
+    const from = async (visitor: string, path = "/", key?: string) => (await ask(path, { headers: { "fly-client-ip": visitor, ...(key !== undefined && { authorization: `Bearer ${key}` }) } })).status;
+    for (let i = 0; i < 4; i += 1) expect(await from("203.0.113.1")).toBe(200);
+    expect(await from("203.0.113.1")).toBe(429);
+    expect(await from("203.0.113.2")).toBe(200);
+    // An agent whose key was good has a share of its own, wherever it speaks from.
+    expect(await from("203.0.113.3", "/mcp", "bn_access_ann0_one")).toBe(200);
+    for (let i = 0; i < 4; i += 1) expect(await from("203.0.113.1", "/mcp", "bn_access_ann0_one")).toBe(200);
+    expect(await from("203.0.113.4", "/mcp", "bn_access_ann0_one")).toBe(429);
+    now += 60_000;
+    expect(await from("203.0.113.1")).toBe(200);
+  });
+
+  it("ends a connection on which nothing moves any more", async () => {
+    const { gate, console } = await open({ idleMs: 200 });
+    console.state.isSilent = true;
+    const socket = connect(gate.port, "127.0.0.1");
+    onTestFinished(() => void socket.destroy());
+    socket.write(`GET / HTTP/1.1\r\nHost: ${HOST}\r\nFly-Client-IP: 203.0.113.7\r\n\r\n`);
+    await once(socket.resume(), "close");
+    await until(() => expect(console.gone).toEqual(["/"]));
   });
 
   it("holds for forms that are sent to other pages too, but not for agents", async () => {
@@ -218,6 +243,13 @@ describe("how much one visitor can do", () => {
     expect(await post("/texts")).toBe(429);
     expect(await post("/mcp")).toBe(200);
     expect(await post("/sign-in")).toBe(200);
+  });
+
+  it("is low for the program that people download, because that is big", async () => {
+    const { ask } = await open({ clock: () => 0 });
+    for (let i = 0; i < LIMITS.program.atOnce; i += 1) expect((await ask("/agent.mjs")).status).toBe(200);
+    expect((await ask("/agent.mjs")).status).toBe(429);
+    expect((await ask("/mcp", { method: "POST", body: "{}" })).status).toBe(200);
   });
 
   it("counts all agents of one person together", async () => {

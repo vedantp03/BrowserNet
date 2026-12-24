@@ -170,6 +170,20 @@ describe.skipIf(POSTGRES_URL === undefined)("a database for one BrowserNet alone
     expect(await database.query("SELECT n FROM notes")).toEqual([{ n: 1 }]);
   });
 
+  it("gives up when somebody else keeps the lock, also before that one has begun its turn", async () => {
+    const { open, lockHolders, cutOff, url } = await server();
+    const first = await open();
+    const other = new pg.Client({ connectionString: url });
+    onTestFinished(() => other.end());
+    await other.connect();
+    const taken = other.query("SELECT pg_advisory_lock(4200, 1)");
+    const [mine] = await lockHolders();
+    await cutOff(mine);
+    await taken;
+    await first.lost;
+    await expect(first.database.query("SELECT 1")).rejects.toThrow("Another BrowserNet uses this database now");
+  });
+
   it("does not come back after somebody else was there, even when they have gone again", async () => {
     const { open, lockHolders, cutOff, admin, url } = await server();
     const first = await open();
@@ -218,6 +232,8 @@ describe.skipIf(POSTGRES_URL === undefined)("a database for one BrowserNet alone
     const [mine] = await lockHolders();
     await cutOff(mine);
     await taken;
+    // As a second one does next. Until then a statement may still go through, and the second one waits for its end.
+    await other.query("UPDATE browsernet_lock.turns SET turn = turn + 1");
     await expect(first.database.query("INSERT INTO notes VALUES (1)")).rejects.toThrow("Another BrowserNet uses this database now");
     await first.lost;
     await expect(first.database.transaction((sql) => sql.query("INSERT INTO notes VALUES (2)"))).rejects.toThrow("Another BrowserNet uses this database now");

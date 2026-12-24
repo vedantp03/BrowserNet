@@ -7,6 +7,7 @@ import { ProblemPage } from "@/components/problem.tsx";
 import { Sheet } from "@/components/sheet.tsx";
 import { TextHelperRow } from "@/components/text-helper.tsx";
 import { TextThread } from "@/components/text-thread.tsx";
+import { answerCommand } from "@/lib/agent-apps.ts";
 import { textsVersion } from "@/lib/purchases.ts";
 import { loadInfo, loadStoreAccount, loadTextHelpers, loadTexts } from "@/lib/server.ts";
 
@@ -16,13 +17,14 @@ export default async function TextsPage() {
   const [texts, info, account, helpers] = await Promise.all([loadTexts(), loadInfo(), loadStoreAccount(), loadTextHelpers()]);
   if (!texts.ok) return <ProblemPage problem={texts.problem} />;
   if (!info.ok) return <ProblemPage problem={info.problem} />;
-  const { canTextPhones, hasAccounts } = info.data;
+  if (!helpers.ok) return <ProblemPage problem={helpers.problem} />;
+  const { canTextPhones, hasAccounts, mcpUrl } = info.data;
   const { phone } = texts.data;
   const isOnPhone = phone !== null && phone.state !== "waiting";
   const needsShop = account.ok && account.data !== null && account.data.state !== "connected";
   return (
     <>
-      <LiveRefresh version={textsVersion(texts.data, account.ok ? account.data : null)} active source="/live?texts" />
+      <LiveRefresh version={textsVersion(texts.data, account.ok ? account.data : null, helpers.data)} active source="/live?texts" />
       <header className="page-head">
         <h1>Texts</h1>
         {texts.data.messages.length === 0 && <p className="lede">Text what you want. BrowserNet answers with one item and its full price. Nothing is bought without your YES.</p>}
@@ -37,7 +39,7 @@ export default async function TextsPage() {
       <p className="note">{!isOnPhone ? `This page stands in for your phone${canTextPhones ? " until you connect it below" : ""}.` : "The same conversation is on your phone. You can write in either place."}</p>
       <Sheet>
         <PhoneRow phone={phone} canConnect={canTextPhones} isAccount={hasAccounts} />
-        {helpers.ok && <TextHelperRow helpers={helpers.data} />}
+        <TextHelperRow helpers={helpers.data} command={hasAccounts ? answerCommand(mcpUrl) : null} />
       </Sheet>
     </>
   );

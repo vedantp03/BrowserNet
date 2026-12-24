@@ -21,6 +21,12 @@ const HEALTH_MS = 3_000;
 const CLOSE_GRACE_MS = 1_000;
 
 const DAY_MS = 24 * 60 * 60_000;
+/** Of what everybody may cause in a day. One visitor with a script would otherwise close BrowserNet for all others. */
+const SHARE_OF_ONE = 0.1;
+/** How many of them are counted by themselves. When there are more, whoever was counted first is counted anew. */
+const MAX_COUNTED = 10_000;
+/** Longer than any agent waits for a text, and than any store takes. */
+const IDLE_MS = 120_000;
 /** What a request costs apart from its content, roughly. */
 const OVERHEAD_BYTES = 1_000;
 
@@ -29,7 +35,7 @@ const FOR_NEIGHBOURS = /^(?:connection|keep-alive|proxy-.*|te|trailer|transfer-e
 /** What a visitor claims about the way it came, or what only Next's own parts tell each other. */
 const CLAIMS = /^(?:forwarded|via|x-real-ip|x-forwarded-.*|fly-.*|x-middleware-.*)$/;
 
-const FOR_AGENTS = /^\/(?:mcp$|oauth\/|\.well-known\/)/;
+const FOR_AGENTS = /^\/(?:mcp$|agent\.mjs$|oauth\/|\.well-known\/)/;
 const UNCHANGING = /^\/(?:_next\/static\/[\w./~-]+|icon\.svg)$/;
 const SIGN_IN = /^\/sign-in(?:\/|$)/;
 
@@ -58,6 +64,8 @@ export const LIMITS = {
   forms: { atOnce: 120, perMinute: 60 },
   /** Apps that introduce themselves or ask to be connected. */
   connect: { atOnce: 120, perMinute: 60 },
+  /** The program for people's own computers. It is bigger than any page, and strangers could use up the day's traffic with it. */
+  program: { atOnce: 20, perMinute: 5 },
 } satisfies Record<string, Limit>;
 
 export interface GateOptions {
@@ -73,6 +81,8 @@ export interface GateOptions {
   parts?: Record<string, () => boolean | Promise<boolean>>;
   /** What it may send in one day, in UTC. Whoever runs it pays for that, and strangers can cause it. Null for no limit. */
   maxDailyBytes?: number | null;
+  /** A connection on which nothing moves for this long is ended. */
+  idleMs?: number;
   clock?: () => number;
   /** Tells whoever runs it. */
   say?: (message: string) => void;
@@ -113,12 +123,14 @@ const countOf = (raw: string[], wanted: string): number => raw.filter((name, i) 
  * and this passes on what is for them: agents to `/mcp` and the sign-in for apps, everybody else to the
  * console. The rest of the API has no way in from outside.
  */
-export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, consolePort, visitorHeader, parts = {}, maxDailyBytes = null, clock = Date.now, say = console.log }: GateOptions): Promise<Gate> {
+export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, consolePort, visitorHeader, parts = {}, maxDailyBytes = null, idleMs = IDLE_MS, clock = Date.now, say = console.log }: GateOptions): Promise<Gate> {
   const { host: publicHost } = new URL(publicUrl);
   const limits = createLimits(LIMITS, clock);
   /** Fingerprints of their keys. */
   const knownAgents = new Set<string>();
   const sent = { day: 0, bytes: 0, isOver: false };
+  /** The same for each visitor or agent. */
+  const sentTo = new Map<string, number>();
   let status: { trouble: Promise<string[]>; at: number } | null = null;
   let isClosing = false;
 
@@ -134,10 +146,18 @@ export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, con
     incoming.resume();
   }
 
-  function count(bytes: number): void {
+  /** Whether this one may not have any more today. */
+  const hasHadItsShare = (whose: string): boolean => maxDailyBytes !== null && (sentTo.get(whose) ?? 0) > maxDailyBytes * SHARE_OF_ONE;
+
+  function count(bytes: number, whose: string): void {
     const day = Math.floor(clock() / DAY_MS);
-    if (day !== sent.day) Object.assign(sent, { day, bytes: 0, isOver: false });
+    if (day !== sent.day) {
+      Object.assign(sent, { day, bytes: 0, isOver: false });
+      sentTo.clear();
+    }
     sent.bytes += bytes;
+    if (!sentTo.has(whose) && sentTo.size >= MAX_COUNTED) for (const [first] of sentTo) if (sentTo.delete(first)) break;
+    sentTo.set(whose, (sentTo.get(whose) ?? 0) + bytes);
     if (sent.isOver || maxDailyBytes === null || sent.bytes <= maxDailyBytes) return;
     sent.isOver = true;
     say(`BrowserNet has sent ${Math.round(maxDailyBytes / 1_000_000)} MB today, which is all that BROWSERNET_MAX_DAILY_MB allows. Its pages and its way for agents are closed until midnight UTC. Texts still work.`);
@@ -189,18 +209,22 @@ export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, con
     // Each page has one spelling, or the limits below would not see which one is meant.
     if (!URL.canParse(`http://x${path}`) || new URL(`http://x${path}`).pathname !== path || (FOR_AGENTS.test(path) && path.includes("%"))) return refuse(incoming, response, 400, "INVALID_REQUEST", "This is no address of a page");
 
-    count(OVERHEAD_BYTES);
-    if (sent.isOver) return refuse(incoming, response, 503, "UNAVAILABLE", "BrowserNet has sent as much as it may today. Texts still work, and everything else does again tomorrow.", { "retry-after": String(Math.ceil((DAY_MS - (clock() % DAY_MS)) / 1_000)) });
-
     const claimed = visitorHeader === null ? incoming.socket.remoteAddress : headers[visitorHeader];
     const visitor = visitorOf(typeof claimed === "string" ? claimed : "");
     const reads = method === "GET" || method === "HEAD";
     const key = path === "/mcp" ? bearerOf(headers.authorization) : null;
     const agent = key === null ? null : createHash("sha256").update(key).digest("base64url");
-    const kind = UNCHANGING.test(path) ? "unchanging" : path === "/oauth/token" ? "renewing" : "all";
-    const special = path === "/oauth/register" || path === "/oauth/authorize" ? "connect" : reads || FOR_AGENTS.test(path) ? null : SIGN_IN.test(path) ? "signIn" : "forms";
     // A key that was good names whose it is, and all of their agents count together. Anybody can have a great many.
-    const wait = agent !== null && knownAgents.has(agent) ? limits.take("agent", personIn(key ?? "") ?? agent) : (limits.take(kind, visitor) ?? (special && limits.take(special, visitor)));
+    const known = agent !== null && knownAgents.has(agent) ? (personIn(key ?? "") ?? agent) : null;
+    const whose = known === null ? `visitor ${visitor}` : `agent ${known}`;
+    count(OVERHEAD_BYTES, whose);
+    const tomorrow = { "retry-after": String(Math.ceil((DAY_MS - (clock() % DAY_MS)) / 1_000)) };
+    if (sent.isOver) return refuse(incoming, response, 503, "UNAVAILABLE", "BrowserNet has sent as much as it may today. Texts still work, and everything else does again tomorrow.", tomorrow);
+    if (hasHadItsShare(whose)) return refuse(incoming, response, 429, "RATE_LIMITED", "BrowserNet has sent you as much as one visitor may get in a day. Texts still work, and everything else does again tomorrow.", tomorrow);
+
+    const kind = UNCHANGING.test(path) ? "unchanging" : path === "/oauth/token" ? "renewing" : "all";
+    const special = path === "/oauth/register" || path === "/oauth/authorize" ? "connect" : path === "/agent.mjs" ? "program" : reads || FOR_AGENTS.test(path) ? null : SIGN_IN.test(path) ? "signIn" : "forms";
+    const wait = known !== null ? limits.take("agent", known) : (limits.take(kind, visitor) ?? (special && limits.take(special, visitor)));
     if (wait !== null) return refuse(incoming, response, 429, "RATE_LIMITED", TOO_MUCH_AT_ONCE, { "retry-after": String(wait) });
 
     if (path === STATUS_PATH && reads) return void tellStatus(response);
@@ -209,7 +233,7 @@ export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, con
     if (Number(headers["content-length"] ?? 0) > MAX_BODY_BYTES) return tooLong();
     if (reads) {
       incoming.resume();
-      return passOn(incoming, response, null, agent);
+      return passOn(incoming, response, null, agent, whose);
     }
     // All of it first, so that nobody inside waits for a visitor that is slow.
     const chunks: Buffer[] = [];
@@ -220,7 +244,7 @@ export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, con
       chunks.length = 0;
       if (!response.headersSent) tooLong();
     });
-    incoming.on("end", () => size <= MAX_BODY_BYTES && passOn(incoming, response, Buffer.concat(chunks), agent));
+    incoming.on("end", () => size <= MAX_BODY_BYTES && passOn(incoming, response, Buffer.concat(chunks), agent, whose));
     incoming.on("error", () => response.destroy());
   }
 
@@ -233,7 +257,7 @@ export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, con
     if (oldest !== undefined && knownAgents.size > MAX_KNOWN_AGENTS) knownAgents.delete(oldest);
   }
 
-  function passOn(incoming: IncomingMessage, response: ServerResponse, body: Buffer | null, agent: string | null): void {
+  function passOn(incoming: IncomingMessage, response: ServerResponse, body: Buffer | null, agent: string | null, whose: string): void {
     // A new connection each time. One that is kept can end just when it is used again, and a form must not be sent twice.
     const outgoing = httpRequest({
       host: "127.0.0.1",
@@ -246,7 +270,7 @@ export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, con
     outgoing.on("response", (answer) => {
       if (agent !== null) meet(agent, answer.statusCode ?? 502);
       response.writeHead(answer.statusCode ?? 502, [...passedOn(answer.rawHeaders, () => false), "Strict-Transport-Security", "max-age=31536000", ...(isClosing ? ["Connection", "close"] : [])]);
-      answer.on("data", (chunk: Buffer) => count(chunk.length));
+      answer.on("data", (chunk: Buffer) => count(chunk.length, whose));
       pipeline(answer, response, () => undefined);
     });
     outgoing.on("error", () => {
@@ -259,6 +283,8 @@ export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, con
   }
 
   const server = createServer({ headersTimeout: 15_000, requestTimeout: 30_000, keepAliveTimeout: 65_000 }, handle);
+  // Whoever stops reading would otherwise keep a connection and what is meant for it for ever.
+  server.timeout = idleMs;
   await new Promise<void>((resolve, reject) => {
     server.once("error", (error) => reject("code" in error && error.code === "EADDRINUSE" ? new Error(`Another program already uses port ${port}. Set another one as BROWSERNET_PUBLIC_PORT`, { cause: error }) : error));
     server.listen({ port, host }, () => {

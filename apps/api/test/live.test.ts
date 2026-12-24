@@ -8,7 +8,7 @@ import { ADDRESS, FakeShop, KEY, STORE, TOKEN, VARIANT } from "../../../packages
 import { openAgentRegistry } from "../src/agents.ts";
 import { createCredentials } from "../src/credentials.ts";
 import { type LiveOptions, startLive } from "../src/index.ts";
-import { createSecretMemory } from "../src/secret-file.ts";
+import { createSecretMemory } from "@browsernet/contracts/secret-file";
 
 const request = { merchantId: STORE, sku: VARIANT, quantity: 1, maxTotal: 5_000, reason: "Cold feet" };
 

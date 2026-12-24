@@ -2,14 +2,15 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { type AgentConnection, AgentConnectionSchema, AgentNameSchema, type SignInOrigin } from "@browsernet/contracts";
 import { z } from "zod";
 import type { AppClient } from "./app-clients.ts";
-import type { SecretFile } from "./secret-file.ts";
+import type { SecretFile } from "@browsernet/contracts/secret-file";
 
 export const ACCESS_TTL_MS = 60 * 60_000;
 /** Counted from the last use, because every refresh hands out a new one. */
 const REFRESH_TTL_MS = 90 * 24 * 60 * 60_000;
 /**
- * A used refresh token still works for this long, until one that came from it has been used. Its answer may
- * have been lost, and one app can run in several windows that share a sign-in and refresh at the same moment.
+ * A used refresh token still works for this long, because one app can run in several windows that share a
+ * sign-in and refresh at the same moment. As long as nothing that came from it has been used, its answer may
+ * have been lost, for example by a computer that went to sleep, and it goes on working.
  */
 const REUSE_GRACE_MS = 60_000;
 const LAST_USED_STEP_MS = 60_000;
@@ -25,10 +26,12 @@ const SignInSchema = z.object({
   /** Also part of every refresh token, so that one that was used up long ago is still recognized. */
   id: z.string().min(16),
   clientId: z.string(),
-  access: z.array(z.object({ hash: HashSchema, expiresAt: TimeSchema })),
+  access: z.array(z.object({ hash: HashSchema, expiresAt: TimeSchema, /** The refresh token it was exchanged for. */ parent: HashSchema.nullable().default(null) })),
   refresh: z.array(z.object({ hash: HashSchema, expiresAt: TimeSchema, /** The token it was exchanged for. */ parent: HashSchema.nullable() })),
-  /** Refresh tokens that were used just now. */
-  used: z.array(z.object({ hash: HashSchema, at: TimeSchema })),
+  /** Refresh tokens that were used, for as long as they still work. */
+  used: z.array(z.object({ hash: HashSchema, at: TimeSchema, /** Whether the app has used what it got for it. */ isReceived: z.boolean().default(true) })),
+  /** Whether it was allowed to answer the owner's texts. */
+  forTexts: z.boolean().default(false),
 });
 type SignInRecord = z.infer<typeof SignInSchema>;
 
@@ -58,6 +61,8 @@ export interface Tokens {
   accessToken: string;
   refreshToken: string;
   expiresInSeconds: number;
+  /** Whether the owner has let it answer their texts. */
+  forTexts: boolean;
 }
 
 /** Who may shop for the owner. Keys and tokens are only kept as hashes. */
@@ -82,7 +87,7 @@ export interface AgentRegistry {
    * Tokens for a new agent, or for an earlier one that signs in again. Null when that one is gone, or was
    * disconnected after the owner had said yes.
    */
-  signIn(client: AppClient, agent: { name: string } | { agentId: string }, approved: { origin: SignInOrigin; at: number }): Promise<Tokens | null>;
+  signIn(client: AppClient, agent: { name: string } | { agentId: string }, approved: { origin: SignInOrigin; at: number; wantsTexts: boolean }): Promise<Tokens | null>;
   /** Null when the refresh token is not valid for this app. */
   refresh(clientId: string, refreshToken: string): Promise<Tokens | null>;
   /** Ends the sign-in that this token belongs to. */
@@ -96,17 +101,20 @@ export interface AgentRegistryOptions {
   file: SecretFile;
   /** Part of every key and token, for finding this registry among those of other people. Letters and digits. */
   personId?: string;
-  /** Called when an agent has signed in, for the first time or again. */
-  onSignIn?: (agent: AgentConnection) => void;
-  /** Called when an agent has lost its last way in, whoever ended that. The change is saved before, and is only reported as done after. */
-  onDisconnect?: (agent: AgentConnection) => Promise<void>;
+  /** Called when an agent has signed in, for the first time or again, and with what the owner has allowed it. */
+  onSignIn?: (agent: AgentConnection, allowed: { wantsTexts: boolean }) => Promise<void>;
+  /**
+   * Called when an agent has lost its last way in, whoever ended that. The change is saved before, and is only
+   * reported as done after. `isUnexpected` when it was not the owner who wanted that.
+   */
+  onDisconnect?: (agent: AgentConnection, how: { isUnexpected: boolean }) => Promise<void>;
   clock?: () => number;
 }
 
 /** Whose registry a key or token is from. It says nothing about whether that knows it. */
 export const personIn = (credential: string): string | null => /^bn_(?:agent|access|refresh)_([a-z0-9]+)_/.exec(credential)?.[1] ?? null;
 
-export async function openAgentRegistry({ file, personId, onSignIn = () => undefined, onDisconnect = async () => undefined, clock = Date.now }: AgentRegistryOptions): Promise<AgentRegistry> {
+export async function openAgentRegistry({ file, personId, onSignIn = async () => undefined, onDisconnect = async () => undefined, clock = Date.now }: AgentRegistryOptions): Promise<AgentRegistry> {
   const newSecret = (kind: "agent" | "access" | "refresh"): string => `bn_${kind}_${personId === undefined ? "" : `${personId}_`}${randomBytes(32).toString("base64url")}`;
   const saved = await file.load();
   const parsed = StateSchema.safeParse(saved ?? (saved === null ? { agents: [] } : undefined));
@@ -115,7 +123,7 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
   const state = parsed.data;
 
   /** Hash of a key or access token -> its agent. Secrets are random, so looking a hash up gives nothing away. */
-  let index = new Map<string, { agent: Agent; until: number }>();
+  let index = new Map<string, { agent: Agent; until: number; used: SignInRecord["used"][number] | null }>();
   const iso = (ms: number): string => new Date(ms).toISOString();
   const isOver = ({ expiresAt }: { expiresAt: string }): boolean => Date.parse(expiresAt) <= clock();
 
@@ -127,7 +135,7 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
       for (const signIn of agent.signIns) {
         signIn.refresh = signIn.refresh.filter((token) => !isOver(token)).slice(-MAX_TOKENS_PER_SIGN_IN);
         signIn.access = signIn.access.filter((token) => !isOver(token)).slice(-MAX_TOKENS_PER_SIGN_IN);
-        signIn.used = signIn.used.filter(({ at }) => clock() - Date.parse(at) <= REUSE_GRACE_MS).slice(-MAX_TOKENS_PER_SIGN_IN);
+        signIn.used = signIn.used.filter(({ at, isReceived }) => clock() - Date.parse(at) <= (isReceived ? REUSE_GRACE_MS : REFRESH_TTL_MS)).slice(-MAX_TOKENS_PER_SIGN_IN);
       }
       const open = agent.signIns.filter(({ refresh }) => refresh.length > 0);
       agent.signIns = open.toSorted((a, b) => lastUse(a) - lastUse(b)).slice(-MAX_SIGN_INS_PER_AGENT);
@@ -139,13 +147,17 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
     index = new Map();
     for (const agent of state.agents) {
       if (agent.disconnectedAt !== null) continue;
-      if (agent.keyHash !== null) index.set(agent.keyHash, { agent, until: Number.POSITIVE_INFINITY });
-      for (const { hash, expiresAt } of agent.signIns.flatMap(({ access }) => access)) index.set(hash, { agent, until: Date.parse(expiresAt) });
+      if (agent.keyHash !== null) index.set(agent.keyHash, { agent, until: Number.POSITIVE_INFINITY, used: null });
+      for (const { access, used } of agent.signIns) {
+        for (const { hash, expiresAt, parent } of access) index.set(hash, { agent, until: Date.parse(expiresAt), used: used.find((token) => token.hash === parent) ?? null });
+      }
     }
   }
   tidy();
   reindex();
 
+  /** Agents whose sign-in ended because somebody else may have had it. */
+  const compromised = new Set<string>();
   /** Agents whose end has not been reported. */
   const watched = new Set<string>();
   function watch(): void {
@@ -161,7 +173,8 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
     for (const agent of state.agents) {
       if (agent.disconnectedAt === null || !watched.delete(agent.id)) continue;
       try {
-        await onDisconnect(shown(agent));
+        await onDisconnect(shown(agent), { isUnexpected: compromised.has(agent.id) });
+        compromised.delete(agent.id);
       } catch (error) {
         // The next change reports it again, such as a second click on "Disconnect".
         watched.add(agent.id);
@@ -186,9 +199,9 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
     const now = clock();
     const accessToken = newSecret("access");
     const refreshToken = `${newSecret("refresh")}.${signIn.id}`;
-    signIn.access.push({ hash: hashOf(accessToken), expiresAt: iso(now + ACCESS_TTL_MS) });
+    signIn.access.push({ hash: hashOf(accessToken), expiresAt: iso(now + ACCESS_TTL_MS), parent });
     signIn.refresh.push({ hash: hashOf(refreshToken), expiresAt: iso(now + REFRESH_TTL_MS), parent });
-    return { agentId: agent.id, accessToken, refreshToken, expiresInSeconds: ACCESS_TTL_MS / 1_000 };
+    return { agentId: agent.id, accessToken, refreshToken, expiresInSeconds: ACCESS_TTL_MS / 1_000, forTexts: signIn.forTexts };
   }
 
   function findSignIn(matches: (signIn: SignInRecord) => boolean): { agent: Agent; signIn: SignInRecord } | null {
@@ -208,8 +221,10 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
       const now = clock();
       const entry = index.get(hashOf(credential));
       if (entry === undefined || entry.until <= now) return null;
-      const { agent } = entry;
-      if (agent.lastUsedAt === null || now - Date.parse(agent.lastUsedAt) >= LAST_USED_STEP_MS) {
+      const { agent, used } = entry;
+      const isNews = used !== null && !used.isReceived;
+      if (isNews) used.isReceived = true;
+      if (isNews || agent.lastUsedAt === null || now - Date.parse(agent.lastUsedAt) >= LAST_USED_STEP_MS) {
         agent.lastUsedAt = iso(now);
         // Only shown to the owner. The next save repeats it if this one fails.
         file.save(state).catch(() => undefined);
@@ -249,7 +264,7 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
 
     earlier: (appName) => newestFirst(state.agents.filter((agent) => agent.via === "sign_in" && agent.appName === appName)),
 
-    async signIn(client, wanted, { origin, at }) {
+    async signIn(client, wanted, { origin, at, wantsTexts }) {
       let agent: Agent | undefined;
       if ("name" in wanted) agent = addAgent({ name: AgentNameSchema.parse(wanted.name), via: "sign_in", appName: client.appName });
       else {
@@ -257,12 +272,14 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
         if (agent === undefined || (agent.disconnectedAt !== null && Date.parse(agent.disconnectedAt) >= at)) return null;
         agent.disconnectedAt = null;
       }
-      const signIn: SignInRecord = { id: randomUUID(), clientId: client.id, access: [], refresh: [], used: [] };
+      // On two computers at once, they would take the texts from each other. The one that the owner has allowed last gets them.
+      if (wantsTexts) agent.signIns = agent.signIns.filter(({ forTexts }) => !forTexts);
+      const signIn: SignInRecord = { id: randomUUID(), clientId: client.id, access: [], refresh: [], used: [], forTexts: wantsTexts };
       agent.signIns.push(signIn);
       agent.origins = [{ ...origin, at: iso(clock()) }, ...agent.origins].slice(0, MAX_ORIGINS_SHOWN);
       const tokens = issue(agent, signIn, null);
       await commit();
-      onSignIn(shown(agent));
+      await onSignIn(shown(agent), { wantsTexts });
       return tokens;
     },
 
@@ -273,16 +290,20 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
       if (found === null || found.signIn.clientId !== clientId) return null;
       const { agent, signIn } = found;
       const current = signIn.refresh.find((token) => token.hash === hash);
-      if (current === undefined && !signIn.used.some((token) => token.hash === hash)) {
+      const used = signIn.used.find((token) => token.hash === hash);
+      if (current === undefined && used === undefined) {
         // It was used up before, so somebody has a copy, and nobody can tell who of the two is the app.
+        compromised.add(agent.id);
         end(agent, signIn);
         await commit();
         return null;
       }
       if (current !== undefined) {
         signIn.refresh = signIn.refresh.filter((token) => token !== current);
-        signIn.used = [...signIn.used.filter((token) => token.hash !== current.parent), { hash, at: iso(clock()) }];
+        signIn.used = [...signIn.used.filter((token) => token.hash !== current.parent), { hash, at: iso(clock()), isReceived: false }];
       }
+      // The other windows of an app that comes back after hours are as late as the first one.
+      if (used !== undefined && clock() - Date.parse(used.at) > REUSE_GRACE_MS) used.at = iso(clock());
       const tokens = issue(agent, signIn, hash);
       await commit();
       return tokens;

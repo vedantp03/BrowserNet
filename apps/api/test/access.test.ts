@@ -41,6 +41,8 @@ const ROUTES: Route[] = [
   { method: "POST", pattern: "/v1/texts", path: "/v1/texts", agent: 403, owner: 202, body: { text: "YES", seen: null } },
   { method: "GET", pattern: "/v1/texts/helpers", path: "/v1/texts/helpers", agent: 403, owner: 200 },
   { method: "POST", pattern: "/v1/texts/helpers", path: "/v1/texts/helpers", agent: 403, owner: 200, body: { id: "claude-code" } },
+  { method: "POST", pattern: "/v1/texts/turns/next", path: "/v1/texts/turns/next", agent: 200, owner: 403, body: { waitMs: 0 } },
+  { method: "POST", pattern: "/v1/texts/turns/:id/answer", path: "/v1/texts/turns/text_1/answer", agent: 200, owner: 403, body: { text: "Here.", isProblem: false } },
   { method: "POST", pattern: "/v1/texts/phone", path: "/v1/texts/phone", agent: 403, owner: 200, body: { owner: "+14155550100" } },
   { method: "POST", pattern: "/v1/texts/phone/disconnect", path: "/v1/texts/phone/disconnect", agent: 403, owner: 200 },
   { method: "GET", pattern: "/v1/app", path: "/v1/app", agent: 403, owner: 200, ownWork: true },
@@ -55,6 +57,7 @@ const ROUTES: Route[] = [
 /** The sign-in for agent apps has no credential yet. connect.test.ts covers what it lets through, and /mcp. */
 const OPEN_ROUTES = [
   "GET /healthz",
+  "GET /agent.mjs",
   "GET /.well-known/oauth-protected-resource",
   "GET /.well-known/oauth-protected-resource/mcp",
   "GET /.well-known/oauth-authorization-server",
