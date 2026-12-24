@@ -38,7 +38,7 @@ function account(secrets: SecretStore = signedIn()): ShopAccount {
 }
 
 function route(secrets?: SecretStore) {
-  return createShopRoute({ client: client(), account: account(secrets), country: "US", clock: () => now });
+  return createShopRoute({ client: client(), account: account(secrets), country: "US", clock: () => now, secondLookMs: 1 });
 }
 
 function context(changes: Partial<RouteContext> = {}): RouteContext & { notes: unknown[] } {
@@ -333,6 +333,38 @@ describe("quoting", () => {
   it("does not call it an open question that agents may not spend the owner's money", async () => {
     shop.change = (checkout) => ({ ...checkout, status: "requires_escalation", messages: [{ type: "error", code: "payments_spend_permission_not_covered", severity: "requires_buyer_review" }] });
     expect(quotedOf(await route().quote(context())).cautions).toEqual([]);
+  });
+
+  it.each(["payments_spend_permission_unavailable", "something_new"])("goes on when a store has trouble for a moment and calls it %s", async (code) => {
+    shop.change = (checkout) => (shop.calls("get_checkout").length > 0 ? checkout : { ...checkout, status: "incomplete", messages: [{ type: "error", code, content: "This couldn't be checked. Try again later.", severity: "recoverable" }] });
+    const ctx = context();
+    expect(quotedOf(await route().quote(ctx)).quote.totals.total).toBeGreaterThan(0);
+    // It is not shown to the owner, so the log has to say what the store called it.
+    expect(ctx.notes).toContainEqual({ type: "shop.checkout_opened", data: { status: "incomplete", problems: code } });
+  });
+
+  it("keeps what is no code out of the log", async () => {
+    const problem = { type: "error", severity: "recoverable" };
+    shop.change = (checkout) => ({ ...checkout, status: "incomplete", messages: [{ ...problem, code: "see https://shop.example/cart/c/abc?key=1" }, problem, ...Array.from({ length: 9 }, () => ({ ...problem, code: "x" }))] });
+    const ctx = context();
+    expect(await route().quote(ctx)).toEqual(failure("MERCHANT_ERROR"));
+    expect(ctx.notes).toContainEqual({ type: "shop.checkout_read_again", data: { status: "incomplete", problems: "unnamed, unnamed, x, x, x" } });
+  });
+
+  it("does not mind for how long Shop cannot say what agents may spend, because the owner pays", async () => {
+    shop.change = (checkout) => ({ ...checkout, status: "incomplete", messages: [{ type: "error", code: "payments_spend_permission_unavailable", content: "Try again later.", severity: "recoverable" }] });
+    const adapter = route();
+    const { quote, routeState } = quotedOf(await adapter.quote(context()));
+    expect(await adapter.execute(context(), quote, routeState, hooks())).toMatchObject({ kind: "handoff" });
+  });
+
+  it("looks twice before it drops what the owner has approved", async () => {
+    const adapter = route();
+    const { quote, routeState } = quotedOf(await adapter.quote(context()));
+    let looks = 0;
+    shop.change = (checkout) => ((looks += 1) > 1 ? checkout : { ...checkout, status: "incomplete", messages: [{ type: "error", code: "something_new", severity: "recoverable" }] });
+    expect(await adapter.execute(context(), quote, routeState, hooks())).toMatchObject({ kind: "handoff" });
+    expect(looks).toBe(2);
   });
 
   it("picks the cheapest delivery only when the store picked none", async () => {

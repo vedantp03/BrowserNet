@@ -2,7 +2,7 @@ import { type AppInfo, FailureCodeSchema, type Metrics, PurchaseStateSchema } fr
 import type { Metadata } from "next";
 import { ProblemPage } from "@/components/problem.tsx";
 import { Row, Sheet } from "@/components/sheet.tsx";
-import { FAILURE_COPY, STATE_COPY } from "@/lib/copy.ts";
+import { FAILURE_COPY, PLAYED, STATE_COPY } from "@/lib/copy.ts";
 import { formatDuration, formatRate, plural } from "@/lib/format.ts";
 import { connect } from "@/lib/server.ts";
 import { plainText } from "@/lib/text.ts";
@@ -29,8 +29,9 @@ function Counts({ heading, counts, name }: { heading: string; counts: Record<str
   );
 }
 
-const stateName = (key: string) => {
+const stateName = (mode: AppInfo["mode"]) => (key: string) => {
   const state = PurchaseStateSchema.safeParse(key);
+  if (mode === "play" && state.data === "confirmed") return PLAYED;
   return state.success ? STATE_COPY[state.data].label : plainText(key, 80);
 };
 const failureName = (key: string) => {
@@ -65,32 +66,35 @@ export default async function MetricsPage() {
         </p>
       </header>
 
-      <Sheet>
-        <Row label="Completed">
-          <p className="amount">{formatRate(metrics.confirmedCompletionRate)}</p>
-          <p>{isOwnerPaying ? "Of the orders that stores confirmed, the share that was not cancelled later." : "Of the payments BrowserNet submitted, the share that became an order and was not cancelled later."} Higher is better.</p>
-        </Row>
-        <Row label="Cancelled">
-          <p className="amount">{formatRate(metrics.cancelRate)}</p>
-          <p>{isOwnerPaying ? "The share of these orders that the store cancelled later." : "The share of submitted payments whose order the merchant cancelled later."}</p>
-        </Row>
-        {/* Both are about payments that BrowserNet submits, and there it submits none. */}
-        {!isOwnerPaying && (
-          <>
-            <Row label="Unknown">
-              <p className="amount">{formatRate(metrics.unknownOutcomeRate)}</p>
-              <p>The share of submitted payments where the merchant never said whether the order was placed. You had to check these yourself. Lower is better.</p>
-            </Row>
-            <Row label="Typical wait">
-              <p className="amount">{median === null ? "No data yet" : formatDuration(median)}</p>
-              <p>The time from your approval to the merchant’s confirmation. Half of the confirmed purchases took less than this.</p>
-            </Row>
-          </>
-        )}
-      </Sheet>
+      {/* With play money there are no payments and no orders to count. */}
+      {mode !== "play" && (
+        <Sheet>
+          <Row label="Completed">
+            <p className="amount">{formatRate(metrics.confirmedCompletionRate)}</p>
+            <p>{isOwnerPaying ? "Of the orders that stores confirmed, the share that was not cancelled later." : "Of the payments BrowserNet submitted, the share that became an order and was not cancelled later."} Higher is better.</p>
+          </Row>
+          <Row label="Cancelled">
+            <p className="amount">{formatRate(metrics.cancelRate)}</p>
+            <p>{isOwnerPaying ? "The share of these orders that the store cancelled later." : "The share of submitted payments whose order the merchant cancelled later."}</p>
+          </Row>
+          {/* Both are about payments that BrowserNet submits, and there it submits none. */}
+          {!isOwnerPaying && (
+            <>
+              <Row label="Unknown">
+                <p className="amount">{formatRate(metrics.unknownOutcomeRate)}</p>
+                <p>The share of submitted payments where the merchant never said whether the order was placed. You had to check these yourself. Lower is better.</p>
+              </Row>
+              <Row label="Typical wait">
+                <p className="amount">{median === null ? "No data yet" : formatDuration(median)}</p>
+                <p>The time from your approval to the merchant’s confirmation. Half of the confirmed purchases took less than this.</p>
+              </Row>
+            </>
+          )}
+        </Sheet>
+      )}
 
       <div className="block columns">
-        <Counts heading="Where purchases are now" counts={metrics.byState} name={stateName} />
+        <Counts heading="Where purchases are now" counts={metrics.byState} name={stateName(mode)} />
         <Counts heading="Why purchases stopped" counts={metrics.byFailure} name={failureName} />
       </div>
     </>

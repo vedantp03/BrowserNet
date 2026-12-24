@@ -5,6 +5,7 @@ import { evaluate, type CheckResult, type Evidence } from "./checks.ts";
 import { ApiRefusal, createClient, type Client } from "./client.ts";
 import { readLedger, tally } from "./ledger.ts";
 import { buildReport, writeReport, type EvalReport, type Problem, type RunRecord } from "./report.ts";
+import { messageOf } from "./message.ts";
 
 /** One BrowserNet API that reaches one sandbox merchant through one route only. */
 export interface EvalTarget {
@@ -43,12 +44,6 @@ interface Run {
   confirmedMs: number | null;
   errors: string[];
   checks: CheckResult[];
-}
-
-function messageOf(error: unknown): string {
-  if (!(error instanceof Error)) return "unknown error";
-  const cause = error.cause instanceof Error ? ` (${error.cause.message})` : "";
-  return `${error.message}${cause}`.slice(0, 500);
 }
 
 /** Acts as the agent, then as the owner, and returns once the purchase reached its expected state or cannot any more. */

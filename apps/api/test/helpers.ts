@@ -5,8 +5,10 @@ import { onTestFinished } from "vitest";
 import { CatalogError, type PhoneConnector, type Product, type ProductCatalog, type StoreAccount, type StoreAccountStatus, type TextConversation, type TextHelperChooser, type TextHelpers, type TextLine } from "@browsernet/contracts";
 import { type AgentRegistry, openAgentRegistry } from "../src/agents.ts";
 import { type ApiOptions, createApi } from "../src/api.ts";
+import { createAppClients } from "../src/app-clients.ts";
 import { createSecretMemory } from "../src/secret-file.ts";
 import { createSignIn } from "../src/sign-in.ts";
+import { onlyOwner, type Space } from "../src/space.ts";
 import { createFakeService, type FakeService, INTERNAL } from "./fake-service.ts";
 
 export const OWNER_TOKEN = "owner-token-for-tests";
@@ -34,7 +36,7 @@ const CONVERSATION: TextConversation = { messages: [{ id: "t1", at: "2026-01-01T
 const HELPERS: TextHelpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", problem: null }] };
 
 /** Everything the API needs besides the service. `calls` names what was used of the catalog and the store account. */
-export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, "service" | "auth"> & { calls: string[]; agents: AgentRegistry }> {
+export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, "identify"> & { calls: string[]; agents: AgentRegistry; space: Omit<Space, "service"> }> {
   const calls: string[] = [];
   const answer = <T>(name: string, value: T) => async (): Promise<T> => {
     calls.push(name);
@@ -61,13 +63,10 @@ export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, 
   const agents = await openAgentRegistry({ file: createSecretMemory(), ...(clock && { clock }) });
   return {
     calls,
-    catalog,
-    storeAccount,
-    texts,
-    helpers,
-    phone,
     agents,
-    signIn: createSignIn({ agents, consoleUrl: CONSOLE_URL, ...(clock && { clock }) }),
+    space: { catalog, storeAccount, texts, helpers, phone, agents },
+    signIn: createSignIn({ clients: createAppClients({ key: OWNER_TOKEN }), agentsOf: async () => agents, consoleUrl: CONSOLE_URL, ...(clock && { clock }) }),
+    accounts: null,
     info: { mode: "live", canTextPhones: true, limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" }, stdio: { command: "node", args: ["mcp.ts"], keyVariable: "BROWSERNET_AGENT_KEY" } },
   };
 }
@@ -83,7 +82,8 @@ export async function openApi(clock?: () => number): Promise<TestApi> {
   const service = createFakeService();
   const parts = await fakeParts(clock);
   const log: string[] = [];
-  const app = createApi({ service, ...parts, auth: { ...AUTH, findAgent: (credential) => parts.agents.identify(credential) }, log: (line) => log.push(line) });
+  const identify = onlyOwner({ ...AUTH, findAgent: (credential) => parts.agents.identify(credential) }, { ...parts.space, service });
+  const app = createApi({ ...parts, identify, log: (line) => log.push(line) });
   onTestFinished(() => app.close());
   return { app, service, parts, log };
 }

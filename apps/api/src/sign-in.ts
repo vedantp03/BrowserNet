@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { AgentNameSchema, type ConnectApproval, type ConnectRequest, type SignInOrigin } from "@browsernet/contracts";
 import { z } from "zod";
-import type { AgentRegistry, AppClient, Tokens } from "./agents.ts";
+import type { AgentRegistry, Tokens } from "./agents.ts";
+import { type AppClient, type AppClients, MAX_CLIENT_ID } from "./app-clients.ts";
 
 /**
  * OAuth 2.1 for agent apps, as the Model Context Protocol asks for it: an app registers itself, sends the
@@ -12,7 +13,8 @@ import type { AgentRegistry, AppClient, Tokens } from "./agents.ts";
 export const SCOPE = "purchases";
 const REQUEST_TTL_MS = 10 * 60_000;
 const CODE_TTL_MS = 2 * 60_000;
-const MAX_OPEN = 50;
+/** Of all owners together. The oldest that no owner has opened makes room for one more, because anybody can make them. */
+const MAX_OPEN = 1_000;
 /** The longest name that DNS allows. The owner has to see all of it, because the end says whose it is. */
 const MAX_HOST_LENGTH = 253;
 
@@ -64,7 +66,7 @@ const RegistrationSchema = z.object({
 });
 
 const AuthorizeSchema = z.object({
-  client_id: z.string().max(200),
+  client_id: z.string().max(MAX_CLIENT_ID),
   redirect_uri: z.string().max(2_000).refine(isAllowedReturn),
 });
 const AuthorizeDetailsSchema = z.object({
@@ -83,10 +85,14 @@ interface Asked {
   state: string | undefined;
   issuer: string;
   expiresAt: number;
+  /** An owner has it on their screen. */
+  isOpened: boolean;
 }
 interface Code extends Asked {
   approval: ConnectApproval;
   approvedAt: number;
+  /** Those of the owner who said yes. */
+  agents: AgentRegistry;
   /** Set once the code has been used, even while its tokens are still being saved. A second use takes them back. */
   issued: Promise<Tokens | null> | null;
 }
@@ -95,17 +101,17 @@ export interface SignIn {
   metadata(origin: string): Record<string, unknown>;
   resourceMetadata(origin: string): Record<string, unknown>;
   /** Throws SignInError. */
-  register(body: unknown): Promise<Record<string, unknown>>;
+  register(body: unknown): Record<string, unknown>;
   /** The address to send the owner's browser to. Throws SignInError when it must not go back to the app. */
   authorize(query: unknown, origin: string): string;
   /** Throws SignInError. */
   exchange(form: unknown, origin: string): Promise<Record<string, unknown>>;
   revoke(form: unknown): Promise<void>;
 
-  /** Null when it does not exist, has expired or has been decided. */
-  pending(id: string): ConnectRequest | null;
-  /** Where the owner's browser goes next, or null. */
-  approve(id: string, approval: ConnectApproval): string | null;
+  /** As the owner of these agents sees it. Null when it does not exist, has expired or has been decided. */
+  pending(id: string, agents: AgentRegistry): ConnectRequest | null;
+  /** Lets the app shop for the owner of these agents. Where the owner's browser goes next, or null. */
+  approve(id: string, approval: ConnectApproval, agents: AgentRegistry): string | null;
   decline(id: string): string | null;
 }
 
@@ -124,7 +130,15 @@ function withParams(address: string, params: Record<string, string | undefined>)
   return url.href;
 }
 
-export function createSignIn({ agents, consoleUrl, clock = Date.now }: { agents: AgentRegistry; consoleUrl: string; clock?: () => number }): SignIn {
+export interface SignInOptions {
+  clients: AppClients;
+  /** The agents of whoever this token was made for, whether or not it is still good. Null when it is nobody's. */
+  agentsOf: (token: string) => Promise<AgentRegistry | null>;
+  consoleUrl: string;
+  clock?: () => number;
+}
+
+export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }: SignInOptions): SignIn {
   const requests = new Map<string, Asked>();
   const codes = new Map<string, Code>();
 
@@ -181,16 +195,17 @@ export function createSignIn({ agents, consoleUrl, clock = Date.now }: { agents:
       bearer_methods_supported: ["header"],
     }),
 
-    async register(body) {
+    register(body) {
       const parsed = RegistrationSchema.safeParse(body);
       if (!parsed.success) {
         const aboutAddress = parsed.error.issues.some(({ path }) => path[0] === "redirect_uris");
         throw new SignInError(aboutAddress ? "invalid_redirect_uri" : "invalid_client_metadata", "BrowserNet needs 1 to 10 redirect_uris: https, http on this computer, or an app's own scheme");
       }
-      const client = await agents.registerClient(readAppName(parsed.data.client_name), parsed.data.redirect_uris);
+      const client = clients.register(readAppName(parsed.data.client_name), parsed.data.redirect_uris);
+      if (client.id.length > MAX_CLIENT_ID) throw new SignInError("invalid_redirect_uri", "These redirect_uris are too long");
       return {
         client_id: client.id,
-        client_id_issued_at: Math.floor(Date.parse(client.registeredAt) / 1_000),
+        client_id_issued_at: Math.floor(clock() / 1_000),
         client_name: client.appName,
         redirect_uris: client.redirectUris,
         grant_types: ["authorization_code", "refresh_token"],
@@ -202,7 +217,7 @@ export function createSignIn({ agents, consoleUrl, clock = Date.now }: { agents:
 
     authorize(query, origin) {
       const parsed = AuthorizeSchema.safeParse(query);
-      const client = parsed.success ? agents.client(parsed.data.client_id) : null;
+      const client = parsed.success ? clients.find(parsed.data.client_id) : null;
       if (!parsed.success || client === null) {
         throw new SignInError("invalid_client", "BrowserNet does not know this app any more. Remove BrowserNet from the app, add it again, and sign in once more.");
       }
@@ -222,10 +237,13 @@ export function createSignIn({ agents, consoleUrl, clock = Date.now }: { agents:
       }
 
       dropExpired();
-      const oldest = requests.keys().next();
-      if (requests.size >= MAX_OPEN && !oldest.done) requests.delete(oldest.value);
+      if (requests.size >= MAX_OPEN) {
+        const all = [...requests];
+        const [oldest] = all.find(([, { isOpened }]) => !isOpened) ?? all[0] ?? [];
+        if (oldest !== undefined) requests.delete(oldest);
+      }
       const id = randomId();
-      requests.set(id, { client, redirectUri, challenge: details.data.code_challenge, state, issuer: origin, expiresAt: clock() + REQUEST_TTL_MS });
+      requests.set(id, { client, redirectUri, challenge: details.data.code_challenge, state, issuer: origin, expiresAt: clock() + REQUEST_TTL_MS, isOpened: false });
       return `${consoleUrl}/connect/${id}`;
     },
 
@@ -234,9 +252,9 @@ export function createSignIn({ agents, consoleUrl, clock = Date.now }: { agents:
       if (refresh.success) {
         checkResource(z.object({ resource: z.unknown().optional() }).parse(form).resource, origin);
         const { client_id: clientId, refresh_token: refreshToken } = refresh.data;
-        const tokens = await agents.refresh(clientId, refreshToken);
+        const tokens = (await (await agentsOf(refreshToken))?.refresh(clientId, refreshToken)) ?? null;
         // An app that hears this registers again on its own.
-        if (tokens === null && agents.client(clientId) === null) throw new SignInError("invalid_client", "BrowserNet does not know this app any more. Register again.");
+        if (tokens === null && clients.find(clientId) === null) throw new SignInError("invalid_client", "BrowserNet does not know this app any more. Register again.");
         if (tokens === null) throw new SignInError("invalid_grant", "The refresh token is not valid. Sign in again.");
         return answer(tokens);
       }
@@ -256,11 +274,11 @@ export function createSignIn({ agents, consoleUrl, clock = Date.now }: { agents:
       const fits = code.client.id === clientId && (redirectUri === undefined || code.redirectUri === redirectUri) && hashOf(verifier) === code.challenge;
       if (code.issued !== null) {
         const earlier = fits ? await code.issued : null;
-        if (earlier !== null) await agents.revoke(earlier.refreshToken);
+        if (earlier !== null) await code.agents.revoke(earlier.refreshToken);
         throw invalid;
       }
       // Used up by a wrong attempt as well, so that nobody can try again.
-      code.issued = fits ? agents.signIn(code.client, code.approval, { origin: describeReturn(code.redirectUri), at: code.approvedAt }) : Promise.resolve(null);
+      code.issued = fits ? code.agents.signIn(code.client, code.approval, { origin: describeReturn(code.redirectUri), at: code.approvedAt }) : Promise.resolve(null);
       const tokens = await code.issued;
       if (tokens === null) throw invalid;
       return answer(tokens);
@@ -269,24 +287,25 @@ export function createSignIn({ agents, consoleUrl, clock = Date.now }: { agents:
     async revoke(form) {
       const parsed = z.object({ token: z.string() }).safeParse(form);
       if (!parsed.success) throw new SignInError("invalid_request", "The token is missing");
-      await agents.revoke(parsed.data.token);
+      await (await agentsOf(parsed.data.token))?.revoke(parsed.data.token);
     },
 
-    pending(id) {
+    pending(id, agents) {
       dropExpired();
       const asked = requests.get(id);
       if (asked === undefined) return null;
+      asked.isOpened = true;
       const { client, redirectUri, expiresAt } = asked;
       return { id, appName: client.appName, ...describeReturn(redirectUri), expiresAt: new Date(expiresAt).toISOString(), earlier: agents.earlier(client.appName).slice(0, 5) };
     },
 
-    approve(id, approval) {
+    approve(id, approval, agents) {
       const appName = requests.get(id)?.client.appName;
       if ("agentId" in approval && (appName === undefined || !agents.earlier(appName).some((agent) => agent.id === approval.agentId))) return null;
       const asked = decide(id);
       if (asked === null) return null;
       const secret = randomId();
-      codes.set(hashOf(secret), { ...asked, approval, approvedAt: clock(), issued: null, expiresAt: clock() + CODE_TTL_MS });
+      codes.set(hashOf(secret), { ...asked, agents, approval, approvedAt: clock(), issued: null, expiresAt: clock() + CODE_TTL_MS });
       return withParams(asked.redirectUri, { code: secret, state: asked.state, iss: asked.issuer });
     },
 

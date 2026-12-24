@@ -2,6 +2,7 @@
 
 import { useActionState } from "react";
 import type { ActionResult } from "../lib/connections.ts";
+import { useIsReady } from "./use-is-ready.ts";
 
 interface Props {
   action: (previous: ActionResult | null, form: FormData) => Promise<ActionResult>;
@@ -19,6 +20,7 @@ interface Props {
 /** A button that does one thing on the server, and says why when it could not. */
 export function ActionButton({ action, children, busy, primary = false, fields = {}, label, confirm }: Props) {
   const [result, run, pending] = useActionState(action, null);
+  const isReady = useIsReady();
   return (
     <form
       action={run}
@@ -30,7 +32,7 @@ export function ActionButton({ action, children, busy, primary = false, fields =
       {Object.entries(fields).map(([name, value]) => (
         <input key={name} type="hidden" name={name} value={value} />
       ))}
-      <button type="submit" className={primary ? "button button-primary" : "button"} disabled={pending} {...(label !== undefined && { "aria-label": label })}>
+      <button type="submit" className={primary ? "button button-primary" : "button"} disabled={pending || (confirm !== undefined && !isReady)} {...(label !== undefined && { "aria-label": label })}>
         {pending ? busy : children}
       </button>
       <div role="alert">{result?.kind === "refused" && <p className="callout">{result.message}</p>}</div>

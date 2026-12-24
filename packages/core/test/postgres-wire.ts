@@ -9,7 +9,7 @@ const READY_AND_IDLE = Buffer.from([0x5a, 0, 0, 0, 5, 0x49]);
  * PGlite has one session, so a connection holds it from its first message until it is idle outside a
  * transaction. True concurrency between connections is therefore not covered.
  */
-export async function serveOverPostgresProtocol(): Promise<{ connectionString: string; close: () => Promise<void> }> {
+export async function serveOverPostgresProtocol(): Promise<{ connectionString: string; cutOff: () => void; close: () => Promise<void> }> {
   const db = await PGlite.create();
   let turn = Promise.resolve();
   const sockets = new Set<Socket>();
@@ -64,6 +64,10 @@ export async function serveOverPostgresProtocol(): Promise<{ connectionString: s
   if (address === null || typeof address === "string") throw new Error("no port");
   return {
     connectionString: `postgres://postgres@127.0.0.1:${address.port}/postgres`,
+    /** Ends every connection without a word, like a server that is restarted. */
+    cutOff: () => {
+      for (const socket of sockets) socket.destroy();
+    },
     close: async () => {
       for (const socket of sockets) socket.destroy();
       await new Promise((resolve) => server.close(resolve));

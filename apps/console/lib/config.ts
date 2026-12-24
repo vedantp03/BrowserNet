@@ -5,11 +5,11 @@ import { z } from "zod";
 
 export const DEFAULT_API_URL = "http://localhost:4100";
 
-export interface ConsoleConfig {
-  apiUrl: string;
-  /** Wrapped so that logging it or passing it towards a page cannot print it. */
-  ownerToken: Secret;
-}
+export type ConsoleConfig =
+  /** For one owner, whose token the console has. It is wrapped so that logging it or passing it towards a page cannot print it. */
+  | { signIn: "password"; apiUrl: string; ownerToken: Secret }
+  /** For many people. The console has no token of its own: each browser brings the one that its owner got for their code. */
+  | { signIn: "phone"; apiUrl: string };
 
 export type ConfigProblem =
   | { kind: "token_missing" }
@@ -71,6 +71,10 @@ async function readCredentials(path: string | null): Promise<CredentialsFile> {
  * only the API knows where it keeps its data. Read per request, so a new token is picked up.
  */
 export async function loadConfig(env: Record<string, string | undefined>, startDirectory: string): Promise<ConfigResult> {
+  const apiUrl = ApiUrlSchema.safeParse(env.BROWSERNET_API_URL || DEFAULT_API_URL);
+  // Before any token is looked for. People who sign in with their phones must never be let in as somebody else.
+  if (env.BROWSERNET_SIGN_IN === "phone") return apiUrl.success ? { ok: true, config: { signIn: "phone", apiUrl: apiUrl.data } } : { ok: false, problem: { kind: "api_url_invalid" } };
+
   const envToken = env.BROWSERNET_OWNER_TOKEN || undefined;
 
   const file: CredentialsFile = envToken ? { kind: "absent" } : await readCredentials(env.BROWSERNET_CREDENTIALS_FILE || (await defaultCredentialsPath(startDirectory)));
@@ -78,8 +82,7 @@ export async function loadConfig(env: Record<string, string | undefined>, startD
   const token = TokenSchema.safeParse(envToken ?? (file.kind === "found" ? file.value.ownerToken : undefined));
   if (!token.success) return { ok: false, problem: { kind: file.kind === "unreadable" ? "credentials_unreadable" : "token_missing" } };
 
-  const apiUrl = ApiUrlSchema.safeParse(env.BROWSERNET_API_URL || DEFAULT_API_URL);
   if (!apiUrl.success) return { ok: false, problem: { kind: "api_url_invalid" } };
 
-  return { ok: true, config: { apiUrl: apiUrl.data, ownerToken: new Secret(token.data) } };
+  return { ok: true, config: { signIn: "password", apiUrl: apiUrl.data, ownerToken: new Secret(token.data) } };
 }

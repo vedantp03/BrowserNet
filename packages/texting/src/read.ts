@@ -21,18 +21,25 @@ export interface Search {
 
 type Prices = Pick<Search, "minPrice" | "maxPrice">;
 
+/** The store that the owner would like, when BrowserNet cannot buy there. It is no part of what is looked for. */
+interface Elsewhere {
+  elsewhere?: string;
+}
+
 export type Reading =
   | { kind: Word }
   /** Something about the shown item that is neither a yes nor a no. Nobody may guess whether it is a yes. */
   | { kind: "unclear" }
   /** A question about the shown item. */
   | { kind: "question" }
-  | { kind: "cheaper" }
+  | (Elsewhere & { kind: "cheaper" })
   /** New limits for what is being looked for already. */
-  | { kind: "price"; prices: Prices }
+  | (Elsewhere & { kind: "price"; prices: Prices })
   /** More about what is being looked for, such as "in blue" or "a bigger one". */
-  | { kind: "refine"; words: string; place: "before" | "after" }
-  | { kind: "search"; search: Search }
+  | (Elsewhere & { kind: "refine"; words: string; place: "before" | "after" })
+  | (Elsewhere & { kind: "search"; search: Search })
+  /** Nothing to look for but a store that BrowserNet cannot buy from. */
+  | { kind: "elsewhere"; store: string }
   /** Only a price, or nothing that could be searched for. */
   | { kind: "empty" };
 
@@ -62,7 +69,69 @@ const LEAST = new RegExp(`\\b${AT_LEAST}\\s+${MONEY}`, "i");
 /** "$70 or less", and also a price on its own, which is what somebody wants to spend. */
 const PLAIN = new RegExp(`(?:\\b(?:for|around|about)\\s+)?${MONEY}(?:\\s*(?:max|or less|or under|tops|budget))?`, "i");
 
-const POLITE = /^(?:(?:hi|hey|hello|please|can you|could you|can i get|do you have|have you got|what about|how about|is there|find me|find|get me|buy me|buy|search for|search|look for|i am|i'm|looking for|i want|i need|i'd like|show me)(?:[\s,]+|$))+/i;
+const POLITE = /^(?:(?:(?:one|a) (?:last|more|other) thing(?=\s*(?:[,.:;!-]|(?:can|could|please|find|get|show|search|look|buy|i need|i want|i'm looking)\b))|last thing(?=\s*[,.:;!-])|also|actually|(?:ok|okay|and|so|then|now|next|sorry|thanks|thank you|great|cool|nice)(?=\s*,)|hi(?!\s+vis\b)|hey(?!\s+dude\b)|hello(?!\s+kitty\b)|please|can you|could you|can i get|do you have|have you got|what about|how about|is there|find me|find|get me|buy me|buy|search for|search|look for|i am|i'm|looking for|i want|i need|i'd like|show me)(?:[\s,]*[.:;!-]+\s+|[\s,]+|$))+/i;
+
+/** Big stores that have their own checkout and are not on Shop. */
+const ELSEWHERE = new Map([
+  ["amazon", "Amazon"],
+  ["walmart", "Walmart"],
+  ["target", "Target"],
+  ["ebay", "eBay"],
+  ["etsy", "Etsy"],
+  ["best buy", "Best Buy"],
+  ["bestbuy", "Best Buy"],
+  ["costco", "Costco"],
+  ["temu", "Temu"],
+  ["aliexpress", "AliExpress"],
+  ["shein", "SHEIN"],
+  ["ikea", "IKEA"],
+  ["wayfair", "Wayfair"],
+  ["home depot", "Home Depot"],
+  ["lowe's", "Lowe's"],
+  ["lowes", "Lowe's"],
+]);
+const STORE = `(${[...ELSEWHERE.keys()].join("|")})(?:\\.(?:com?\\.)?[a-z]{2,3}(?![a-z]))?`;
+const OTHER_STORE = STORE.replace("(", "(?:");
+const AT = "(?:from|on|at|off|via|through)\\s+(?:the\\s+(?!amazon))?";
+const IDEALLY = "(?:if possible|if you can|preferred|preferably|ideally)";
+const PREFER = "(?:(?:i(?:'d|\\s+would)?\\s+)?prefer(?:\\s+(?:it\\s+)?(?:from|on))?\\s+|(?<=\\b(?:preferably|ideally)[\\s,]+))";
+const LEAD = "(?:^|[\\s,.;!?(-]{1,9})(?:(?:and|or|but|maybe|preferably|ideally|hopefully|if possible|just|only)[\\s,]+)*";
+/** Only where the text or the phrase ends, so that "on amazon kindle" names no store. */
+const PHRASE_ENDS = "(?=\\s*(?:$|[^\\p{L}\\p{N}\\s'-]|\\p{N}|(?:under|below|less than|up to|for|in|with|max|between|around|about|and|or|but|by)\\b))";
+/** The first group holds a "not", and one of the others the name. */
+const STORE_WISH = new RegExp(
+  [
+    `${LEAD}(?:(?:(not|never)\\s+)?${AT}${STORE}|${PREFER}${STORE}|${STORE}(?=[\\s,]+${IDEALLY}))` +
+      `(?:\\s*(?:,|/|\\bor\\b|\\band\\b)\\s*(?:${AT})?${OTHER_STORE})*(?:[\\s,]+(?:${IDEALLY}|please|pls|plz|thanks|thank you|thx|today|tonight|now|only)\\b)*${PHRASE_ENDS}`,
+    `${LEAD}(?:search|check|try|browse)\\s+${STORE}(?:\\s+for(?=\\s)|${PHRASE_ENDS})`,
+    `^[^\\p{L}\\p{N}]*${STORE}[^\\p{L}\\p{N}]*$`,
+  ].join("|"),
+  "iu",
+);
+
+/** The text without the store that the owner would like, and that store. A store that they do not want is only left out. */
+function withoutStore(text: string): { rest: string; store: string | undefined } {
+  const match = STORE_WISH.exec(text);
+  if (match === null) return { rest: text, store: undefined };
+  const [all, not, ...names] = match;
+  const name = names.find((found) => found !== undefined) ?? "";
+  return { rest: `${text.slice(0, match.index)} ${text.slice(match.index + all.length)}`.trim(), store: not === undefined ? ELSEWHERE.get(name.toLowerCase()) : undefined };
+}
+
+/** The answer in a text that is nothing but answers and courtesies, such as "great, no thanks". */
+function answerIn(plain: string): Word | "unclear" | undefined {
+  const parts = plain.split(/[,.;!]+/).map((part) => part.trim().replace(POLITE, "")).filter((part) => !/^(?:(?:(?:one|a) )?(?:last|more|other) thing)?$/.test(part));
+  const words = parts.map(meaningOf);
+  if (words.length === 0 || words.includes(undefined)) return undefined;
+  if (words.includes("stop")) return "stop";
+  const [only = "thanks", ...others] = new Set(words.filter((word) => word !== "thanks"));
+  return others.length > 0 ? "unclear" : only;
+}
+
+/** What somebody texts who has waited for a while. */
+const IMPATIENT =
+  /^(?:any (?:luck|news|updates?)|anything|still (?:there|looking|working|searching)(?: on it)?|(?:are )?you (?:still )?(?:there|looking|working)(?: on it)?|hello|hi|hey|well|so|updates?|how (?:long|much longer)(?: .*)?|what's taking .*|did you find .*|(?:have you )?found (?:anything|something|one|it))(?: yet)?$/;
+export const isImpatient = (text: string): boolean => IMPATIENT.test(plainOf(text).replace(/[\s.,!?]+$/, ""));
 
 const setOf = (words: string): ReadonlySet<string> => new Set(words.split(" "));
 /** Words that say nothing about what is wanted. */
@@ -161,6 +230,7 @@ function readSearch(text: string, currency: string, asked: boolean, about: strin
   }
   if (minPrice !== undefined && maxPrice !== undefined && minPrice > maxPrice) [minPrice, maxPrice] = [maxPrice, minPrice];
   const query = rest
+    .replace(/[\p{Extended_Pictographic}\u{1F3FB}-\u{1F3FF}\u200D\uFE0F]+/gu, " ")
     .replace(/\s+/g, " ")
     .trim()
     .replace(POLITE, "")
@@ -273,8 +343,21 @@ export function readText(text: string, { asked, currency, query = "" }: { asked:
   const plain = plainOf(text);
   const known = meaningOf(plain);
   if (known !== undefined) return { kind: asked && known === "thanks" ? "unclear" : known };
+  // Somebody who copies an example may copy its quotation marks too.
+  const unquoted = text.replaceAll("’", "'").trim().replace(/^["“„](.+)["“”]$/s, "$1");
+  const answer = answerIn(plainOf(unquoted));
+  if (answer !== undefined) return { kind: asked && (answer === "yes" || answer === "thanks") ? "unclear" : answer };
   if (asked && /^(?:yes|yep|yeah|yup|ok|okay|sure|y)\b/.test(plain)) return { kind: "unclear" };
-  const search = readSearch(text.replaceAll("’", "'"), currency, asked, query);
+  const { rest, store } = withoutStore(unquoted);
+  const reading = readWish(rest, { asked, currency, query });
+  if (store === undefined) return reading;
+  return reading.kind === "search" || reading.kind === "price" || reading.kind === "refine" || reading.kind === "cheaper" ? { ...reading, elsewhere: store } : { kind: "elsewhere", store };
+}
+
+/** What a text says that is neither an answer nor a word that BrowserNet knows. */
+function readWish(text: string, { asked, currency, query }: { asked: boolean; currency: string; query: string }): Reading {
+  const plain = plainOf(text);
+  const search = readSearch(text, currency, asked, query);
   const isNo = asked && /^(?:no|nope|nah|n)\b/.test(plain);
   // A text with a price in it is about more than the shown item, unless the price is all it has.
   if (search.kind === "price" || (search.kind === "search" && (search.search.minPrice ?? search.search.maxPrice) !== undefined)) return isNo && search.kind === "search" ? { kind: "unclear" } : search;

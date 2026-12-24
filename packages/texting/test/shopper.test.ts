@@ -1,4 +1,4 @@
-import { CatalogError } from "@browsernet/contracts";
+import { CatalogError, ServiceError } from "@browsernet/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { CLAUDE, OWNER, PAY, World, offer, open, order, product } from "./world.ts";
 
@@ -43,7 +43,7 @@ describe("shopping by text", () => {
 
   it("makes up for delivery when that took the item over the limit", async () => {
     const { world, text } = await open();
-    world.products = [product("one", 2_400), product("two", 1_850)];
+    world.products = [product("one", 2_400)];
     await text("mug under $25");
     await text("too expensive");
     // $30.00 with delivery is $5.00 over, which is more than the fifth that cheaper means otherwise.
@@ -73,6 +73,155 @@ describe("shopping by text", () => {
     const { text } = await open();
     await text("keyboard under $62");
     expect((await text("no"))[0]).toContain("With delivery and tax, that is over your $62.00.");
+  });
+
+  it("offers what stays within the limit with delivery, and passes over the rest", async () => {
+    const { world, service, text, purchases, heard } = await open();
+    world.products = [product("one", 1_995), product("two", 1_900), product("fits", 1_300), product("other", 1_200)];
+    const offers = await text("mug under $20");
+    expect(offers).toEqual([expect.stringMatching(/^Keyboard fits\n\$19\.00/)]);
+    expect(offers[0]).not.toContain("over your");
+    expect((await purchases()).map(({ request: { sku }, state }) => [sku, state])).toEqual([["fits", "awaiting_approval"], ["two", "abandoned"], ["one", "abandoned"]]);
+    // The owner never heard of those, so they have not turned them down either.
+    for (const { id } of (await purchases()).slice(1)) expect((await service.audit(OWNER, id)).events.at(-1)).toMatchObject({ type: "state.abandoned", actor: "agent" });
+    expect(await text("no")).toEqual([expect.stringMatching(/^Keyboard other\n/)]);
+    expect(heard().join("\n")).not.toMatch(/Keyboard (?:one|two)/);
+  });
+
+  it("offers the least of a few when none stays within the limit, and says so", async () => {
+    const { world, text, purchases } = await open();
+    world.products = [product("one", 1_995), product("two", 1_700), product("three", 1_900), product("four", 1_300)];
+    const [offered] = await text("mug under $20");
+    expect(offered).toMatch(/^Keyboard two\n\$23\.00/);
+    expect(offered).toContain("With delivery and tax, that is over your $20.00, but it is the least of the 3 that I priced.");
+    expect((await purchases()).filter(({ state }) => state === "awaiting_approval")).toHaveLength(1);
+    // Each store was asked once.
+    expect(await purchases()).toHaveLength(3);
+    // After a no, it looks further.
+    expect(await text("no")).toEqual([expect.stringMatching(/^Keyboard four\n\$19\.00/)]);
+  });
+
+  it("offers the only one that there is, without asking its store twice", async () => {
+    const { world, text, purchases } = await open();
+    world.products = [product("one", 1_995)];
+    expect((await text("mug under $20"))[0]).toContain("With delivery and tax, that is over your $20.00.\n");
+    expect(await purchases()).toHaveLength(1);
+    expect(await text("no")).toEqual([expect.stringContaining('nothing more for "mug"')]);
+  });
+
+  it("goes back to what was over the limit when the others have no price", async () => {
+    const { world, text } = await open();
+    world.products = [product("one", 1_995), product("bad", 1_900)];
+    world.failures.set("bad", { code: "OUT_OF_STOCK", message: "Gone." });
+    expect(await text("mug under $20")).toEqual([expect.stringMatching(/^Keyboard one\n\$25\.95/)]);
+  });
+
+  it("asks about the least of what it has when no more prices can be had", async () => {
+    const { world, service, text } = await open();
+    world.products = [product("one", 1_500), product("two", 1_900), product("three", 1_300)];
+    const request = service.requestPurchase.bind(service);
+    let asked = 0;
+    service.requestPurchase = (...input) => ((asked += 1) > 2 ? Promise.reject(new ServiceError("TOO_MANY_REQUESTS", "Too many.")) : request(...input));
+    const [offered] = await text("mug under $20");
+    expect(offered).toMatch(/^Keyboard one\n[^]*over your \$20\.00, but it is the least of the 2 that I priced\./);
+  });
+
+  it.each([
+    ["answers with an error", () => Promise.reject(new CatalogError("UNAVAILABLE", "Shop's catalog did not answer."))],
+    ["does not answer", () => Promise.reject(new DOMException("Too late", "TimeoutError"))],
+  ])("asks about the least of what it has when the catalog %s", async (_name, fail) => {
+    const world = new World();
+    world.products = [product("one", 1_500), product("two", 1_900)];
+    let pages = 0;
+    const { text } = await open(world, { catalog: { ...world.catalog, search: async (input, signal) => ((pages += 1) > 1 ? fail() : { ...(await world.catalog.search(input, signal)), nextCursor: "more" }) } });
+    expect(await text("mug under $20")).toEqual([expect.stringMatching(/^Keyboard one\n[^]*the least of the 2/)]);
+    world.failures.set("two", { code: "OUT_OF_STOCK", message: "Gone." });
+    pages = 0;
+    expect(await text("cup under $20")).toEqual([expect.stringMatching(/^Keyboard one\n[^]*over your \$20\.00\.\n/)]);
+  });
+
+  it("says so when the catalog does not answer in time", async () => {
+    const world = new World();
+    const { text } = await open(world, { catalog: { ...world.catalog, search: () => Promise.reject(new DOMException("Too late", "TimeoutError")) } });
+    expect(await text("mug")).toEqual([expect.stringContaining("did not answer in time")]);
+  });
+
+  it("goes on after a restart while it looks further, and still knows the least", async () => {
+    const world = new World();
+    world.products = [product("one", 1_500), product("two", 1_900)];
+    let pages = 0;
+    const { text, restart, hears, purchases } = await open(world, {
+      catalog: {
+        ...world.catalog,
+        search: async (input, signal) => {
+          if ((pages += 1) === 2) await new Promise((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+          return { ...(await world.catalog.search(input, signal)), nextCursor: pages === 1 ? "more" : null };
+        },
+      },
+    });
+    void text("mug under $20");
+    await vi.waitFor(() => expect(pages).toBe(2), 10_000);
+    await restart();
+    await hears(/^Keyboard one\n[^]*over your \$20\.00, but it is the least of the 2/);
+    expect((await purchases()).filter(({ state }) => state === "awaiting_approval")).toHaveLength(1);
+  });
+
+  it("does not bring back what was turned down when the limit changes at once", async () => {
+    const world = new World();
+    world.products = [product("one", 1_300), product("two", 1_200), product("three", 1_100)];
+    const { text, receive, hears } = await open(world);
+    await text("mug under $20");
+    let release = (): void => undefined;
+    world.gate = new Promise((resolve) => (release = resolve));
+    await receive("no");
+    await receive("under $19");
+    release();
+    await hears(/^Keyboard two\n/);
+  });
+
+  it("prices and offers a product once, however often the catalog names it", async () => {
+    const world = new World();
+    world.products = [product("one", 1_500), product("two", 1_900)];
+    let pages = 0;
+    const { text, purchases } = await open(world, { catalog: { ...world.catalog, search: async (input, signal) => ({ ...(await world.catalog.search(input, signal)), nextCursor: (pages += 1) < 5 ? "more" : null }) } });
+    expect(await text("mug under $20")).toEqual([expect.stringMatching(/^Keyboard one\n[^]*the least of the 2/)]);
+    expect(await text("no")).toEqual([expect.stringContaining("nothing more for")]);
+    expect(await purchases()).toHaveLength(2);
+  });
+
+  it("answers an owner who asks how it is going", async () => {
+    const world = new World();
+    const { text, receive, hears, quiet, heard } = await open(world);
+    let release = (): void => undefined;
+    world.gate = new Promise((resolve) => (release = resolve));
+    void text("mug");
+    await vi.waitFor(async () => expect(world.searches).toHaveLength(1));
+    await receive("any luck?");
+    await receive("hello?");
+    release();
+    await hears(/^Keyboard one\n/);
+    await quiet();
+    expect(heard().slice(0, 2)).toEqual(["I am still getting a price. Text DONE to stop.", "I am still getting a price. Text DONE to stop."]);
+    expect(world.searches).toHaveLength(1);
+  });
+
+  it("asks about the kind that the owner picked, whatever it costs", async () => {
+    const { world, text } = await open();
+    const [small, large] = [[{ name: "Size", label: "S" }], [{ name: "Size", label: "L" }]];
+    world.products = [product("mug", 1_300, { choices: [{ name: "Size", values: [{ label: "S", available: true }, { label: "L", available: true }] }], offers: [offer("s", 1_300, { options: small }), offer("l", 1_900, { options: large })] }), product("other", 1_200)];
+    await text("mug under $20");
+    await text("options");
+    expect((await text("L"))[0]).toMatch(/^Keyboard l\n[^]*over your \$20\.00/);
+  });
+
+  it("says that it cannot buy from another store, and looks where it can", async () => {
+    const { world, text } = await open();
+    const NOT_THERE = "I cannot buy from Amazon, only from the stores that I know";
+    expect(await text("One last thing, can you find me a mug for less than 70. Preferably amazon")).toEqual([`${NOT_THERE}, so I am looking there.`, expect.stringMatching(/^Keyboard one\n/)]);
+    expect(world.searches).toEqual([{ query: "mug", maxPrice: 7_000, limit: 10 }]);
+    expect(await text("can you buy it from amazon?")).toEqual([expect.stringMatching(`^${NOT_THERE}\\.`)]);
+    expect(await text("yes on amazon")).toEqual([expect.stringContaining("YES")]);
+    expect(world.searches).toHaveLength(1);
   });
 
   it("ends when nothing is left, and says when there was nothing", async () => {

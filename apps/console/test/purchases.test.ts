@@ -1,7 +1,7 @@
 import { PURCHASE_STATES, type Purchase } from "@browsernet/contracts";
 import { describe, expect, it } from "vitest";
 import { stateSentence } from "../lib/copy.ts";
-import { cautionCopy, connectionsVersion, explanation, FINISHED_STATES, groupOpen, headline, inProgress, itemSummary, listVersion, mayChange, OPEN_STATES, paymentFact, splitCancelled, textsVersion, versionOf } from "../lib/purchases.ts";
+import { cautionCopy, connectionsVersion, explanation, FINISHED_STATES, groupOpen, headline, inProgress, itemSummary, listVersion, OPEN_STATES, paymentFact, splitCancelled, textsVersion, versionOf } from "../lib/purchases.ts";
 import { toTimeline } from "../lib/timeline.ts";
 import { auditFor, makeAgents, makeFixtures, STORE_ACCOUNTS, TEXTS } from "./fixtures.ts";
 
@@ -49,13 +49,6 @@ describe("orders after they were confirmed", () => {
     expect(cancelled.map(({ id }) => id)).toEqual(["pur_cancelled", "pur_unrefunded"]);
     expect(cancelled.length + rest.length).toBe(purchases.length);
     expect(splitCancelled(purchases, NOW + 8 * 24 * 3_600_000).cancelled).toEqual([]);
-  });
-
-  it("keeps an eye on what the merchant can still change", () => {
-    expect(mayChange([find("pur_confirmed")])).toBe(true);
-    expect(mayChange([find("pur_abandoned"), find("pur_failed_OVER_CAP")])).toBe(false);
-    // The owner had the payment page, so an order can still turn up.
-    expect(mayChange([find("pur_calledoff")])).toBe(true);
   });
 
   it("does not refresh a list only because an order was looked at", () => {
@@ -145,7 +138,7 @@ describe("a purchase that waits for the Shop account", () => {
 
   it("changes the pages that ask for the account once that is connected", () => {
     const list = [find("pur_hold")];
-    expect(listVersion(list, STORE_ACCOUNTS.disconnected)).not.toBe(listVersion(list, STORE_ACCOUNTS.connected));
+    expect(listVersion(list, STORE_ACCOUNTS.disconnected, [])).not.toBe(listVersion(list, STORE_ACCOUNTS.connected, []));
     expect(textsVersion(TEXTS, STORE_ACCOUNTS.disconnected)).not.toBe(textsVersion(TEXTS, STORE_ACCOUNTS.connected));
     expect(textsVersion(TEXTS, null)).toBe(textsVersion(TEXTS, null));
   });

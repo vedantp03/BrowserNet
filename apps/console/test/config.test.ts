@@ -3,9 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { loadConfig } from "../lib/config.ts";
+import { type ConsoleConfig, loadConfig } from "../lib/config.ts";
 
 const TOKEN = "bn_owner_from_the_file_0123456789abcdef";
+
+const tokenOf = (config: ConsoleConfig): string => {
+  if (config.signIn !== "password") throw new Error("There is no token");
+  return config.ownerToken.reveal();
+};
 
 describe("loadConfig", () => {
   let root: string;
@@ -31,7 +36,7 @@ describe("loadConfig", () => {
       const loaded = await loadConfig({}, from);
       if (!loaded.ok) throw new Error(loaded.problem.kind);
       expect(loaded.config.apiUrl).toBe("http://127.0.0.1:4100");
-      expect(loaded.config.ownerToken.reveal()).toBe(TOKEN);
+      expect(tokenOf(loaded.config)).toBe(TOKEN);
     }
   });
 
@@ -40,7 +45,7 @@ describe("loadConfig", () => {
     const loaded = await loadConfig({ BROWSERNET_API_URL: "http://localhost:4555/", BROWSERNET_OWNER_TOKEN: "from-env" }, consoleDir);
     if (!loaded.ok) throw new Error(loaded.problem.kind);
     expect(loaded.config.apiUrl).toBe("http://127.0.0.1:4555");
-    expect(loaded.config.ownerToken.reveal()).toBe("from-env");
+    expect(tokenOf(loaded.config)).toBe("from-env");
   });
 
   it.each([
@@ -59,13 +64,19 @@ describe("loadConfig", () => {
     await writeFile(elsewhere, JSON.stringify({ ownerToken: "from-the-other-file" }));
     const loaded = await loadConfig({ BROWSERNET_CREDENTIALS_FILE: elsewhere }, consoleDir);
     if (!loaded.ok) throw new Error(loaded.problem.kind);
-    expect(loaded.config.ownerToken.reveal()).toBe("from-the-other-file");
+    expect(tokenOf(loaded.config)).toBe("from-the-other-file");
   });
 
   it("does not print the token or keep the agent key", async () => {
     await writeCredentials(good);
     const loaded = await loadConfig({}, consoleDir);
     expect(`${JSON.stringify(loaded)}${inspect(loaded, { depth: 9 })}`).not.toMatch(/bn_owner|bn_agent/);
+  });
+
+  it("has no token where people sign in with their phones, whatever else it was told", async () => {
+    await writeCredentials(good);
+    expect(await loadConfig({ BROWSERNET_SIGN_IN: "phone", BROWSERNET_OWNER_TOKEN: TOKEN }, consoleDir)).toEqual({ ok: true, config: { signIn: "phone", apiUrl: "http://127.0.0.1:4100" } });
+    expect(await loadConfig({ BROWSERNET_SIGN_IN: "phone", BROWSERNET_API_URL: "http://api.example.com" }, consoleDir)).toEqual({ ok: false, problem: { kind: "api_url_invalid" } });
   });
 
   it("says when there is no token", async () => {

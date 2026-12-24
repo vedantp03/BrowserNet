@@ -1,4 +1,4 @@
-import { ServiceError, type Failure, type PurchaseState, type QuoteResult } from "@browsernet/contracts";
+import { type Actor, ServiceError, type Failure, type PurchaseState, type QuoteResult } from "@browsernet/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   agent,
@@ -148,6 +148,21 @@ describe("who may see and do what", () => {
     expect(await service.listPurchases(otherAgent)).toEqual([]);
     expect((await service.listPurchases(agent)).map((purchase) => purchase.id)).toEqual([id]);
     expect((await service.getPurchase(agent, id)).state).toBe("awaiting_approval");
+  });
+
+  it("takes the owner of other purchases for nobody", async () => {
+    const { service } = await harness();
+    const { id, quoteHash } = await askAndQuote(service);
+    const stranger: Actor = { kind: "owner", id: "owner-2" };
+    for (const attempt of [() => service.getPurchase(stranger, id), () => service.cancel(stranger, id), () => service.receipt(stranger, id), () => service.waitForChange(stranger, id, ["awaiting_approval"], 5_000)]) {
+      await expect(attempt()).rejects.toEqual(code("NOT_FOUND"));
+    }
+    for (const attempt of [() => service.approve(stranger, id, quoteHash), () => service.decline(stranger, id), () => service.retry(stranger, id), () => service.audit(stranger, id), () => service.metrics(stranger)]) {
+      await expect(attempt()).rejects.toEqual(code("FORBIDDEN"));
+    }
+    expect(() => service.onChange(stranger, () => undefined)).toThrow(expect.objectContaining({ code: "FORBIDDEN" }));
+    expect(await service.listPurchases(stranger)).toEqual([]);
+    expect((await service.getPurchase(owner, id)).state).toBe("awaiting_approval");
   });
 
   it("validates list filters", async () => {

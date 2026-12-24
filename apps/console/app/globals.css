@@ -506,6 +506,125 @@ blockquote::after {
   white-space: nowrap;
 }
 
+::placeholder {
+  color: var(--ink-soft);
+  opacity: 1;
+}
+
+/* Signing in */
+
+.sign-in {
+  display: grid;
+  justify-items: start;
+  gap: 1.25rem;
+  max-width: 24rem;
+}
+
+.sign-in .field,
+.sign-in .more,
+.sign-in [role="alert"] {
+  width: 100%;
+}
+
+.sign-in .field input {
+  background: var(--sheet);
+}
+
+.sign-in input.code {
+  font-size: 1.5rem;
+  letter-spacing: 0.15em;
+}
+
+.to-text {
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.sign-in [role="alert"]:empty {
+  display: none;
+}
+
+.sign-in + .action {
+  margin-top: 1.5rem;
+}
+
+.sheet + .more,
+.action + .more {
+  max-width: 38rem;
+  margin-top: 1.5rem;
+}
+
+.more summary {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  width: fit-content;
+  list-style: none;
+  cursor: pointer;
+}
+
+.more summary::-webkit-details-marker {
+  display: none;
+}
+
+.more summary:hover {
+  text-decoration: underline;
+}
+
+.more summary ~ * {
+  margin-top: 0.75rem;
+}
+
+.after-form {
+  max-width: 38rem;
+  margin-top: 1.5rem;
+}
+
+.wait {
+  font-weight: 400;
+  white-space: pre;
+}
+
+/* Its white edge is part of the code: cameras need it, in dark colors too. */
+.qr {
+  display: block;
+  width: 11rem;
+  height: 11rem;
+}
+
+.qr + p {
+  margin-top: 0.625rem;
+}
+
+/* A phone opens Messages itself. Anywhere else, the text has to get to the phone first. */
+.only-touch,
+.button.only-touch {
+  display: none;
+}
+
+dd > .only-touch:first-child + .only-mouse {
+  margin-top: 0;
+}
+
+@media (pointer: coarse) {
+  .only-touch {
+    display: block;
+  }
+
+  .button.only-touch {
+    display: inline-flex;
+  }
+
+  .only-mouse {
+    display: none;
+  }
+}
+
+.sessions > li + li {
+  margin-top: 0.625rem;
+}
+
 .field-row {
   display: flex;
   flex-wrap: wrap;
@@ -578,6 +697,7 @@ blockquote::after {
   padding: 0.75rem 1rem;
   overflow: auto;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .copy .button {
@@ -607,7 +727,8 @@ blockquote::after {
   display: none;
 }
 
-.setups summary::before {
+.setups summary::before,
+.more summary::before {
   width: 0.5rem;
   height: 0.5rem;
   border: solid currentColor;
@@ -616,7 +737,8 @@ blockquote::after {
   transform: translateY(-0.125rem) rotate(-45deg);
 }
 
-.setups details[open] > summary::before {
+.setups details[open] > summary::before,
+.more[open] > summary::before {
   transform: translateY(-0.1875rem) rotate(45deg);
 }
 
@@ -760,6 +882,10 @@ dd > .action {
   margin-top: 1rem;
 }
 
+dd > .button:first-child {
+  margin-top: 0;
+}
+
 .button {
   display: inline-flex;
   align-items: center;
@@ -777,10 +903,13 @@ dd > .action {
   cursor: pointer;
 }
 
-.button:hover:not(:disabled) {
-  background: var(--ink);
-  border-color: var(--ink);
-  color: var(--sheet);
+/* After a tap, a phone would keep these colors as if the button were still pressed. */
+@media (hover: hover) {
+  .button:hover:not(:disabled) {
+    background: var(--ink);
+    border-color: var(--ink);
+    color: var(--sheet);
+  }
 }
 
 .button:disabled {
@@ -794,10 +923,12 @@ dd > .action {
   color: var(--on-accent);
 }
 
-.button-primary:hover:not(:disabled) {
-  border-color: var(--accent-strong);
-  background: var(--accent-strong);
-  color: var(--on-accent);
+@media (hover: hover) {
+  .button-primary:hover:not(:disabled) {
+    border-color: var(--accent-strong);
+    background: var(--accent-strong);
+    color: var(--on-accent);
+  }
 }
 
 .button-small {
@@ -805,6 +936,18 @@ dd > .action {
   padding: 0.25rem 0.75rem;
   background: var(--sheet);
   font-size: 0.875rem;
+}
+
+/* Big enough for a finger. */
+@media (pointer: coarse) {
+  .button-small {
+    min-height: 2.75rem;
+  }
+
+  .more summary,
+  .past summary {
+    padding-block: 0.625rem;
+  }
 }
 
 .decision .button-primary {
@@ -816,10 +959,12 @@ dd > .action {
   color: var(--paper);
 }
 
-.sheet-inverse .button:hover:not(:disabled) {
-  background: var(--paper);
-  border-color: var(--paper);
-  color: var(--ink);
+@media (hover: hover) {
+  .sheet-inverse .button:hover:not(:disabled) {
+    background: var(--paper);
+    border-color: var(--paper);
+    color: var(--ink);
+  }
 }
 
 .external-host {
@@ -964,6 +1109,13 @@ dd > .external:not(.button) {
   counter-increment: step;
 }
 
+.steps li > .button,
+.steps li > .only-touch,
+.steps li > .action,
+.steps li > .callout {
+  margin-top: 0.75rem;
+}
+
 .steps li::before {
   position: absolute;
   left: 0;
@@ -1020,11 +1172,11 @@ dd > .external:not(.button) {
     order: 1;
     flex-basis: 100%;
     /* 1.25rem wherever there is room for it. All four links have to fit next to each other at 320px. */
-    column-gap: min(1.25rem, 5vw);
+    column-gap: min(1.25rem, 10vw - 1.375rem);
   }
 
   nav a {
-    padding-block: 0.625rem;
+    padding-block: 0.6875rem;
   }
 
   .mode-more {
@@ -1033,6 +1185,11 @@ dd > .external:not(.button) {
 
   main {
     padding-block: 1.75rem 4rem;
+  }
+
+  /* A whole question and the field for the answer fit on one screen. */
+  .thread {
+    max-height: max(20rem, 100dvh - 19rem);
   }
 
   .row {
@@ -1051,16 +1208,15 @@ dd > .external:not(.button) {
     border-left: 0;
   }
 
-  .copy pre {
-    white-space: pre;
-  }
-
   .actions,
   .actions > *,
   .actions .button,
   dd > .button,
   dd > .action,
   dd > .action .button,
+  .sign-in,
+  .sign-in .button,
+  .sign-in + .action .button,
   .field-row .field,
   .field-row > .button {
     width: 100%;
@@ -1105,6 +1261,17 @@ dd > .external:not(.button) {
 
   .timeline-day {
     padding-left: 0;
+  }
+}
+
+@media (max-width: 26rem) {
+  .ledger-plain li {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 0.75rem;
+  }
+
+  .ledger-plain li > .action {
+    grid-row: 2;
   }
 }
 

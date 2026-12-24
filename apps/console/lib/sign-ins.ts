@@ -14,5 +14,5 @@ export function isNewPlace({ returnsTo, local }: SignInOrigin, { signIns }: Pick
 
 /** Where an agent has signed in from, latest first, each place once. */
 export function signInPlaces({ signIns }: Pick<AgentConnection, "signIns">): string[] {
-  return [...new Set(signIns.map(({ returnsTo, local }) => (local ? "an app on this computer" : plainText(returnsTo, HOST_LENGTH))))];
+  return [...new Set(signIns.map(({ returnsTo, local }) => (local ? "an app on your own device" : plainText(returnsTo, HOST_LENGTH))))];
 }

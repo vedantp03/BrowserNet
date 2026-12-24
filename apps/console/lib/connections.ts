@@ -12,18 +12,21 @@ const NOT_FROM_HERE = "This request did not come from the BrowserNet console, so
 const NOT_SENT = "The console is not connected to BrowserNet, so nothing was sent. Reload the page to see what is wrong.";
 const NAME_NEEDED = "Give it a name of up to 60 characters, on one line.";
 
-const refused = (message: string): ActionResult<never> => ({ kind: "refused", message });
+export const refused = (message: string): ActionResult<never> => ({ kind: "refused", message });
+
+const SIGNED_OUT = "You are not signed in any more. Reload the page to sign in again.";
 
 function explain(problem: ApiProblem, gone: string): string {
+  if (problem.kind === "signed_out") return SIGNED_OUT;
   if (problem.kind === "service" && problem.code === "NOT_FOUND") return gone;
   if (problem.kind === "unreachable" || problem.kind === "unexpected") return "BrowserNet did not give a clear answer. Reload the page to see where things stand.";
   return "BrowserNet turned this down. Reload the page and try again.";
 }
 
-async function run<T, V>(headers: HeaderReader, source: ApiSource, work: (api: OwnerApi) => Promise<ApiResult<T>>, value: (data: T) => V, gone = "This is no longer there. Reload the page."): Promise<ActionResult<V>> {
+export async function run<T, V>(headers: HeaderReader, source: ApiSource, work: (api: OwnerApi) => Promise<ApiResult<T>>, value: (data: T) => V, gone = "This is no longer there. Reload the page."): Promise<ActionResult<V>> {
   if (!checkSameOrigin(headers).ok) return refused(NOT_FROM_HERE);
   const connection = await source();
-  if (!connection.ok) return refused(NOT_SENT);
+  if (!connection.ok) return refused(connection.problem.kind === "signed_out" ? SIGNED_OUT : NOT_SENT);
   const result = await work(connection.api);
   return result.ok ? { kind: "done", value: value(result.data) } : refused(explain(result.problem, gone));
 }
@@ -76,10 +79,13 @@ export async function createKey(headers: HeaderReader, form: FormData, source: A
     // Asked first, so that no key is made that the page could not then explain.
     const info = await api.info();
     if (!info.ok) return info;
+    const { stdio } = info.data;
+    const isDesktop = form.get("kind") === "desktop";
+    if (isDesktop && stdio === null) return { ok: false, problem: { kind: "service", code: "NOT_FOUND" } };
     const created = await api.createAgentKey(name.data);
     if (!created.ok) return created;
     const { key } = created.data;
-    return { ok: true, data: form.get("kind") === "desktop" ? desktopConfig(info.data, key) : `Authorization: Bearer ${key}` };
+    return { ok: true, data: isDesktop && stdio !== null ? desktopConfig(stdio, key) : `Authorization: Bearer ${key}` };
   };
   return run(headers, source, make, (text) => text);
 }

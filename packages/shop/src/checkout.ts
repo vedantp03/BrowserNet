@@ -178,10 +178,10 @@ export function nextUpdate(checkout: Checkout, destination: Destination): Record
 
 const isError = ({ type }: ShopMessage): boolean => type === "error";
 /**
- * What the owner settles by paying in person, without a change to the total: their contact details, and that Shop
- * lets no agent spend their money.
+ * What the owner settles by paying in person, without a change to the total: their contact details, and whatever
+ * Shop says about an agent that would spend their money, also that it cannot tell right now.
  */
-const isSettledByPaying = ({ code = "" }: ShopMessage): boolean => code.startsWith("buyer_identity") || code === "payments_spend_permission_not_covered";
+const isSettledByPaying = ({ code = "" }: ShopMessage): boolean => code.startsWith("buyer_identity") || code.startsWith("payments_spend_permission");
 /** Steps that only a person can take on the store's page. */
 const isForOwner = (message: ShopMessage): boolean => message.severity === "requires_buyer_input" || message.severity === "requires_buyer_review" || isSettledByPaying(message);
 
@@ -200,22 +200,42 @@ export function deliversElsewhere(checkout: Checkout, key: string | null): boole
 
 const NOT_DELIVERED: Failure = { code: "MERCHANT_ERROR", message: "The store offers no delivery to your address for this item." };
 
+const isOpen = ({ status }: Checkout): boolean => status === "incomplete" || status === "requires_escalation";
+const problemOf = (checkout: Checkout): ShopMessage | undefined => checkout.messages.find((message) => isError(message) && !isForOwner(message));
+
+/** What the store calls the first things that are in the way. For the log, so whatever does not look like a code stays out. */
+export const problemCodes = (checkout: Checkout): string =>
+  checkout.messages
+    .filter(isError)
+    .slice(0, 5)
+    .map(({ code = "" }) => (/^[a-z][a-z0-9_.-]{0,79}$/i.test(code) ? code : "unnamed"))
+    .join(", ");
+
+/** Null for a code that BrowserNet does not know. */
+function meaningOf({ code = "" }: ShopMessage): Failure | null {
+  if (/^delivery_.*not_available|^no_delivery/.test(code)) return NOT_DELIVERED;
+  if (/stock|sold_out|^(?:merchandise|product|variant|item|line_item).*(?:unavailable|not_available)/.test(code)) return { code: "OUT_OF_STOCK", message: "The store does not have this item in the quantity you want." };
+  if (/^delivery_.*(required|invalid)$/.test(code)) return { code: "ACCOUNT_NOT_READY", message: "The store needs more than your saved Shop address has, such as a name or a phone number. Complete the address in Shop." };
+  return null;
+}
+
+/** Whether something is in the way that BrowserNet does not know. The store may only have trouble for a moment. */
+export function isUnexplained(checkout: Checkout): boolean {
+  const problem = isOpen(checkout) ? problemOf(checkout) : undefined;
+  return problem !== undefined && meaningOf(problem) === null;
+}
+
 /** Why the owner cannot be sent to this checkout, or null when they can. */
 export function obstacle(checkout: Checkout): Failure | null {
   const { status } = checkout;
   if (status === "canceled") return { code: "QUOTE_EXPIRED", message: "The store has closed this checkout." };
   if (status === "ready_for_complete" || status === "completed" || status === "complete_in_progress") return null;
-  if (status !== "incomplete" && status !== "requires_escalation") return { code: "PROTOCOL_ERROR", message: "The store's checkout is in a state that BrowserNet does not know." };
+  if (!isOpen(checkout)) return { code: "PROTOCOL_ERROR", message: "The store's checkout is in a state that BrowserNet does not know." };
 
-  const problem = checkout.messages.find((message) => isError(message) && !isForOwner(message));
+  const problem = problemOf(checkout);
   if (problem !== undefined) {
-    const { code = "", content = "" } = problem;
-    const observed = plain(content, 300);
-    const details = observed === "" ? {} : { observed };
-    if (/^delivery_.*not_available|^no_delivery/.test(code)) return { ...NOT_DELIVERED, ...details };
-    if (/stock|sold_out|^(?:merchandise|product|variant|item|line_item).*(?:unavailable|not_available)/.test(code)) return { code: "OUT_OF_STOCK", message: "The store does not have this item in the quantity you want.", ...details };
-    if (/^delivery_.*(required|invalid)$/.test(code)) return { code: "ACCOUNT_NOT_READY", message: "The store needs more than your saved Shop address has, such as a name or a phone number. Complete the address in Shop.", ...details };
-    return { code: "MERCHANT_ERROR", message: "The store does not accept this order as it is.", ...details };
+    const observed = plain(problem.content ?? "", 300);
+    return { ...(meaningOf(problem) ?? { code: "MERCHANT_ERROR", message: "The store does not accept this order as it is." }), ...(observed === "" ? {} : { observed }) };
   }
   const undelivered = shippingOf(checkout).some(({ groups }) => !groups?.length || groups.some(({ selected_option_id }) => !selected_option_id));
   return undelivered ? NOT_DELIVERED : null;

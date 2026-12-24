@@ -1,7 +1,9 @@
 import { join } from "node:path";
-import type { ExecuteResult, Purchase } from "@browsernet/contracts";
+import type { ExecuteResult, Purchase, PurchaseState, QuoteResult } from "@browsernet/contracts";
 import { afterEach, describe, expect, it } from "vitest";
+import { sleep } from "../src/async.ts";
 import { openPgliteStore } from "../src/index.ts";
+import type { Change } from "../src/store.ts";
 import { DEFAULT_TIMING } from "../src/timing.ts";
 import {
   ask,
@@ -10,6 +12,7 @@ import {
   auditOf,
   cleanUp,
   eventually,
+  FakeAccount,
   FakeRoute,
   FakeWallet,
   gate,
@@ -22,6 +25,7 @@ import {
   onCleanUp,
   orderFor,
   owner,
+  quoteFor,
   reach,
   submitting,
   tempDir,
@@ -372,5 +376,92 @@ describe("stop", () => {
     await reach(service, id, "confirmed");
     expect(outages).toBe(0);
     expect(route.executes).toHaveLength(1);
+  });
+});
+
+describe("a change that was saved although the answer got lost", () => {
+  const lost = (): Error => new Error("Connection terminated unexpectedly");
+
+  /** The next change that `isIt` picks is saved, and then fails. */
+  async function losing(isIt: (change: Change) => boolean, options: Omit<HarnessOptions, "store"> = {}) {
+    const real = await memoryStore();
+    let isDue = true;
+    const store = interceptStore(real, {
+      apply: async (seen, change, at) => {
+        const row = await real.apply(seen, change, at);
+        if (!isDue || !isIt(change)) return row;
+        isDue = false;
+        throw lost();
+      },
+    });
+    const heard = new Map<string, Set<PurchaseState>>();
+    const { service } = await harness({ ...options, store });
+    service.onChange(owner, (id) => void service.getPurchase(owner, id).then(({ state }) => heard.set(id, (heard.get(id) ?? new Set()).add(state)), () => undefined));
+    return { service, heard: (id: string) => [...(heard.get(id) ?? [])] };
+  }
+
+  it("still asks the owner", async () => {
+    const { service, heard } = await losing(({ to }) => to === "awaiting_approval");
+    const { id } = await ask(service);
+    await eventually(() => heard(id).includes("awaiting_approval"), "news of awaiting_approval");
+  });
+
+  it("still tells that a purchase was called off", async () => {
+    const { service, heard } = await losing(({ to }) => to === "abandoned");
+    const { id } = await askAndQuote(service);
+    await expect(service.decline(owner, id)).rejects.toThrow("terminated");
+    await eventually(() => heard(id).includes("abandoned"), "news of abandoned");
+  });
+
+  it("still tells that a quote has expired", async () => {
+    const { service, heard } = await losing(({ to }) => to === "failed", { script: { quote: (ctx) => ({ kind: "quoted", quote: { ...quoteFor(ctx), expiresAt: new Date(Date.now() + 300).toISOString() }, routeState: {} }) } });
+    const { id } = await ask(service);
+    await eventually(() => heard(id).includes("failed"), "news of failed");
+  });
+
+  it("still ends a hold", async () => {
+    const quote = async (): Promise<QuoteResult> => {
+      // Longer than it takes to look for holds that ran out, as with a real store.
+      await sleep(1_200);
+      return { kind: "failed", failure: { code: "ACCOUNT_NOT_READY", message: "Not connected." } };
+    };
+    const { service } = await losing(({ to }) => to === "on_hold", { account: new FakeAccount(), timing: { holdTtlMs: 200 }, script: { quote } });
+    const { id } = await ask(service);
+    expect((await reach(service, id, "failed")).failure?.code).toBe("ACCOUNT_NOT_READY");
+  });
+
+  it("still goes on with an approved purchase, once", async () => {
+    const real = await memoryStore();
+    let isDue = true;
+    const store = interceptStore(real, {
+      applyApproval: async (...given) => {
+        const row = await real.applyApproval(...given);
+        if (!isDue) return row;
+        isDue = false;
+        throw lost();
+      },
+    });
+    const { service, route } = await harness({ store });
+    const { id, quoteHash } = await askAndQuote(service);
+    await expect(service.approve(owner, id, quoteHash)).rejects.toThrow("terminated");
+    await reach(service, id, "confirmed");
+    expect(route.executes).toEqual([id]);
+  });
+
+  it("still gets the price of a request", async () => {
+    const real = await memoryStore();
+    let isDue = true;
+    const store = interceptStore(real, {
+      insert: async (...given) => {
+        const answer = await real.insert(...given);
+        if (!isDue) return answer;
+        isDue = false;
+        throw lost();
+      },
+    });
+    const { service } = await harness({ store });
+    await expect(ask(service)).rejects.toThrow("terminated");
+    const [purchase] = await service.listPurchases(owner);
+    await reach(service, purchase?.id ?? "none", "awaiting_approval");
   });
 });

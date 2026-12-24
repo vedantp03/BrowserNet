@@ -11,30 +11,44 @@ function Problem({ text }: { text: string | null }) {
   return text === null ? null : <p className="callout">{plainText(text, 300)}</p>;
 }
 
-/** The owner's account at Shop, which knows where orders go. The sign-in happens on Shop's own page. */
-export function StoreAccountSheet({ account, now }: { account: StoreAccountStatus; now: number }) {
+/** What is left to do while no account is connected. The sign-in happens on Shop's own page. */
+export function ConnectShop({ account, now }: { account: StoreAccountStatus; now: number }) {
   if (account.state === "connecting" && account.signIn) {
     const { url, code, expiresAt } = account.signIn;
     return (
-      <Sheet tone="asks">
-        <Row label="Next step">
-          <p className="lead">Allow BrowserNet on Shop’s page.</p>
+      <>
+        <p>
+          Allow BrowserNet on Shop’s page.
           {code !== null && (
-            <p>
+            <>
+              {" "}
               Shop shows a code. Only continue if it is <strong className="code">{plainText(code, 40)}</strong>
-            </p>
+            </>
           )}
-          <ExternalLink url={url} button="primary">
-            Open Shop
-          </ExternalLink>
-          <Countdown expiresAt={expiresAt} now={now} what={code === null ? "This link" : "This code"} />
-          <ActionButton action={disconnectShop} busy="Stopping">
-            Stop connecting
-          </ActionButton>
-        </Row>
-      </Sheet>
+        </p>
+        <ExternalLink url={url} button="primary">
+          Open Shop
+        </ExternalLink>
+        <Countdown expiresAt={expiresAt} now={now} what={code === null ? "This link" : "This code"} />
+        <ActionButton action={disconnectShop} busy="Stopping">
+          Stop connecting
+        </ActionButton>
+      </>
     );
   }
+  return (
+    <>
+      <p>BrowserNet uses it to fill in your delivery address and to follow your orders. You sign in on Shop’s own page, and BrowserNet never sees your password or your cards.</p>
+      <Problem text={account.problem} />
+      <ActionButton action={connectShop} busy="Asking Shop" primary>
+        Connect Shop
+      </ActionButton>
+    </>
+  );
+}
+
+/** The owner's account at Shop, which knows where orders go. */
+export function StoreAccountSheet({ account, now }: { account: StoreAccountStatus; now: number }) {
   if (account.state === "connected") {
     return (
       <Sheet>
@@ -64,11 +78,7 @@ export function StoreAccountSheet({ account, now }: { account: StoreAccountStatu
     <Sheet tone="asks">
       <Row label="Next step">
         <p className="lead">{account.state === "expired" ? "Your Shop sign-in has ended. Connect it again." : "Connect your Shop account."}</p>
-        <p>BrowserNet uses it to fill in your delivery address and to follow your orders. You sign in on Shop’s own page, and BrowserNet never sees your password or your cards.</p>
-        <Problem text={account.problem} />
-        <ActionButton action={connectShop} busy="Asking Shop" primary>
-          Connect Shop
-        </ActionButton>
+        <ConnectShop account={account} now={now} />
       </Row>
     </Sheet>
   );

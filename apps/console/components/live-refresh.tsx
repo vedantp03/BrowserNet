@@ -6,19 +6,16 @@ import { useEffect, useRef, useState } from "react";
 interface Props {
   /** Fingerprint of what this page shows. */
   version: string;
-  /** True while BrowserNet is working on something that the page shows. */
+  /** True while something is about to change. Any page can change at any time, such as when somebody signs out everywhere else. */
   active: boolean;
-  /** True when only the merchant can still change something, such as by cancelling an order. */
-  watching: boolean;
   source: string;
 }
 
 const INTERVAL_MS = 2_000;
 const MAX_INTERVAL_MS = 15_000;
-const WATCHING_INTERVAL_MS = 60_000;
 
 /** Asks the console server for a fingerprint, and re-renders the page only when that has changed. */
-export function LiveRefresh({ version, active, watching, source }: Props) {
+export function LiveRefresh({ version, active, source }: Props) {
   const router = useRouter();
   const [lost, setLost] = useState(false);
   const refreshedFor = useRef(version);
@@ -31,8 +28,7 @@ export function LiveRefresh({ version, active, watching, source }: Props) {
   }, [router, version]);
 
   useEffect(() => {
-    if (!active && !watching) return;
-    const interval = active ? INTERVAL_MS : WATCHING_INTERVAL_MS;
+    const interval = active ? INTERVAL_MS : MAX_INTERVAL_MS;
     const stop = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let misses = 0;
@@ -41,6 +37,8 @@ export function LiveRefresh({ version, active, watching, source }: Props) {
       if (document.visibilityState === "visible") {
         try {
           const response = await fetch(source, { cache: "no-store", signal: stop.signal });
+          // They signed out in another window. A page that loads as a whole leads to the sign-in.
+          if (response.status === 401) return window.location.reload();
           if (!response.ok) throw new Error(`status ${response.status}`);
           const latest = await response.text();
           if (stop.signal.aborted) return;
@@ -57,7 +55,7 @@ export function LiveRefresh({ version, active, watching, source }: Props) {
           if (misses >= 2) setLost(true);
         }
       }
-      timer = setTimeout(check, active ? Math.min(interval * 2 ** misses, MAX_INTERVAL_MS) : interval);
+      timer = setTimeout(check, Math.min(interval * 2 ** misses, MAX_INTERVAL_MS));
     };
     timer = setTimeout(check, interval);
 
@@ -72,7 +70,7 @@ export function LiveRefresh({ version, active, watching, source }: Props) {
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [active, router, source, version, watching]);
+  }, [active, router, source, version]);
 
   return (
     <div role="status" className="live">

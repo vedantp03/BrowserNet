@@ -44,6 +44,7 @@ claude mcp login browsernet
 ```
 
 The console has the steps for Codex, Cursor, VS Code, Claude Desktop and other apps that support MCP.
+Claude Desktop is not among them when [several people share one BrowserNet](#share-one-browsernet-with-others).
 Now ask your agent for something, such as "find me wool socks under $25 and request the best ones".
 The purchase shows up in the console.
 
@@ -81,7 +82,7 @@ Until you connect it again, BrowserNet cannot get prices or see news about your 
 A connection that you make in the console lasts, if this BrowserNet has [its own registration with Shop](#settings).
 Without a registration, that one ends after about an hour too.
 
-Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a browser, cannot reach a BrowserNet on your computer.
+Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a browser, cannot reach this BrowserNet, because it is not on the internet.
 
 ### Settings
 
@@ -150,6 +151,26 @@ You get no payment link, the store gets no order, and nothing is really bought.
 For each price, BrowserNet opens a checkout at the store that is never paid.
 These purchases are kept apart from real ones.
 
+## Share one BrowserNet with others
+
+```sh
+npm run accounts      # needs Photon, see above
+npm run invite        # in another window: a link for one new person
+```
+
+This is the first part of a hosted BrowserNet, and so far only for trying it out on your own computer with play money.
+Each person opens their invitation, enters their phone number, sends the text that the page shows, and gets a code to sign in with.
+The text has to go out over iMessage, from the phone or address that they entered.
+An invitation works once, within 30 days.
+After that their number is enough to sign in, on any device, and there are no passwords.
+Everybody has agents, a Shop account, texts and purchases of their own, and nobody sees those of anybody else.
+These accounts are kept apart from the BrowserNet that `npm start` runs, and the two cannot run at the same time.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `BROWSERNET_SECRET_KEY` | made at the first start, in `.data/shared-key.json` | Encrypts phone numbers, texts and sign-ins in the database. Nothing of that can be read again without it, so keep a copy. `openssl rand -base64 32` makes one |
+| `BROWSERNET_DATABASE_URL` | none | A Postgres database. Without it, one is kept in `.data/` |
+
 ## Practice without real stores
 
 ```sh
@@ -180,11 +201,24 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 
 ## Known limits
 
-- You pay at real stores yourself. BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
-- BrowserNet runs on your own computer for one owner, and answers texts only while it runs. A hosted version for many people needs accounts, and agents that fetch their texts themselves.
-- Claude Code is the only agent that can answer your texts so far. Other agents can still request purchases, and you can approve those by text.
-- Connecting Shop from a phone lasts about an hour, because Shop only lets a registered app stay connected through a page with a public address. A hosted version will not have this limit.
-- When the practice shop's BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand. It cannot reach any site, because its proxy ends with BrowserNet.
+- You pay at real stores yourself.
+  BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
+- BrowserNet runs on your own computer, and answers texts only while it runs.
+  It has [accounts for several people](#share-one-browsernet-with-others), but is not ready to be put on the internet yet.
+- With accounts, no agent can answer texts by itself yet, so the fixed rules do.
+  Agents can request purchases as usual.
+- With accounts, whoever has the phone has the account.
+  Somebody who gives up a phone number should delete their account first, because the number can go to somebody else.
+  A number cannot be changed yet.
+- With accounts, times on the pages are in the time zone of the computer that BrowserNet runs on.
+- Claude Code is the only agent that can answer your texts so far.
+  Other agents can still request purchases, and you can approve those by text.
+- Connecting Shop from a phone lasts about an hour, because Shop only lets a registered app stay connected through a page with a public address.
+  A hosted version will not have this limit.
+- When the practice shop's BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand.
+  It cannot reach any site, because its proxy ends with BrowserNet.
 - Only one BrowserNet process may use a database at a time.
-- A program that can read your files can read BrowserNet's keys in `.data/`, and then approve purchases. Run agents that you do not trust in a sandbox without access to that folder.
-- While BrowserNet runs, no other program can answer in its place at `localhost`. While it does not run, another program can, so do not type the console's password when BrowserNet is off.
+- A program that can read your files can read BrowserNet's keys in `.data/`, and then approve purchases.
+  Run agents that you do not trust in a sandbox without access to that folder.
+- While BrowserNet runs, no other program can answer in its place at `localhost`.
+  While it does not run, another program can, so do not type the console's password when BrowserNet is off.

@@ -11,7 +11,8 @@ import { createCredentials, type Credentials } from "./credentials.ts";
 import { createSandboxCatalog } from "./sandbox-catalog.ts";
 import type { PhoneFiles } from "./phone.ts";
 import { createSecretMemory, type SecretFile } from "./secret-file.ts";
-import { closeAll, DEFAULT_API_PORT, DEFAULT_CONSOLE_URL, serve } from "./serve.ts";
+import { closeAll } from "./closers.ts";
+import { DEFAULT_API_PORT, DEFAULT_CONSOLE_URL, serve } from "./serve.ts";
 
 type ServiceDeps = Parameters<typeof createPurchaseService>[0];
 type Sandbox = Awaited<ReturnType<typeof startSandbox>>;

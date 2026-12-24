@@ -13,6 +13,7 @@ import { type Browser, type BrowserContext, type BrowserContextOptions, chromium
 import { writeConsoleOpener } from "../../api/src/open-console.ts";
 import { type FakeApi, NEW_KEY, NO_PHONE, startFakeApi } from "./fake-api.ts";
 import { PAY_URL, STORE_ACCOUNTS, TEXTS } from "./fixtures.ts";
+import { lowContrast, NARROW, tooWide } from "./looks.ts";
 import { freePort } from "./ports.ts";
 
 const CONSOLE_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -105,59 +106,12 @@ async function watch(context: BrowserContext): Promise<void> {
   context.on("weberror", (error) => problems.push(`uncaught: ${error.error().message}`));
 }
 
-/** WCAG contrast of every visible text node against the nearest solid background. */
-async function lowContrast(page: Page): Promise<string[]> {
-  // tsx compiles with keepNames, which calls this helper inside functions sent to the page.
-  await page.evaluate("globalThis.__name = (value) => value");
-  return page.evaluate(() => {
-    const parse = (color: string) => (color.match(/[\d.]+/g) ?? []).map(Number);
-    const luminance = ([r = 0, g = 0, b = 0]: number[]) => {
-      const [lr = 0, lg = 0, lb = 0] = [r, g, b].map((value) => {
-        const c = value / 255;
-        return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-      });
-      return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
-    };
-    const background = (start: Element | null): number[] => {
-      for (let element = start; element; element = element.parentElement) {
-        const color = parse(getComputedStyle(element).backgroundColor);
-        if (color.length >= 3 && color[3] !== 0) return color;
-      }
-      return [255, 255, 255];
-    };
-    const found: string[] = [];
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-    while (walker.nextNode()) {
-      const element = walker.currentNode.parentElement;
-      const text = walker.currentNode.textContent?.trim();
-      if (!element || !text || !element.checkVisibility() || element.closest("script, noscript, .visually-hidden, .skip, :disabled")) continue;
-      const a = luminance(parse(getComputedStyle(element).color));
-      const b = luminance(background(element));
-      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
-      if (ratio < 4.5) found.push(`${ratio.toFixed(2)} "${text.slice(0, 40)}"`);
-    }
-    return found;
-  });
-}
-
 const VIEWS = [
   { name: "desktop-light", width: 1280, height: 900, colorScheme: "light" },
   { name: "desktop-dark", width: 1280, height: 900, colorScheme: "dark" },
   { name: "mobile-light", width: 375, height: 812, colorScheme: "light" },
   { name: "mobile-dark", width: 375, height: 812, colorScheme: "dark" },
 ] as const;
-
-/** The narrowest phones, and a page that somebody has zoomed in on. */
-const NARROW = 320;
-
-/** What sticks out on the right, for the report. */
-const tooWide = (page: Page): Promise<string | null> =>
-  page.evaluate(() => {
-    const { scrollWidth, clientWidth } = document.documentElement;
-    if (scrollWidth <= clientWidth) return null;
-    const wide = [...document.querySelectorAll("body *")].filter((element) => element.getBoundingClientRect().right > clientWidth + 0.5);
-    return `${scrollWidth - clientWidth}px too wide: ${wide.slice(-3).map((element) => `<${element.tagName.toLowerCase()} class="${element.className}"> ${(element.textContent ?? "").slice(0, 40)}`).join(" | ")}`;
-  });
 
 /** One image per page with all four views side by side, so that a person can review them quickly. */
 async function contactSheet(browser: Browser, name: string): Promise<void> {
@@ -237,7 +191,7 @@ async function checkRules({ api, app }: World): Promise<void> {
   const policy = String(home.headers["content-security-policy"]);
   check("CSP has a nonce and no unsafe source", /'nonce-[^']+'/.test(policy) && !policy.includes("unsafe") && policy.includes("frame-ancestors 'none'"), policy);
   check("X-Frame-Options is DENY", home.headers["x-frame-options"] === "DENY");
-  check("Referrer-Policy is no-referrer", home.headers["referrer-policy"] === "no-referrer");
+  check("Referrer-Policy tells other sites nothing", home.headers["referrer-policy"] === "same-origin");
   const rebound = await rawRequest(app.port, { headers: { host: `evil.example:${app.port}`, authorization } });
   check("another Host is refused", rebound.status === 421 && !rebound.body.includes("Sandbox"), String(rebound.status));
   const reboundLive = await rawRequest(app.port, { path: "/live", headers: { host: "evil.example", authorization } });
@@ -578,7 +532,7 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await page.getByRole("button", { name: "Disconnect Codex on the work laptop" }).click();
   await page.getByRole("button", { name: "Disconnect Codex on the work laptop" }).waitFor({ state: "detached" });
   check("an agent can be disconnected", api.agents.find(({ id }) => id === "agt_codex")?.disconnectedAt !== null && asked.length === 5);
-  check("the list says where an agent signed in from", await page.getByText("Signed in from an app on this computer and agents.example.").count().then((count) => count === 1));
+  check("the list says where an agent signed in from", await page.getByText("Signed in from an app on your own device and agents.example.").count().then((count) => count === 1));
 
   // Saying yes to an app takes the owner back to it.
   await context.route("http://127.0.0.1:52001/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>App</title>Connected" }));

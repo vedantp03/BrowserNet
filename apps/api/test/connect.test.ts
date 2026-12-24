@@ -9,6 +9,7 @@ import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprot
 import { describe, expect, it, onTestFinished } from "vitest";
 import { z } from "zod";
 import { openAgentRegistry } from "../src/agents.ts";
+import { createAppClients } from "../src/app-clients.ts";
 import { createSecretFile, createSecretMemory } from "../src/secret-file.ts";
 import { AGENT_KEY, bearer, CONSOLE_URL, listen, openApi, OWNER_TOKEN, rawRequest, type TestApi } from "./helpers.ts";
 
@@ -364,8 +365,7 @@ describe("the list of agents on disk", () => {
     const path = await temporaryPath();
     const first = await openAgentRegistry({ file: createSecretFile(path) });
     const { key, agent } = await first.createKey("Desktop");
-    const client = await first.registerClient("App", [RETURN_TO]);
-    const tokens = await first.signIn(client, { name: "App" }, HERE);
+    const tokens = await first.signIn({ id: "app_1", appName: "App", redirectUris: [RETURN_TO] }, { name: "App" }, HERE);
     await first.close();
     expect((await stat(path)).mode & 0o777).toBe(0o600);
     const saved = await readFile(path, "utf8");
@@ -374,7 +374,6 @@ describe("the list of agents on disk", () => {
     const second = await openAgentRegistry({ file: createSecretFile(path) });
     expect(second.identify(key)).toBe(agent.id);
     expect(second.identify(tokens?.accessToken ?? "")).toBe(tokens?.agentId);
-    expect(second.client(client.id)).toEqual(client);
     await second.close();
   });
 
@@ -402,24 +401,43 @@ describe("the list of agents on disk", () => {
     }
   });
 
-  it("does not let registrations pile up, or push out the ones in use", async () => {
-    const agents = await openAgentRegistry({ file: createSecretMemory() });
-    const used = await agents.registerClient("Used", [RETURN_TO]);
-    await agents.signIn(used, { name: "Used" }, HERE);
-    const unused = await agents.registerClient("Unused", [RETURN_TO]);
-    for (let i = 0; i < 200; i++) await agents.registerClient("Flood", [RETURN_TO]);
-    expect(agents.client(used.id)).not.toBeNull();
-    expect(agents.client(unused.id)).toBeNull();
-    // One that was pushed out while the owner was deciding still gets in, and stays.
-    expect(await agents.signIn(unused, { name: "Unused" }, HERE)).not.toBeNull();
-    expect(agents.client(unused.id)).not.toBeNull();
+  it("still knows the apps from the time when it kept a list of them", async () => {
+    const file = createSecretMemory();
+    const app = { id: "app_1", appName: "Old app", redirectUris: [RETURN_TO] };
+    await file.save({ agents: [], clients: [{ ...app, registeredAt: "2026-01-01T00:00:00.000Z" }] });
+    for (let restart = 0; restart < 2; restart += 1) {
+      const agents = await openAgentRegistry({ file });
+      const clients = createAppClients({ key: "key", earlier: (id) => agents.earlierClient(id) });
+      expect(clients.find("app_1")).toEqual(app);
+      expect(clients.find("app_2")).toBeNull();
+      await agents.createKey("Something to save");
+    }
+  });
+});
+
+describe("apps that register", () => {
+  const clients = createAppClients({ key: "key" });
+
+  it("are known by their ID alone, however many there are", () => {
+    const app = clients.register("Caf\u00e9 \ud83d\uded2", [RETURN_TO, "https://example.com/back?x=1"]);
+    expect(createAppClients({ key: "key" }).find(app.id)).toEqual(app);
+    expect(app.id).toMatch(/^[\x21-\x7e]+$/);
+    expect(clients.register("Caf\u00e9 \ud83d\uded2", app.redirectUris).id).toBe(app.id);
   });
 
-  it("always has room for the next app", async () => {
-    const agents = await openAgentRegistry({ file: createSecretMemory() });
-    for (let i = 0; i < 200; i++) await agents.signIn(await agents.registerClient("In use", [RETURN_TO]), { name: "In use" }, HERE);
-    const next = await agents.registerClient("Next", [RETURN_TO]);
-    expect(agents.client(next.id)).toEqual(next);
+  it("cannot make up or change an ID", () => {
+    const { id } = clients.register("App", [RETURN_TO]);
+    const [content = "", signature = ""] = id.slice("app_".length).split(".");
+    const forged = Buffer.from(JSON.stringify(["App", ["https://attacker.example/back"]])).toString("base64url");
+    const others = [`app_${forged}.${signature}`, `app_${content}.${"A".repeat(43)}`, `app_${content}`, `${id}x`, "", createAppClients({ key: "another" }).register("App", [RETURN_TO]).id];
+    for (const other of others) expect(clients.find(other)).toBeNull();
+  });
+
+  it("are refused when their addresses would not fit into a link", async () => {
+    const app = appFor(await openApi());
+    const long = Array.from({ length: 10 }, (_, index) => `https://example.com/${"x".repeat(500)}${index}`);
+    expect(await app.register(long)).toMatchObject({ status: 400, body: { error: "invalid_redirect_uri" } });
+    expect((await app.register(long.slice(0, 4))).status).toBe(201);
   });
 });
 

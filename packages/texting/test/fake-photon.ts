@@ -32,9 +32,13 @@ function frame(text: string): Buffer {
   return Buffer.concat([head, body]);
 }
 
-/** Takes the complete text frames out of what a client has sent. */
-function readFrames(data: Buffer): { texts: string[]; rest: Buffer } {
+/** Says goodbye, as both ends have to before either hangs up. */
+const GOODBYE = Buffer.from([0x88, 0]);
+
+/** Takes the complete text frames out of what a client has sent, and whether it wants to end the connection. */
+function readFrames(data: Buffer): { texts: string[]; isClosing: boolean; rest: Buffer } {
   const texts: string[] = [];
+  let isClosing = false;
   let rest = data;
   while (rest.length >= 6) {
     const short = (rest[1] ?? 0) & 0x7f;
@@ -43,10 +47,12 @@ function readFrames(data: Buffer): { texts: string[]; rest: Buffer } {
     if (rest.length < start + 4 + length) break;
     const mask = rest.subarray(start, start + 4);
     const body = Buffer.from(rest.subarray(start + 4, start + 4 + length).map((byte, index) => byte ^ (mask[index % 4] ?? 0)));
-    if (((rest[0] ?? 0) & 0x0f) === 1) texts.push(body.toString("utf8"));
+    const kind = (rest[0] ?? 0) & 0x0f;
+    if (kind === 1) texts.push(body.toString("utf8"));
+    if (kind === 8) isClosing = true;
     rest = rest.subarray(start + 4 + length);
   }
-  return { texts, rest };
+  return { texts, isClosing, rest };
 }
 
 async function readBody(request: IncomingMessage): Promise<string> {
@@ -63,16 +69,25 @@ export async function startFakePhoton() {
   const byKey = new Map<string, unknown>();
   let made = 0;
   const user = (id: string, handle: string) => ({ id, handle, kind: "person", platform: "imessage", projectId: PROJECT, metadata: {}, details: {} });
-  const space = (kind: string) => ({ id: SPACE, kind, platform: "imessage", projectId: PROJECT, metadata: {}, details: {}, participantIds: [] });
+  /** Everybody has a conversation of their own with the line. */
+  const spaceOf = (handle: string): string => (handle === OWNER_NUMBER ? SPACE : `pho_spc_${handle}`);
+  const space = (kind: string, id = SPACE) => ({ id, kind, platform: "imessage", projectId: PROJECT, metadata: {}, details: {}, participantIds: [] });
   const photon = {
     /** Photon's own clock. */
     now: Date.parse("2026-03-04T10:00:00.000Z"),
     key: PHOTON_KEY,
+    /** Does not answer when the other end wants to hang up, like a server behind a connection that is gone. */
+    isDeaf: false,
     /** Every text that reached the phone. */
     texts: [] as string[],
+    /** The same texts, by whose phone they reached. */
+    inbox: new Map<string, string[]>(),
+    textsTo: (handle: string): string[] => photon.inbox.get(spaceOf(handle)) ?? [],
     /** Every request to send, repeated ones too. */
     requests: [] as Sent[],
     subscriptions: [] as number[],
+    /** The first event that is still kept. Nobody can go on from a place before it. */
+    keptFrom: 0,
     /** What the next requests to send get instead of an answer. "lost" sends the text and then breaks the connection. */
     failures: [] as (({ status: number; code: string } & { onlyFor?: RegExp }) | "lost")[],
     url: "",
@@ -80,6 +95,8 @@ export async function startFakePhoton() {
     permissions: new Set(PERMISSIONS),
     /** The numbers that have a place in the project. */
     seats: [] as Seat[],
+    /** What a request has to wait for before it is dealt with. */
+    waitFor: (async () => undefined) as (method: string, path: string, body: string) => Promise<void>,
     /** Why nobody else gets a place, if so. */
     full: null as { status: number; code: string } | null,
     /** Gives somebody a place, as the dashboard does. */
@@ -104,7 +121,7 @@ export async function startFakePhoton() {
         metadata: changes.transport === null ? {} : { transport: changes.transport ?? "imessage" },
         sentBy: user("pho_usr_owner", changes.from ?? OWNER_NUMBER),
         ...(!changes.withoutReceiver && { receivedBy: user(AGENT, LINE_NUMBER) }),
-        space: space(changes.kind ?? "direct"),
+        space: space(changes.kind ?? "direct", spaceOf(changes.from ?? OWNER_NUMBER)),
         timestamps: { receivedAt: at },
       });
       return id;
@@ -129,7 +146,7 @@ export async function startFakePhoton() {
         deletedAt: null,
         metadata: {},
         sentBy: user(AGENT, LINE_NUMBER),
-        space: space("direct"),
+        space: space("direct", photon.requests.findLast(({ content }) => content.type === "text")?.spaceId),
         failure: { code: "RECIPIENT_UNREACHABLE", status: 422, title: "Recipient Unreachable", type: "https://photon.codes/docs/problems/recipient-unreachable" },
         timestamps: { dispatchedAt: at, failedAt: at },
       });
@@ -155,6 +172,7 @@ export async function startFakePhoton() {
 
   const server = createServer(async (request, response) => {
     const body = await readBody(request);
+    await photon.waitFor(request.method ?? "", request.url ?? "", body);
     const answer = (status: number, value: unknown): void => void response.writeHead(status, { "content-type": status < 400 ? "application/json" : "application/problem+json" }).end(JSON.stringify(value));
     const refuse = (status: number, code: string): void => answer(status, { status, code, title: code, type: "about:blank", detail: "private detail" });
     if (!isAllowed(request)) return refuse(401, "NOT_AUTHENTICATED");
@@ -194,7 +212,10 @@ export async function startFakePhoton() {
     if (applies && failure !== "lost") return refuse(failure.status, failure.code);
     let message = key === undefined ? undefined : byKey.get(key);
     if (message === undefined) {
-      if (sent.content.type === "text") photon.texts.push(sent.content.text ?? "");
+      if (sent.content.type === "text") {
+        photon.texts.push(sent.content.text ?? "");
+        photon.inbox.set(sent.spaceId, [...(photon.inbox.get(sent.spaceId) ?? []), sent.content.text ?? ""]);
+      }
       const at = new Date(photon.now).toISOString();
       message = { id: `pho_msg_out_${photon.texts.length}`, platform: "imessage", projectId: PROJECT, status: "dispatched", content: sent.content, createdAt: at, updatedAt: at, deletedAt: null, metadata: {}, timestamps: { dispatchedAt: at } };
       if (key !== undefined) byKey.set(key, message);
@@ -216,14 +237,19 @@ export async function startFakePhoton() {
     socket.write(frame(`0${JSON.stringify({ sid: "s", upgrades: [], pingInterval: 25_000, pingTimeout: 20_000, maxPayload: 1_000_000 })}`));
     let buffered: Buffer = Buffer.alloc(0);
     socket.on("data", (chunk: Buffer) => {
-      const { texts, rest } = readFrames(Buffer.concat([buffered, chunk]));
+      const { texts, isClosing, rest } = readFrames(Buffer.concat([buffered, chunk]));
       buffered = rest;
+      if (isClosing && !photon.isDeaf) return void socket.end(GOODBYE);
       for (const text of texts) {
         if (text === "40") socket.write(frame(`40${JSON.stringify({ sid: "n" })}`));
         const subscribe = /^421(\["subscribe",.*)$/.exec(text)?.[1];
         if (subscribe === undefined) continue;
         const [, { startSeq, apiVersion }] = JSON.parse(subscribe) as [string, { startSeq: number; apiVersion: string }];
         photon.subscriptions.push(startSeq);
+        if (startSeq !== 0 && startSeq < photon.keptFrom) {
+          socket.write(frame(`431${JSON.stringify([{ ok: false, error: { code: "protocol_violation", message: "startSeq is not kept any more", fatal: true, retryable: false } }])}`));
+          continue;
+        }
         const from = startSeq === 0 ? (events.at(-1)?.seq ?? 40) : startSeq;
         socket.write(frame(`431${JSON.stringify([{ ok: true, apiVersion, startSeq: from, connectionId: "c" }])}`));
         listeners.set(socket, from);
@@ -237,3 +263,5 @@ export async function startFakePhoton() {
   photon.url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   return photon;
 }
+
+export type FakePhoton = Awaited<ReturnType<typeof startFakePhoton>>;

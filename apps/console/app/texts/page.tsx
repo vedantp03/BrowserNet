@@ -16,16 +16,16 @@ export default async function TextsPage() {
   const [texts, info, account, helpers] = await Promise.all([loadTexts(), loadInfo(), loadStoreAccount(), loadTextHelpers()]);
   if (!texts.ok) return <ProblemPage problem={texts.problem} />;
   if (!info.ok) return <ProblemPage problem={info.problem} />;
-  const { canTextPhones } = info.data;
+  const { canTextPhones, hasAccounts } = info.data;
   const { phone } = texts.data;
   const isOnPhone = phone !== null && phone.state !== "waiting";
   const needsShop = account.ok && account.data !== null && account.data.state !== "connected";
   return (
     <>
-      <LiveRefresh version={textsVersion(texts.data, account.ok ? account.data : null)} active watching source="/live?texts" />
+      <LiveRefresh version={textsVersion(texts.data, account.ok ? account.data : null)} active source="/live?texts" />
       <header className="page-head">
         <h1>Texts</h1>
-        <p className="lede">Text what you want. BrowserNet answers with one item and its full price. Nothing is bought without your YES.</p>
+        {texts.data.messages.length === 0 && <p className="lede">Text what you want. BrowserNet answers with one item and its full price. Nothing is bought without your YES.</p>}
       </header>
       {needsShop && (
         <p className="callout notice">
@@ -36,7 +36,7 @@ export default async function TextsPage() {
       <ComposeText />
       <p className="note">{!isOnPhone ? `This page stands in for your phone${canTextPhones ? " until you connect it below" : ""}.` : "The same conversation is on your phone. You can write in either place."}</p>
       <Sheet>
-        <PhoneRow phone={phone} canConnect={canTextPhones} />
+        <PhoneRow phone={phone} canConnect={canTextPhones} isAccount={hasAccounts} />
         {helpers.ok && <TextHelperRow helpers={helpers.data} />}
       </Sheet>
     </>

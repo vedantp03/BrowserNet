@@ -119,9 +119,6 @@ export function DecisionPanel({ purchaseId, quoteHash, amount, expiresAt, now, s
               : `Approving lets BrowserNet pay this merchant exactly ${changed ? "the total you approve" : seen.amount}, once. If the price or the items change at the checkout, it stops.`}
         </p>
       )}
-      <noscript>
-        <p className="callout">Approving and declining need JavaScript, which is turned off in this browser.</p>
-      </noscript>
     </div>
   );
 }

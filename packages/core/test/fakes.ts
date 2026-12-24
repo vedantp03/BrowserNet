@@ -37,7 +37,8 @@ import {
 } from "@browsernet/contracts";
 import { PGlite } from "@electric-sql/pglite";
 import { createPurchaseService, type OwnerPolicy, type Store, type Timing } from "../src/index.ts";
-import { openStore, pgliteDriver } from "../src/store.ts";
+import { pgliteDatabase } from "../src/database.ts";
+import { openStore } from "../src/store.ts";
 
 export const CARD_NUMBER = "4000009990001984";
 export const CARD_CVC = "739";
@@ -285,7 +286,7 @@ const idleDatabases: PGlite[] = [];
 export async function memoryStore(): Promise<Store> {
   const db = idleDatabases.pop() ?? (await PGlite.create());
   await db.exec("DROP TABLE IF EXISTS audit_events, purchases");
-  const store = await openStore({ ...pgliteDriver(db), close: async () => undefined });
+  const store = await openStore({ ...pgliteDatabase(db), close: async () => undefined });
   onCleanUp(async () => {
     await store.close();
     idleDatabases.push(db);

@@ -11,30 +11,24 @@ import {
   MetricsSchema,
   NewAgentKeySchema,
   PhoneAnswerSchema,
-  type PhoneConnector,
   PhoneSetupSchema,
-  type ProductCatalog,
   ProductLookupSchema,
   ProductPageSchema,
   ProductSchema,
   ProductSearchSchema,
   PurchaseRequestSchema,
   PurchaseSchema,
-  type PurchaseService,
   ReceiptSchema,
   SignInAnswerSchema,
   type StoreAccount,
   StoreAccountStatusSchema,
   TextConversationSchema,
   TextHelperChoiceSchema,
-  type TextHelperChooser,
   TextHelpersSchema,
-  type TextLine,
 } from "@browsernet/contracts";
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from "fastify";
 import { agentRoutes, resourceMetadataUrl } from "./agent-routes.ts";
-import type { AgentRegistry } from "./agents.ts";
-import { type ApiAuth, createAuthenticator } from "./auth.ts";
+import { accountRoutes, type Accounts } from "./account-routes.ts";
 import { ApiError, describeUnexpected, toApiError } from "./errors.ts";
 import { hasRepeatedHeader, isLocalHost, originOf, portOf } from "./origin.ts";
 import {
@@ -56,30 +50,27 @@ import {
   PurchaseParamsSchema,
 } from "./schemas.ts";
 import { SCOPE, type SignIn } from "./sign-in.ts";
+import { type Caller, type Identify, type Space, spaceUnavailable } from "./space.ts";
 
-type Access = "public" | "both" | Actor["kind"];
+/** "operator" is whoever runs a BrowserNet for many people. Being one gives no access to anybody's purchases. */
+type Access = "public" | "both" | "operator" | Actor["kind"];
 
 declare module "fastify" {
   interface FastifyContextConfig {
     access?: Access;
   }
   interface FastifyRequest {
-    actor: Actor | null;
+    caller: Caller | null;
   }
 }
 
 export interface ApiOptions {
-  service: PurchaseService;
-  auth: ApiAuth;
-  catalog: ProductCatalog;
-  /** Null when the stores need no account of the owner's. */
-  storeAccount: StoreAccount | null;
-  texts: TextLine;
-  helpers: TextHelperChooser;
-  phone: PhoneConnector;
-  agents: AgentRegistry;
+  /** The only way to anybody's space. */
+  identify: Identify;
   signIn: SignIn;
-  info: Pick<AppInfo, "mode" | "limits" | "canTextPhones"> & { stdio: Omit<AppInfo["stdio"], "env"> };
+  /** Null when there is one owner, who has a token instead of an account. */
+  accounts: Accounts | null;
+  info: Pick<AppInfo, "mode" | "limits" | "canTextPhones"> & { stdio: Omit<NonNullable<AppInfo["stdio"]>, "env"> | null };
   /** Receives unexpected errors with their ID. Defaults to stderr. */
   log?: (line: string) => void;
 }
@@ -88,9 +79,15 @@ const BODY_LIMIT_BYTES = 8 * 1024;
 /** Time for requests in progress to finish once the server is closing. */
 const CLOSE_GRACE_MS = 1_000;
 
-function actorOf(request: FastifyRequest): Actor {
-  if (request.actor === null) throw new Error("A handler ran without an authenticated actor");
-  return request.actor;
+export function callerOf(request: FastifyRequest): Caller {
+  if (request.caller === null) throw new Error("A handler ran for nobody in particular");
+  return request.caller;
+}
+const actorOf = (request: FastifyRequest): Actor => callerOf(request).actor;
+function spaceOf(request: FastifyRequest): Space {
+  const { space } = callerOf(request);
+  if (space === null) throw spaceUnavailable();
+  return space;
 }
 
 function purchaseId(request: FastifyRequest): string {
@@ -108,9 +105,8 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export function createApi(options: ApiOptions): FastifyInstance {
-  const { service, catalog, storeAccount, texts, helpers, phone, agents, signIn, info } = options;
+  const { identify, signIn, accounts, info } = options;
   const log = options.log ?? ((line: string) => void process.stderr.write(`${line}\n`));
-  const authenticate = createAuthenticator(options.auth);
   const closing = new AbortController();
 
   function sendError(error: unknown, request: FastifyRequest, reply: FastifyReply): FastifyReply {
@@ -150,7 +146,7 @@ export function createApi(options: ApiOptions): FastifyInstance {
     else parseJson(request, typeof body === "string" ? body : body.toString("utf8"), done);
   });
 
-  app.decorateRequest("actor", null);
+  app.decorateRequest("caller", null);
   app.setErrorHandler(sendError);
   app.setNotFoundHandler(() => {
     throw new ApiError(404, "NOT_FOUND", "There is nothing at this address");
@@ -169,12 +165,18 @@ export function createApi(options: ApiOptions): FastifyInstance {
     // Unknown addresses have no access rule and need a credential too.
     const access = request.routeOptions.config.access ?? "both";
     if (access === "public") return;
-    const actor = hasRepeatedHeader(request, "authorization") ? null : authenticate(request.headers.authorization);
-    if (actor === null) throw new ApiError(401, "UNAUTHORIZED", "Send a valid credential as a bearer token");
-    if (access !== "both" && access !== actor.kind) {
+    const authorization = hasRepeatedHeader(request, "authorization") ? undefined : request.headers.authorization;
+    const refused = new ApiError(401, "UNAUTHORIZED", "Send a valid credential as a bearer token");
+    if (access === "operator") {
+      if (accounts?.isOperator(authorization) !== true) throw refused;
+      return;
+    }
+    const caller = await identify(authorization);
+    if (caller === null) throw refused;
+    if (access !== "both" && access !== caller.actor.kind) {
       throw new ApiError(403, "FORBIDDEN", access === "owner" ? "Only the owner can do this" : "Only an agent can do this");
     }
-    request.actor = actor;
+    request.caller = caller;
   });
 
   app.addHook("onSend", async (_request, reply) => {
@@ -208,26 +210,27 @@ export function createApi(options: ApiOptions): FastifyInstance {
   }
 
   void app.register(agentRoutes, { signIn });
+  if (accounts !== null) void app.register(accountRoutes, { accounts });
 
   app.get("/healthz", { config: { access: "public" } }, async () => ({ ok: true }));
 
   app.get("/v1/merchants", { config: { access: "both" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
-    return PublicMerchantsSchema.parse(service.merchants());
+    return PublicMerchantsSchema.parse(spaceOf(request).service.merchants());
   });
 
   app.post("/v1/purchases", { config: { access: "agent" } }, async (request, reply) => {
     parseInput(NoQuerySchema, request.query, "query");
     const key = parseInput(IdempotencyKeySchema, request.headers["idempotency-key"], "headers.idempotency-key");
     const body = parseInput(PurchaseRequestSchema, request.body, "body");
-    const purchase = await service.requestPurchase(actorOf(request), body, key);
+    const purchase = await spaceOf(request).service.requestPurchase(actorOf(request), body, key);
     return reply.code(202).send(PurchaseSchema.parse(purchase));
   });
 
   app.get("/v1/purchases", { config: { access: "both" } }, async (request) => {
     const { state, limit } = parseInput(ListQuerySchema, request.query, "query");
     const filter = { ...(state && { states: state }), ...(limit !== undefined && { limit }) };
-    return PurchaseListSchema.parse(await service.listPurchases(actorOf(request), filter));
+    return PurchaseListSchema.parse(await spaceOf(request).service.listPurchases(actorOf(request), filter));
   });
 
   app.get("/v1/purchases/:id", { config: { access: "both" } }, async (request, reply) => {
@@ -235,12 +238,12 @@ export function createApi(options: ApiOptions): FastifyInstance {
     const query = parseInput(GetQuerySchema, request.query, "query");
     const actor = actorOf(request);
     const { wait_ms: waitMs } = query;
-    if (!waitMs) return PurchaseSchema.parse(await service.getPurchase(actor, id));
+    if (!waitMs) return PurchaseSchema.parse(await spaceOf(request).service.getPurchase(actor, id));
 
     return whileConnected(reply, async (signal) => {
       // The service takes no abort signal, so an abandoned wait ends inside it at its own timeout.
-      const whileIn = query.while ?? [(await untilAborted(service.getPurchase(actor, id), signal)).state];
-      return PurchaseSchema.parse(await untilAborted(service.waitForChange(actor, id, whileIn, waitMs), signal));
+      const whileIn = query.while ?? [(await untilAborted(spaceOf(request).service.getPurchase(actor, id), signal)).state];
+      return PurchaseSchema.parse(await untilAborted(spaceOf(request).service.waitForChange(actor, id, whileIn, waitMs), signal));
     });
   });
 
@@ -248,162 +251,166 @@ export function createApi(options: ApiOptions): FastifyInstance {
     const id = purchaseId(request);
     parseInput(NoQuerySchema, request.query, "query");
     const { quoteHash } = parseInput(ApproveBodySchema, request.body, "body");
-    return PurchaseSchema.parse(await service.approve(actorOf(request), id, quoteHash));
+    return PurchaseSchema.parse(await spaceOf(request).service.approve(actorOf(request), id, quoteHash));
   });
 
   app.post("/v1/purchases/:id/decline", { config: { access: "owner" } }, async (request) => {
     const id = purchaseId(request);
     parseInput(NoQuerySchema, request.query, "query");
     parseInput(NoBodySchema, request.body, "body");
-    return PurchaseSchema.parse(await service.decline(actorOf(request), id));
+    return PurchaseSchema.parse(await spaceOf(request).service.decline(actorOf(request), id));
   });
 
   app.post("/v1/purchases/:id/cancel", { config: { access: "both" } }, async (request) => {
     const id = purchaseId(request);
     parseInput(NoQuerySchema, request.query, "query");
     parseInput(NoBodySchema, request.body, "body");
-    return PurchaseSchema.parse(await service.cancel(actorOf(request), id));
+    return PurchaseSchema.parse(await spaceOf(request).service.cancel(actorOf(request), id));
   });
 
   app.post("/v1/purchases/:id/check", { config: { access: "owner" } }, async (request) => {
     const id = purchaseId(request);
     parseInput(NoQuerySchema, request.query, "query");
     parseInput(NoBodySchema, request.body, "body");
-    return PurchaseSchema.parse(await service.checkNow(actorOf(request), id));
+    return PurchaseSchema.parse(await spaceOf(request).service.checkNow(actorOf(request), id));
   });
 
   app.post("/v1/purchases/:id/retry", { config: { access: "owner" } }, async (request) => {
     const id = purchaseId(request);
     parseInput(NoQuerySchema, request.query, "query");
     parseInput(NoBodySchema, request.body, "body");
-    return PurchaseSchema.parse(await service.retry(actorOf(request), id));
+    return PurchaseSchema.parse(await spaceOf(request).service.retry(actorOf(request), id));
   });
 
   app.post("/v1/purchases/:id/claim", { config: { access: "owner" } }, async (request) => {
     const id = purchaseId(request);
     parseInput(NoQuerySchema, request.query, "query");
     const { orderId } = parseInput(ClaimBodySchema, request.body, "body");
-    return PurchaseSchema.parse(await service.claimOrder(actorOf(request), id, orderId));
+    return PurchaseSchema.parse(await spaceOf(request).service.claimOrder(actorOf(request), id, orderId));
   });
 
   app.get("/v1/purchases/:id/receipt", { config: { access: "both" } }, async (request) => {
     const id = purchaseId(request);
     parseInput(NoQuerySchema, request.query, "query");
-    return ReceiptSchema.parse(await service.receipt(actorOf(request), id));
+    return ReceiptSchema.parse(await spaceOf(request).service.receipt(actorOf(request), id));
   });
 
   app.get("/v1/purchases/:id/audit", { config: { access: "owner" } }, async (request) => {
     const id = purchaseId(request);
     parseInput(NoQuerySchema, request.query, "query");
-    return AuditSchema.parse(await service.audit(actorOf(request), id));
+    return AuditSchema.parse(await spaceOf(request).service.audit(actorOf(request), id));
   });
 
   app.get("/v1/metrics", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
-    return MetricsSchema.parse(await service.metrics(actorOf(request)));
+    return MetricsSchema.parse(await spaceOf(request).service.metrics(actorOf(request)));
   });
 
   app.post("/v1/products/search", { config: { access: "both" } }, async (request, reply) => {
     parseInput(NoQuerySchema, request.query, "query");
     const search = parseInput(ProductSearchSchema, request.body, "body");
-    return whileConnected(reply, async (signal) => ProductPageSchema.parse(await untilAborted(catalog.search(search, signal), signal)));
+    return whileConnected(reply, async (signal) => ProductPageSchema.parse(await untilAborted(spaceOf(request).catalog.search(search, signal), signal)));
   });
 
   app.post("/v1/products/lookup", { config: { access: "both" } }, async (request, reply) => {
     parseInput(NoQuerySchema, request.query, "query");
     const lookup = parseInput(ProductLookupSchema, request.body, "body");
-    return whileConnected(reply, async (signal) => ProductSchema.parse(await untilAborted(catalog.lookup(lookup, signal), signal)));
+    return whileConnected(reply, async (signal) => ProductSchema.parse(await untilAborted(spaceOf(request).catalog.lookup(lookup, signal), signal)));
   });
 
   app.get("/v1/app", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
     const port = portOf(request);
     const { stdio, mode, limits, canTextPhones } = info;
+    const { space } = callerOf(request);
     return AppInfoSchema.parse({
       mode,
       limits,
       mcpUrl: new URL("/mcp", `http://localhost:${port}`).href,
-      stdio: { ...stdio, env: { BROWSERNET_API_URL: new URL(`http://127.0.0.1:${port}`).origin } },
-      hasStoreAccount: storeAccount !== null,
+      stdio: stdio && { ...stdio, env: { BROWSERNET_API_URL: new URL(`http://127.0.0.1:${port}`).origin } },
+      // Only the practice shop does without one, and nobody has an account there.
+      hasStoreAccount: space === null || space.storeAccount !== null,
       canTextPhones,
+      hasAccounts: accounts !== null,
     });
   });
 
-  function theStoreAccount(): StoreAccount {
+  function theStoreAccount(request: FastifyRequest): StoreAccount {
+    const { storeAccount } = spaceOf(request);
     if (storeAccount === null) throw new ApiError(404, "NOT_FOUND", "The stores of this BrowserNet need no account");
     return storeAccount;
   }
 
   app.get("/v1/store-account", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
-    return StoreAccountStatusSchema.parse(await theStoreAccount().status());
+    return StoreAccountStatusSchema.parse(await theStoreAccount(request).status());
   });
 
   for (const action of ["connect", "disconnect"] as const) {
     app.post(`/v1/store-account/${action}`, { config: { access: "owner" } }, async (request) => {
       parseInput(NoQuerySchema, request.query, "query");
       parseInput(NoBodySchema, request.body, "body");
-      return StoreAccountStatusSchema.parse(await theStoreAccount()[action]());
+      return StoreAccountStatusSchema.parse(await theStoreAccount(request)[action]());
     });
   }
 
   /** What Shop's page sent back to the console through the owner's browser. */
   app.post("/v1/store-account/finish", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
-    return StoreAccountStatusSchema.parse(await theStoreAccount().finish(parseInput(SignInAnswerSchema, request.body, "body")));
+    return StoreAccountStatusSchema.parse(await theStoreAccount(request).finish(parseInput(SignInAnswerSchema, request.body, "body")));
   });
 
   app.get("/v1/texts", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
-    return TextConversationSchema.parse(texts.conversation());
+    return TextConversationSchema.parse(spaceOf(request).texts.conversation());
   });
 
   /** As if the owner had sent it from their phone, so it can approve a purchase and is for the owner alone. */
   app.post("/v1/texts", { config: { access: "owner" } }, async (request, reply) => {
     parseInput(NoQuerySchema, request.query, "query");
     const { text } = parseInput(IncomingTextSchema, request.body, "body");
-    return reply.code(202).send(TextConversationSchema.parse(await texts.receive(text)));
+    return reply.code(202).send(TextConversationSchema.parse(await spaceOf(request).texts.receive(text)));
   });
 
   app.get("/v1/texts/helpers", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
-    return TextHelpersSchema.parse(await helpers.list());
+    return TextHelpersSchema.parse(await spaceOf(request).helpers.list());
   });
 
   app.post("/v1/texts/helpers", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
     const { id } = parseInput(TextHelperChoiceSchema, request.body, "body");
-    return TextHelpersSchema.parse(await helpers.choose(id));
+    return TextHelpersSchema.parse(await spaceOf(request).helpers.choose(id));
   });
 
   /** Whoever texts from the owner's number can approve purchases, so only the owner says which number that is. */
   app.post("/v1/texts/phone", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
-    return PhoneAnswerSchema.parse(await phone.connect(parseInput(PhoneSetupSchema, request.body, "body")));
+    return PhoneAnswerSchema.parse(await spaceOf(request).phone.connect(parseInput(PhoneSetupSchema, request.body, "body")));
   });
 
   app.post("/v1/texts/phone/disconnect", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
     parseInput(NoBodySchema, request.body, "body");
-    return PhoneAnswerSchema.parse(await phone.disconnect());
+    return PhoneAnswerSchema.parse(await spaceOf(request).phone.disconnect());
   });
 
   app.get("/v1/agents", { config: { access: "owner" } }, async (request) => {
     parseInput(NoQuerySchema, request.query, "query");
-    return AgentListSchema.parse(agents.list());
+    return AgentListSchema.parse(spaceOf(request).agents.list());
   });
 
   app.post("/v1/agents", { config: { access: "owner" } }, async (request, reply) => {
     parseInput(NoQuerySchema, request.query, "query");
     const { name } = parseInput(NewAgentBodySchema, request.body, "body");
-    return reply.code(201).send(NewAgentKeySchema.parse(await agents.createKey(name)));
+    return reply.code(201).send(NewAgentKeySchema.parse(await spaceOf(request).agents.createKey(name)));
   });
 
   app.post("/v1/agents/:id/disconnect", { config: { access: "owner" } }, async (request) => {
     const { id } = parseInput(AgentParamsSchema, request.params, "params");
     parseInput(NoQuerySchema, request.query, "query");
     parseInput(NoBodySchema, request.body, "body");
-    const agent = await agents.disconnect(id);
+    const agent = await spaceOf(request).agents.disconnect(id);
     if (agent === null) throw new ApiError(404, "NOT_FOUND", "There is no such agent");
     return AgentConnectionSchema.parse(agent);
   });
@@ -413,7 +420,7 @@ export function createApi(options: ApiOptions): FastifyInstance {
   app.get("/v1/connect-requests/:id", { config: { access: "owner" } }, async (request) => {
     const { id } = parseInput(ConnectParamsSchema, request.params, "params");
     parseInput(NoQuerySchema, request.query, "query");
-    const pending = signIn.pending(id);
+    const pending = signIn.pending(id, spaceOf(request).agents);
     if (pending === null) throw requestGone();
     return ConnectRequestSchema.parse(pending);
   });
@@ -421,7 +428,7 @@ export function createApi(options: ApiOptions): FastifyInstance {
   app.post("/v1/connect-requests/:id/approve", { config: { access: "owner" } }, async (request) => {
     const { id } = parseInput(ConnectParamsSchema, request.params, "params");
     parseInput(NoQuerySchema, request.query, "query");
-    const returnTo = signIn.approve(id, parseInput(ConnectApprovalSchema, request.body, "body"));
+    const returnTo = signIn.approve(id, parseInput(ConnectApprovalSchema, request.body, "body"), spaceOf(request).agents);
     if (returnTo === null) throw requestGone();
     return ConnectOutcomeSchema.parse({ returnTo });
   });

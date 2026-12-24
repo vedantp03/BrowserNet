@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { PhoneStatus } from "@browsernet/contracts";
 import { z } from "zod";
 import type { TextShopper } from "./shopper.ts";
@@ -12,9 +13,11 @@ export type PhoneEvent =
    * `isForgeable` when it did not come over iMessage: anybody can send an SMS that names another sender.
    */
   | { kind: "text"; id: string; from: string; isForgeable: boolean; thread: Thread; text: string | null; at: number }
-  | { kind: "undelivered"; id: string; reason: string }
+  | { kind: "undelivered"; id: string; spaceId: string; reason: string }
   /** Something came that could not be read. It is passed over, or nothing after it would ever be read. */
-  | { kind: "unreadable"; error: unknown };
+  | { kind: "unreadable"; error: unknown }
+  /** Nothing comes in for now. Whoever says this keeps trying, and goes on after the last item. */
+  | { kind: "cut_off"; error: unknown };
 
 export interface PhoneItem {
   /** Listening from here on gives everything after this item. */
@@ -87,6 +90,8 @@ export interface PhoneLineOptions {
   number: string | null;
   /** Tells the practice shop's conversation from the one about real stores. */
   conversation: string;
+  /** Answers a text that is not for the conversation, which then neither keeps nor sees it. Null for all others. */
+  aside?: (text: string) => string | null;
   /** Holds the state of the connection. The same one for every conversation. */
   store: { load(): Promise<unknown>; save(value: unknown): Promise<void> };
   clock?: () => number;
@@ -97,11 +102,21 @@ export interface PhoneLineOptions {
 
 export interface PhoneLine {
   status(): PhoneStatus;
+  /**
+   * Sends something that is no part of the conversation, and that its owner's agent never sees. Resolves with
+   * the service's ID of the text, or with null when the owner has to text first. Rejects when it could not be sent.
+   */
+  sendAside(text: string): Promise<string | null>;
+  /** The owner has to text another number from now on. */
+  setNumber(number: string | null): void;
   close(): Promise<void>;
 }
 
 const MAX_RECENT = 100;
 const MAX_RETRY_MS = 60_000;
+/** What a line starts with when its owner has already texted. */
+export const newLineState = (account: string, cursor: number, thread: Thread): unknown => StateSchema.parse({ account, cursor, thread, sent: {} });
+
 /** Between the service having a text and the owner seeing it. */
 const DELIVERY_MS = 1_500;
 /** A connection that held this long was a good one, so the next problem is a new one. */
@@ -117,7 +132,8 @@ export function readOwner(value: string): string | null {
   if (z.email().safeParse(text).success) return text;
   const digits = text.replace(/[\s().-]/g, "");
   const number = /^1?[2-9]\d{2}[2-9]\d{6}$/.test(digits) ? `+1${digits.slice(-10)}` : digits;
-  return /^\+[1-9]\d{6,14}$/.test(number) ? number : null;
+  // Numbers under +1 all have the same length, so one digit too many or too few is a slip.
+  return /^\+(?:1[2-9]\d{9}|[2-9]\d{6,14})$/.test(number) ? number : null;
 }
 
 /** Enough for the owner to recognize it, and not enough for somebody who looks over their shoulder. */
@@ -129,11 +145,12 @@ export function hintAt(handle: string): string {
 const defaultReport = (context: string, error: unknown): void => console.error(`[browsernet/texting] ${context}: ${error instanceof Error ? error.name : "unknown error"}`);
 
 /** Carries the conversation to the owner's phone and back. Each of their texts is dealt with once, and each answer is sent once. */
-export async function openPhoneLine({ texts, service, owner, number, conversation, store, clock = Date.now, retryMs = 1_000, report = defaultReport }: PhoneLineOptions): Promise<PhoneLine> {
+export async function openPhoneLine({ texts, service, owner, number, conversation, aside = () => null, store, clock = Date.now, retryMs = 1_000, report = defaultReport }: PhoneLineOptions): Promise<PhoneLine> {
   const saved = StateSchema.safeParse(await store.load()).data;
   const state = saved?.account === service.account ? saved : { account: service.account, cursor: 0, thread: null, sent: {} };
   const sent = (state.sent[conversation] ??= { last: null, recent: [] });
   const closing = new AbortController();
+  let ownNumber = number;
   let isListening = false;
   let listenProblem: string | null = null;
   let sendProblem: string | null = null;
@@ -253,7 +270,19 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
     void shown.finally(() => typing.delete(shown));
   }
 
+  async function sendAside(text: string): Promise<string | null> {
+    if (state.thread === null) return null;
+    return (await service.send(state.thread, text, `browsernet-${randomUUID()}`, closing.signal)).id;
+  }
+
   async function handle({ cursor, event }: PhoneItem): Promise<void> {
+    if (event?.kind === "cut_off") {
+      isListening = false;
+      listenProblem = problemOf("could not listen for texts", event.error);
+      return;
+    }
+    // Everybody whose line shares the connection hears of it.
+    if (event?.kind === "undelivered" && event.spaceId !== state.thread?.spaceId) return;
     isListening = true;
     listenProblem = null;
     if (event?.kind === "text") {
@@ -267,6 +296,12 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
         state.thread = event.thread;
         startHere();
         const { id, text, at } = event;
+        const answer = text === null ? null : aside(text);
+        if (answer !== null) {
+          await sendAside(answer).catch((error: unknown) => report("could not answer a text", error));
+          state.cursor = cursor;
+          return save();
+        }
         const taken = texts.take({ id: `phone:${id}`, text: text?.trim() ? text.trim().slice(0, MAX_TEXT) : null, shownFor: (messageId) => shownFor(messageId, at) });
         await Promise.race([taken, stopped]);
         showTyping(event.thread);
@@ -308,8 +343,10 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
   startSending();
 
   return {
+    sendAside,
+    setNumber: (next) => void (ownNumber = next),
     status() {
-      const known = { owner: hintAt(owner), number };
+      const known = { owner: hintAt(owner), number: ownNumber };
       const problem = listenProblem ?? sendProblem;
       if (problem !== null) return { state: "trouble", ...known, problem };
       if (!isListening) return { state: "connecting", ...known, problem: null };

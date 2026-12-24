@@ -2,8 +2,16 @@
 import { Secret } from "@browsernet/contracts";
 import { type RunOptions, runUntilSignal } from "../../api/src/run.ts";
 
-const [, , options = "", clientSecret] = process.argv;
-// Written by e2e-check.ts, which has the same type.
-const parsed = JSON.parse(options) as RunOptions;
-if (parsed.mode.kind === "live" && clientSecret !== undefined) parsed.mode.shopRegistration = { clientId: "browsernet-client", clientSecret: new Secret(clientSecret) };
-await runUntilSignal(parsed);
+/** What JSON cannot carry, because secrets never print themselves. */
+export interface Secrets {
+  shop?: string;
+  photon?: string;
+}
+
+const [, , options = "", secrets = "{}"] = process.argv;
+// Written by e2e-check.ts, which has the same types.
+const { mode, ...rest } = JSON.parse(options) as RunOptions;
+const { shop, photon } = JSON.parse(secrets) as Secrets;
+if (mode.kind !== "practice" && shop !== undefined) mode.shopRegistration = { clientId: "browsernet-client", clientSecret: new Secret(shop) };
+if (mode.photon && photon !== undefined) mode.photon = { ...mode.photon, apiKey: new Secret(photon) };
+await runUntilSignal({ ...rest, mode });

@@ -23,9 +23,9 @@ const NAME = "browsernet";
 const base64 = (value: unknown): string => Buffer.from(JSON.stringify(value), "utf8").toString("base64");
 
 /** How each app is connected, in the words and commands of its own documentation. */
-export function agentApps({ mcpUrl }: Pick<AppInfo, "mcpUrl">): AgentApp[] {
+export function agentApps({ mcpUrl, stdio }: Pick<AppInfo, "mcpUrl" | "stdio">): AgentApp[] {
   const signIn = "Your browser opens a BrowserNet page. Choose Connect there.";
-  return [
+  const apps: AgentApp[] = [
     {
       id: "claude-code",
       name: "Claude Code",
@@ -88,10 +88,11 @@ export function agentApps({ mcpUrl }: Pick<AppInfo, "mcpUrl">): AgentApp[] {
       key: "bearer",
     },
   ];
+  // It starts a program of BrowserNet's, which only the computer that BrowserNet runs on has.
+  return stdio === null ? apps.filter(({ key }) => key !== "desktop") : apps;
 }
 
 /** What goes into Claude Desktop's settings file. */
-export function desktopConfig({ stdio }: Pick<AppInfo, "stdio">, key: string): string {
-  const { command, args, env, keyVariable } = stdio;
+export function desktopConfig({ command, args, env, keyVariable }: NonNullable<AppInfo["stdio"]>, key: string): string {
   return JSON.stringify({ mcpServers: { [NAME]: { command, args, env: { ...env, [keyVariable]: key } } } }, null, 2);
 }

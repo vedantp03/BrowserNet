@@ -21,12 +21,17 @@ const UNREADABLE = "This decision was incomplete, so it was not sent. Reload the
 const INCOMPLETE = "This request was incomplete, so it was not sent. Reload the page and try again.";
 const NOT_SENT = "The console is not connected to BrowserNet, so nothing was sent. Reload the page to see what is wrong.";
 
+const SIGNED_OUT = "You are not signed in any more, so nothing was sent. Reload the page to sign in again.";
+const whyNotSent = (problem: Problem): string => (problem.kind === "signed_out" ? SIGNED_OUT : NOT_SENT);
+
 function explain(problem: ApiProblem, decision: "approval" | "decline"): string {
   switch (problem.kind) {
     case "service":
       return DECISION_ERROR_COPY[problem.code];
     case "unauthorized":
       return "BrowserNet did not accept the console's owner token. Nothing was approved.";
+    case "signed_out":
+      return SIGNED_OUT;
     case "unreachable":
     case "unexpected":
       return `BrowserNet did not give a clear answer, so your ${decision} may or may not have been recorded. Reload the page to see. Deciding again cannot pay twice.`;
@@ -42,7 +47,7 @@ export async function approve(headers: HeaderReader, form: FormData, source: Api
   const input = ApproveForm.safeParse({ purchaseId: form.get("purchaseId"), quoteHash: form.get("quoteHash") });
   if (!input.success) return { kind: "refused", message: UNREADABLE };
   const connection = await source();
-  if (!connection.ok) return { kind: "refused", message: NOT_SENT };
+  if (!connection.ok) return { kind: "refused", message: whyNotSent(connection.problem) };
 
   const { purchaseId, quoteHash } = input.data;
   const result: ApiResult<unknown> = await connection.api.approve(purchaseId, quoteHash);
@@ -56,7 +61,7 @@ export async function decline(headers: HeaderReader, form: FormData, source: Api
   const input = DeclineForm.safeParse({ purchaseId: form.get("purchaseId") });
   if (!input.success) return { kind: "refused", message: UNREADABLE };
   const connection = await source();
-  if (!connection.ok) return { kind: "refused", message: NOT_SENT };
+  if (!connection.ok) return { kind: "refused", message: whyNotSent(connection.problem) };
 
   const result: ApiResult<unknown> = await connection.api.decline(input.data.purchaseId);
   return result.ok ? { kind: "done" } : { kind: "refused", message: explain(result.problem, "decline") };
@@ -69,10 +74,11 @@ async function sendAction(headers: HeaderReader, form: FormData, source: ApiSour
   const input = DeclineForm.safeParse({ purchaseId: form.get("purchaseId") });
   if (!input.success) return refused(INCOMPLETE);
   const connection = await source();
-  if (!connection.ok) return refused(NOT_SENT);
+  if (!connection.ok) return refused(whyNotSent(connection.problem));
   const result = await send(connection.api, input.data.purchaseId);
   if (result.ok) return { kind: "done", value: null };
   if (result.problem.kind === "service" && result.problem.code === "WRONG_STATE") return refused(tooLate);
+  if (result.problem.kind === "signed_out") return refused(SIGNED_OUT);
   return refused("BrowserNet did not give a clear answer. Reload the page to see where this purchase stands.");
 }
 

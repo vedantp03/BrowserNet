@@ -4,7 +4,7 @@ import { agentApps, desktopConfig } from "../lib/agent-apps.ts";
 import { type ApiProblem, createOwnerApi, type OwnerApi } from "../lib/api.ts";
 import { type ApiSource, answerConnect, chooseHelper, connectPhone, connectStore, createKey, disconnectAgent, disconnectPhone, disconnectStore, sendText } from "../lib/connections.ts";
 import { type FakeApi, NEW_KEY, NO_PHONE, startFakeApi } from "./fake-api.ts";
-import { APP_INFO } from "./fixtures.ts";
+import { APP_INFO, STDIO } from "./fixtures.ts";
 
 const headers = new Headers({ host: "localhost:4200", origin: "http://localhost:4200" });
 const form = (values: Record<string, string>) => {
@@ -33,7 +33,7 @@ describe("connections against the API", () => {
   it("makes a key under a name that fits, and hands it over once", async () => {
     expect(await createKey(headers, form({ name: "  Kitchen helper ", kind: "bearer" }), source)).toEqual({ kind: "done", value: `Authorization: Bearer ${NEW_KEY}` });
     expect(fake.agents[0]).toMatchObject({ name: "Kitchen helper", via: "key" });
-    expect(await createKey(headers, form({ name: "Claude Desktop", kind: "desktop" }), source)).toEqual({ kind: "done", value: desktopConfig(APP_INFO, NEW_KEY) });
+    expect(await createKey(headers, form({ name: "Claude Desktop", kind: "desktop" }), source)).toEqual({ kind: "done", value: desktopConfig(STDIO, NEW_KEY) });
     for (const name of ["", "   ", "x".repeat(61), "two\nlines", "hidden\u202etext"]) expect((await createKey(headers, form({ name }), source)).kind, JSON.stringify(name)).toBe("refused");
     expect(fake.agents).toHaveLength(5);
   });
@@ -107,6 +107,7 @@ describe("requests that must never reach the API", () => {
       expect((await answerConnect(headers, form({ requestId: "cr_new", answer: "connect", name: "Codex" }), source)).kind).toBe("refused");
     }
     expect(await connectStore(headers, async () => ({ ok: false, problem: { kind: "token_missing" } }))).toMatchObject({ kind: "refused" });
+    expect(await connectStore(headers, async () => ({ ok: false, problem: { kind: "signed_out" } }))).toMatchObject({ kind: "refused", message: expect.stringContaining("sign in again") });
   });
 });
 
@@ -129,9 +130,18 @@ describe("setup steps", () => {
   });
 
   it("give Claude Desktop a complete settings file", () => {
-    expect(JSON.parse(desktopConfig(APP_INFO, "the-key"))).toEqual({
-      mcpServers: { browsernet: { command: APP_INFO.stdio.command, args: APP_INFO.stdio.args, env: { BROWSERNET_API_URL: "http://localhost:4100", BROWSERNET_AGENT_KEY: "the-key" } } },
+    expect(JSON.parse(desktopConfig(STDIO, "the-key"))).toEqual({
+      mcpServers: { browsernet: { command: STDIO.command, args: STDIO.args, env: { BROWSERNET_API_URL: "http://localhost:4100", BROWSERNET_AGENT_KEY: "the-key" } } },
     });
+  });
+
+  it("leave out an app that starts a program when BrowserNet runs somewhere else", async () => {
+    const elsewhere = { ...APP_INFO, stdio: null };
+    expect(agentApps(elsewhere).map(({ id }) => id)).toEqual(apps.map(({ id }) => id).filter((id) => id !== "claude-desktop"));
+    const createAgentKey = vi.fn<OwnerApi["createAgentKey"]>();
+    const api = { info: async () => ({ ok: true, data: elsewhere }), createAgentKey } as Partial<OwnerApi> as OwnerApi;
+    expect((await createKey(headers, form({ name: "Claude Desktop", kind: "desktop" }), async () => ({ ok: true, api }))).kind).toBe("refused");
+    expect(createAgentKey).not.toHaveBeenCalled();
   });
 
   it("suggest names that the API accepts", () => {

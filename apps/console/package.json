@@ -12,6 +12,7 @@
     "check:e2e": "tsx test/e2e-check.ts"
   },
   "dependencies": {
-    "react-markdown": "^10.1.0"
+    "react-markdown": "^10.1.0",
+    "uqr": "^0.1.3"
   }
 }

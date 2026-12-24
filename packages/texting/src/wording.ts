@@ -75,12 +75,14 @@ export interface QuestionContext {
   options: { name: string; label: string }[];
   hasChoices: boolean;
   limit: number | undefined;
+  /** How many were priced to find one within the limit. */
+  priced?: number;
   /** What the owner can reply besides YES and NO. */
   also: "rules" | "helper" | null;
 }
 
 /** Everything that the owner's YES would cover. */
-export function questionText(purchase: Purchase, { agent, options, hasChoices, limit, also }: QuestionContext): string {
+export function questionText(purchase: Purchase, { agent, options, hasChoices, limit, priced = 1, also }: QuestionContext): string {
   const { quote, review, cautions } = purchase;
   if (quote === null) throw new Error("There is nothing to ask about without a quote");
   const { totals, currency } = quote;
@@ -95,7 +97,7 @@ export function questionText(purchase: Purchase, { agent, options, hasChoices, l
     itemOf(purchase),
     ...(unnamed.length > 0 ? [options.map(({ name, label }) => `${theirWords(name, 40)}: ${theirWords(label, 60)}`).join(", ")] : []),
     `${money(totals.total)} from ${storeOf(purchase)} (${parts.join(", ")})`,
-    ...(limit !== undefined && totals.total > limit ? [`With delivery and tax, that is over your ${money(limit)}.`] : []),
+    ...(limit !== undefined && totals.total > limit ? [`With delivery and tax, that is over your ${money(limit)}${priced > 1 ? `, but it is the least of the ${priced} that I priced` : ""}.`] : []),
     ...(review?.shipTo ? [`To ${theirWords(review.shipTo, 200)}`] : []),
     ...cautions.map((caution) => cautionText(caution, isPlayMoney(purchase))),
     ...notices.slice(0, MAX_NOTICES).map((notice) => `The store says: ${theirWords(notice, 300)}`),
@@ -259,7 +261,7 @@ export function newsOf(purchase: Purchase, canFollow = true): News[] {
       const button = new URL(link).hostname === "shop.app" ? " The button there is called Approve, and it charges your card." : "";
       news.push({ key: "pay", text: `Pay ${total} for ${item} here:\n${link}\nOnly pay if the page shows ${total}.${button} I will text you when the order is in.` });
     } else if (handoff.reason === "CHECKOUT_OVER") {
-      news.push({ key: "checkout_over", text: `The payment page for ${item} is gone, and I see no order yet. If you paid, look at it in your console. If not, nothing was bought.` });
+      news.push({ key: "checkout_over", text: `The payment page for ${item} is gone, and I see no order yet. If you paid, open it on your BrowserNet page. If not, nothing was bought.` });
     } else {
       news.push({ key: `handoff:${handoff.reason}`, text: `${item} from ${store} needs you. ${theirSentence(handoff.message, 300)}${link === undefined ? "" : `\n${link}`}` });
     }
@@ -291,6 +293,12 @@ export function newsOf(purchase: Purchase, canFollow = true): News[] {
   return news;
 }
 
+/** For an owner who names a store with a checkout of its own. */
+export const notThereText = (store: string, hasShop: boolean): string => `I cannot buy from ${store}, only from ${hasShop ? "stores that sell through Shop" : "the stores that I know"}`;
+
+/** For an item that the owner was told would go on by itself. */
+export const noPriceText = (purchase: Purchase): string => `I could not get a full price for ${itemOf(purchase)}. ${theirSentence(purchase.failure?.message ?? "", 300)} I am looking for another one.`;
+
 export function searchText({ query, minPrice, maxPrice }: Search, currency: string): string {
   const money = (amount: number): string => formatMoney(amount, currency);
   const range = minPrice !== undefined && maxPrice !== undefined ? ` from ${money(minPrice)} to ${money(maxPrice)}` : maxPrice !== undefined ? ` up to ${money(maxPrice)}` : minPrice !== undefined ? ` from ${money(minPrice)}` : "";
@@ -303,6 +311,12 @@ export const nothingFor = (search: Search, currency: string): string => `I found
 export const tellTheAgent = (agent: string): string => `${theirWords(agent, 60)} asked for this one, so tell ${theirWords(agent, 60)} what you want instead. Here, reply YES to buy it or NO to turn it down.`;
 
 export const helpWith = (name: string): string => `Text what you want in your own words, and ${name} looks for it. I send you the full price, and nothing is bought before your YES. NO turns it down, DONE ends everything that is open, STOP ends all texts from me.`;
+
+/** For somebody whose phone and account are new. */
+export const welcomeText = (): string => `Welcome to BrowserNet. Your phone is connected, and from now on you can do everything here. ${SAY.help}`;
+
+export const agentConnectedText = (agent: string): string =>
+  `${theirWords(agent, 60)} can shop for you now. When it picks something, I text you the full price here, and nothing is bought before your YES. If you did not connect it, disconnect it on BrowserNet's Connections page.`;
 
 /** What follows once the owner knows that their agent did not answer. */
 const AFTER_TROUBLE = {
@@ -331,13 +345,14 @@ export const SAY = {
   nothingAsked: "There is nothing to answer right now. Text me what you want, or HELP.",
   stillLooking: "I am still getting a price. Text DONE to stop.",
   done: "OK, I stopped looking. Text me whenever you want something.",
-  stopped: "OK, I will not text you again until you text START. Your orders are still followed in your console.",
+  stopped: "OK, I will not text you again until you text START. I still follow your orders on your BrowserNet page.",
   started: "I am back. Text me what you want, or HELP.",
   muted: "You told me to stop. Text START to use me again.",
   noOptions: "This one comes in no other options.",
   turnedDown: "OK, I turned it down.",
   expired: "Time ran out on that offer, so nothing was bought. Text me again if you still want it.",
   noPrice: "I could not get a final price for any of these. Try other words, or try again later.",
+  tooSlow: "The search did not answer in time. Try again in a moment.",
   tooMany: "That is a lot of prices for one hour. Try again a little later.",
   connected: "Shop is connected. Text me what you want.",
   connectedAlready: "Shop is connected.",
@@ -351,5 +366,5 @@ export const SAY = {
   blind: "Shop has ended our connection, so I cannot see news about your orders, such as a cancellation. Text LINK to connect it again.",
   onlyText: "I can only read words. Please type it.",
   cardNumber: "Please never text a card number. I removed it, and I never need one: you pay on the store's own page.",
-  trouble: "Something went wrong on my side. Look in your console to see where things stand.",
+  trouble: "Something went wrong on my side. Your BrowserNet page shows where things stand.",
 } as const;

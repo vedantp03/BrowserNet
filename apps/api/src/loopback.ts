@@ -66,6 +66,23 @@ async function holdIpv6(port: number): Promise<Held | null> {
   };
 }
 
+const taken = (port: number, cause: unknown): Error => new Error(`Another program already uses port ${port}. Maybe BrowserNet is running already.`, { cause });
+
+/** Fails like the server that is to come would, but before anything else is touched. */
+export async function requireFree(port: number): Promise<void> {
+  if (port === 0) return;
+  const probe = createServer();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      probe.once("error", reject);
+      probe.listen({ port, host: "127.0.0.1", exclusive: true }, resolve);
+    });
+  } catch (error) {
+    throw codeOf(error) === "EADDRINUSE" ? taken(port, error) : error;
+  }
+  await new Promise<void>((resolve) => probe.close(() => resolve()));
+}
+
 /**
  * Runs a server that `listen` opens on 127.0.0.1 so that it is all of localhost. Programs look that name up
  * and often try [::1] first. Another program that listens there would be sent the owner's token and
@@ -82,7 +99,7 @@ export async function listenOnLocalhost<T>(port: number, listen: (port: number) 
     } catch (error) {
       await held?.close();
       if (codeOf(error) !== "EADDRINUSE") throw error;
-      if (tries <= 1) throw new Error(`Another program already uses port ${port}. Maybe BrowserNet is running already.`, { cause: error });
+      if (tries <= 1) throw taken(port, error);
     }
   }
 }

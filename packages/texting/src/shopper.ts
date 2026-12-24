@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { type Actor, CatalogError, formatMoney, isPlayMoney, type PhoneStatus, type Product, type ProductCatalog, type Purchase, type PurchaseService, type PurchaseState, ServiceError, type StoreAccount, type StoreAccountEvent, type StoreAccountStatus, TEXT_AGENT, type TextLine, untilAborted } from "@browsernet/contracts";
 import { HelperError, type TextHelper } from "./helper.ts";
-import { isClearlySearch, isPlainTrait, isQuestion, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
+import { isImpatient, isClearlySearch, isPlainTrait, isQuestion, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
 import { type Candidate, NEW_STATE, type SearchState, type State, StateSchema } from "./state.ts";
-import { accountContext, connectedText, doneText, droppedText, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, type LinkContext, linkOverText, linkText, missingText, newsOf, nothingFor, otherHoldContext, pickedText, pricingContext, questionText, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, waitingText } from "./wording.ts";
+import { accountContext, agentConnectedText, connectedText, doneText, droppedText, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, pickedText, pricingContext, questionText, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, waitingText, welcomeText } from "./wording.ts";
 
 export interface TextShopperOptions {
   service: PurchaseService;
@@ -40,6 +40,10 @@ export interface PhoneText {
 export interface TextShopper extends TextLine {
   /** Settles once the text has been dealt with and saved. Rejects when it was not, so that it has to come again. */
   take(text: PhoneText): Promise<void>;
+  /** The first text to somebody new. */
+  welcome(): Promise<void>;
+  /** Tells the owner that an agent can shop for them from now on. */
+  announceAgent(name: string): Promise<void>;
   /** Calls back after every change that has been saved. */
   onChange(listener: () => void): () => void;
   close(): Promise<void>;
@@ -55,6 +59,8 @@ const MAX_TAKEN = 300;
 const RECENT = 200;
 const PAGE = 10;
 const MAX_FAILURES = 4;
+/** How many stores are asked for a price before the owner hears of an item that is over their limit. Each opens a checkout. */
+const MAX_PRICED = 3;
 /** How many pages to look through for something that was not shown yet. */
 const MAX_PAGES = 3;
 /** "Cheaper" has to be worth another text. */
@@ -82,6 +88,9 @@ const FOLLOWED_MS = 30 * 24 * 60 * 60_000;
 const ON_ITS_WAY_MS = 30_000;
 /** Longer than any phone number or price. Kept out even when it is no valid card number. */
 const CARD_NUMBER = /\d(?:[ -]?\d){12,18}/g;
+
+const isKnown = ({ seen, passed }: SearchState, productId: string): boolean => seen.includes(productId) || passed.includes(productId);
+const nothingFound = (): Omit<SearchState, "search" | "seen"> => ({ passed: [], candidates: [], cursor: null, current: null, over: null, priced: 0, choices: [], failures: 0 });
 
 const defaultReport = (context: string, error: unknown): void => console.error(`[browsernet/texting] ${context}: ${error instanceof Error ? error.name : "unknown error"}`);
 
@@ -173,6 +182,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
         options: candidate?.options ?? [],
         hasChoices: candidate?.hasChoices ?? false,
         limit: mine?.search.maxPrice,
+      priced: mine?.priced,
         also: mine !== null ? "rules" : isHelpers ? "helper" : null,
       }),
     );
@@ -192,9 +202,10 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
   }
 
   async function endSearch(): Promise<void> {
-    const current = state.search?.current;
+    const { current = null, over = null } = state.search ?? {};
     state.search = null;
-    if (current == null) return;
+    if (over !== null) await callOff(over.purchaseId);
+    if (current === null) return;
     if (state.question?.purchaseId === current.purchaseId) endQuestion();
     await drop(current.purchaseId);
   }
@@ -209,59 +220,132 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
   const catalogSignal = (): AbortSignal => AbortSignal.any([closing.signal, AbortSignal.timeout(CATALOG_TIMEOUT_MS)]);
 
   async function fetchPage(search: SearchState): Promise<void> {
-    const { ceiling, seen, cursor } = search;
+    const { ceiling, cursor } = search;
     const highest = Math.min(ceiling ?? Infinity, search.search.maxPrice ?? Infinity);
     const page = await catalog.search({ ...search.search, ...(highest < Infinity && { maxPrice: highest }), limit: PAGE, ...(cursor !== null && { cursor }) }, catalogSignal());
-    search.candidates.push(...page.products.filter(({ id }) => !seen.includes(id)).flatMap((product) => toCandidate(product) ?? []));
+    search.candidates.push(...page.products.filter(({ id }) => !isKnown(search, id)).flatMap((product) => toCandidate(product) ?? []));
     // A page with nothing to buy ends the search, or an odd catalog could keep it going for ever.
     search.cursor = page.products.length === 0 ? null : page.nextCursor;
   }
 
   /** Asks the store for the full price of an item. The question follows once the store has answered. */
-  async function request(search: SearchState, candidate: Candidate): Promise<void> {
+  async function request(search: SearchState, candidate: Candidate, isSettled = false): Promise<void> {
     const { merchantId, sku } = candidate;
     const reason = `You texted: ${theirWords(search.search.query, 200)}`;
     const { id } = await service.requestPurchase(agent, { merchantId, sku, quantity: 1, maxTotal: limit.perPurchase, reason }, `text-${randomUUID()}`);
-    search.current = { purchaseId: id, candidate };
+    search.current = { purchaseId: id, candidate, isSettled };
     search.choices = [];
     if (!search.seen.includes(candidate.productId)) search.seen.push(candidate.productId);
   }
 
+  /** Asks for the price of the next item that was found. False when there is none. */
+  async function requestNext(search: SearchState, isFirst = false): Promise<boolean> {
+    let mayFetch = isFirst || search.cursor !== null;
+    while (search.failures < MAX_FAILURES) {
+      if (search.candidates.length === 0 && mayFetch) await fetchPage(search);
+      mayFetch = search.cursor !== null;
+      const candidate = search.candidates.shift();
+      if (candidate === undefined) return false;
+      // Another page may have named it too.
+      if (isKnown(search, candidate.productId)) continue;
+      try {
+        await request(search, candidate);
+        return true;
+      } catch (error) {
+        if (!(error instanceof ServiceError) || error.code !== "INVALID_REQUEST") throw error;
+        search.failures += 1;
+      }
+    }
+    return false;
+  }
+
   async function offerNext(search: SearchState, isFirst = false): Promise<void> {
     search.current = null;
+    let known: string | null = null;
     try {
-      while (search.failures < MAX_FAILURES) {
-        if (search.candidates.length === 0 && (isFirst || search.cursor !== null)) await fetchPage(search);
-        isFirst = false;
-        const candidate = search.candidates.shift();
-        if (candidate === undefined) {
-          state.search = null;
-          return say(search.failures > 0 ? SAY.noPrice : `I found nothing more for ${searchText(search.search, limit.currency)}. Try other words.`);
-        }
-        try {
-          return await request(search, candidate);
-        } catch (error) {
-          if (!(error instanceof ServiceError) || error.code !== "INVALID_REQUEST") throw error;
-          search.failures += 1;
-        }
-      }
-      state.search = null;
-      say(SAY.noPrice);
+      if (await requestNext(search, isFirst)) return;
     } catch (error) {
-      const known = explain(error);
+      known = explain(error);
       if (known === null) throw error;
-      state.search = null;
-      say(known);
     }
+    if (takeBack(search)) return;
+    state.search = null;
+    say(known ?? (search.failures > 0 ? SAY.noPrice : `I found nothing more for ${searchText(search.search, limit.currency)}. Try other words.`));
+  }
+
+  /** The owner has answered, so the next items are held against their limit anew. */
+  async function offerAnother(search: SearchState): Promise<void> {
+    Object.assign(search, { failures: 0, priced: 0 });
+    await offerNext(search);
+  }
+
+  /** Goes on with the least expensive item that is over the limit. The question says that it is. */
+  function takeBack(search: SearchState): boolean {
+    if (search.over === null) return false;
+    const { purchaseId, candidate } = search.over;
+    Object.assign(search, { current: { purchaseId, candidate, isSettled: true }, over: null });
+    return true;
+  }
+
+  /** Ends a purchase that the owner never heard of, so it is no NO of theirs. */
+  async function callOff(id: string): Promise<void> {
+    await service.cancel(agent, id).catch((error: unknown) => {
+      if (!(error instanceof ServiceError)) throw error;
+    });
+  }
+
+  async function passOver(search: SearchState, { purchaseId, candidate: { productId } }: { purchaseId: string; candidate: Candidate }): Promise<void> {
+    search.seen = search.seen.filter((id) => id !== productId);
+    search.passed.push(productId);
+    await callOff(purchaseId);
+  }
+
+  /**
+   * Whether the search goes on before the owner is asked, because delivery took this item over their limit. Only the
+   * least expensive one of those stays open.
+   */
+  async function lookFurther(search: SearchState, { quote }: Purchase): Promise<boolean> {
+    const { current, over } = search;
+    const { maxPrice } = search.search;
+    if (current === null || current.isSettled) return false;
+    const total = quote?.totals.total ?? 0;
+    if (maxPrice === undefined || total <= maxPrice) {
+      current.isSettled = true;
+      search.over = null;
+      if (over !== null) await passOver(search, over);
+      return false;
+    }
+    const isOverOpen = over !== null && (await service.getPurchase(owner, over.purchaseId)).state === "awaiting_approval";
+    // Nothing is said about how this one compares with one that cannot be had any more.
+    if (!isOverOpen) search.priced = 0;
+    search.priced += 1;
+    const isLeast = !isOverOpen || total < over.total;
+    if (isLeast) search.over = { purchaseId: current.purchaseId, candidate: current.candidate, total };
+    const other = isLeast ? over : current;
+    try {
+      if (search.priced < MAX_PRICED) await offerNext(search);
+      else takeBack(search);
+    } finally {
+      // Last, so that a crash in between leaves something to go on with.
+      if (other !== null) await passOver(search, other);
+    }
+    return true;
+  }
+
+  /** What the owner has heard of in this search. */
+  function shownIn({ seen, current, over }: SearchState): string[] {
+    const isShown = state.question !== null || isSearchOnHold;
+    return seen.filter((id) => id !== over?.candidate.productId && (isShown || id !== current?.candidate.productId));
   }
 
   function explain(error: unknown): string | null {
     if (error instanceof CatalogError) return theirWords(error.message, 300);
+    if (error instanceof DOMException && error.name === "TimeoutError") return SAY.tooSlow;
     if (error instanceof ServiceError) return error.code === "TOO_MANY_REQUESTS" || error.code === "TOO_MANY_WAITING" ? SAY.tooMany : null;
     return null;
   }
 
-  async function startSearch(search: Search): Promise<void> {
+  async function startSearch(search: Search, seen: string[] = []): Promise<void> {
     state.wanted = null;
     // What waits for the owner's account is only given up for something that there is.
     if (state.search !== null && isSearchOnHold) return lookAgain(state.search, { search });
@@ -270,7 +354,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     await endSearch();
     // An agent's request stays open. It is asked about again when this search is over.
     endQuestion();
-    state.search = { search, seen: [], candidates: [], cursor: null, current: null, choices: [], failures: 0 };
+    state.search = { search, ...nothingFound(), seen };
     await offerNext(state.search, true);
   }
 
@@ -283,7 +367,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
 
   /** Searches again with other terms. The owner's item stays until there is something else to show. */
   async function lookAgain(before: SearchState, change: Pick<SearchState, "search" | "ceiling">, none = nothingFor(change.search, limit.currency)): Promise<void> {
-    const next: SearchState = { ...change, seen: before.seen, candidates: [], cursor: null, current: null, choices: [], failures: 0 };
+    const next: SearchState = { ...change, ...nothingFound(), seen: shownIn(before) };
     try {
       for (let page = 0; page < MAX_PAGES && next.candidates.length === 0 && (page === 0 || next.cursor !== null); page += 1) await fetchPage(next);
     } catch (error) {
@@ -315,7 +399,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
 
   async function changePrices(search: SearchState, prices: Pick<Search, "minPrice" | "maxPrice">): Promise<void> {
     const wanted: Search = { query: search.search.query, ...prices };
-    if (state.question === null) return startSearch(wanted);
+    if (state.question === null) return startSearch(wanted, shownIn(search));
     await lookAgain(search, { search: wanted });
   }
 
@@ -332,7 +416,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       if (wanted !== null) return choose(search, wanted);
     }
     const wanted: Search = { ...search.search, query: refined(search.search.query, more) };
-    if (state.question === null) return startSearch(wanted);
+    if (state.question === null) return startSearch(wanted, shownIn(search));
     await lookAgain(search, { search: wanted, ...(search.ceiling !== undefined && { ceiling: search.ceiling }) });
   }
 
@@ -388,16 +472,14 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     if (question === null && search !== null && search.current !== null && isSearchOnHold) {
       // "Next", about an item that they have only heard the name of.
       await drop(search.current.purchaseId);
-      search.failures = 0;
-      return offerNext(search);
+      return offerAnother(search);
     }
     if (question === null) return say(search === null ? SAY.nothingAsked : SAY.stillLooking);
     endQuestion();
     state.connectedAt = null;
     await drop(question.purchaseId);
     if (search?.current?.purchaseId !== question.purchaseId) return say(SAY.turnedDown);
-    search.failures = 0;
-    await offerNext(search);
+    await offerAnother(search);
   }
 
   /** What the item comes in, where there is more than one of it. */
@@ -459,8 +541,8 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       if (next === null) return say(`${names} is not available. Reply with something else, or YES or NO for the one I showed you.`);
       endQuestion();
       await drop(current.purchaseId);
-      search.current = null;
-      await request(search, next);
+      Object.assign(search, { current: null, priced: 0 });
+      await request(search, next, true);
     } catch (error) {
       const known = explain(error);
       if (known === null) throw error;
@@ -870,6 +952,10 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     hand("owner", text);
   }
 
+  function sayNotThere(store: string | undefined): void {
+    if (store !== undefined) say(`${notThereText(store, account !== null)}, so I am looking there.`);
+  }
+
   async function answerByRules(text: string, shownFor: ShownFor): Promise<void> {
     const { question, search } = state;
     const isMine = question !== null && search !== null && search.current?.purchaseId === question.purchaseId;
@@ -882,6 +968,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     // "Forget the socks" and "sí, listo" are no searches either while there is a question.
     const reading: Reading = question === null || said === null ? read : said === "drop" || said === "drop_named" ? { kind: isMine ? "done" : "no" } : said === "ready" ? { kind: "unclear" } : read;
     if (state.muted && reading.kind !== "start") return reading.kind === "stop" ? undefined : say(SAY.muted);
+    if (question === null && search !== null && !isSearchOnHold && isImpatient(text)) return say(SAY.stillLooking);
     if (question !== null && (reading.kind === "yes" || reading.kind === "no") && (await hasCrossed(question, shownFor))) return;
     if (question === null && account !== null && (await answerWhileWaiting(account, text, reading))) return;
     if (said === "later") return say(SAY.takeYourTime);
@@ -905,6 +992,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
         if (question !== null && !isMine) return say(tellTheAgent(agentName((await service.getPurchase(owner, question.purchaseId)).agentId)));
         if (search === null) return say(SAY.empty);
         if (reading.kind === "question") return say(SAY.question);
+        sayNotThere(reading.elsewhere);
         if (reading.kind === "cheaper") return cheaper(search);
         return reading.kind === "price" ? changePrices(search, reading.prices) : refine(search, reading);
       }
@@ -930,7 +1018,10 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
         // The link from before may be over by now.
         await forgetHolds();
         return catchUp();
+      case "elsewhere":
+        return say(`${notThereText(reading.store, account !== null)}.${isMine ? ` ${SAY.stillOffered}` : ""}`);
       case "search":
+        sayNotThere(reading.elsewhere);
         return startSearch(reading.search);
     }
   }
@@ -1001,26 +1092,36 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       if (purchase.failure?.code === "QUOTE_EXPIRED") say(SAY.expired);
     }
     isSearchOnHold = false;
+    // BrowserNet was stopped while it looked for something within the limit.
+    if (state.search !== null && state.search.current === null) takeBack(state.search);
     while (state.search?.current) {
       const { search } = state;
       const purchase = await service.getPurchase(owner, state.search.current.purchaseId);
       if (purchase.state === "draft" || purchase.state === "quoted") return;
       if (purchase.state === "on_hold") {
         isSearchOnHold = true;
+        // From here on, it is about this one.
+        const { over } = search;
+        Object.assign(search, { over: null, priced: 0 });
+        if (over !== null) await passOver(search, over);
         break;
       }
       if (purchase.state === "awaiting_approval") {
         search.failures = 0;
+        // They were told that this one goes on, so it does.
+        if (!wasHeld(purchase) && (await lookFurther(search, purchase))) continue;
         // The owner first hears what became of their last YES, or it looks as if that was for nothing.
         return (await isOnIt()) ? undefined : ask(purchase);
       }
       if (purchase.state !== "failed") {
         state.search = null;
-      } else if (purchase.failure?.code === "ACCOUNT_NOT_READY") {
+      } else if (purchase.failure?.code === "ACCOUNT_NOT_READY" && search.over === null) {
         state.search = null;
         say(wasHeld(purchase) ? SAY.waitedTooLong : theirWords(purchase.failure.message, 300));
       } else {
         search.failures += 1;
+        // The owner knows this one by name and waits for it. The others are passed over without a word.
+        if (wasHeld(purchase)) say(noPriceText(purchase));
         await offerNext(search);
       }
     }
@@ -1028,10 +1129,11 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     isQuoting = false;
     if (state.muted || turn !== null) return;
     const mine = state.search?.current?.purchaseId;
+    const over = state.search?.over?.purchaseId;
     const [all, leftBehind]: [Purchase[], Purchase[]] = [[], []];
-    for (const purchase of (await openPurchases()).toReversed()) (purchase.agentId === TEXT_AGENT.id && purchase.id !== mine ? leftBehind : all).push(purchase);
+    for (const purchase of (await openPurchases()).toReversed()) (purchase.agentId === TEXT_AGENT.id && purchase.id !== mine && purchase.id !== over ? leftBehind : all).push(purchase);
     // BrowserNet stopped between asking for a price and noting that it did.
-    for (const { id } of leftBehind) await drop(id);
+    for (const { id } of leftBehind) await callOff(id);
     for (const { id, agentId } of all) if (agentId === helper()?.agentId) isFirst(id, "helper:open");
     if (account !== null) await tellHeld(account, all.filter(({ state: at }) => at === "on_hold"));
     if (state.search !== null && !isSearchOnHold) return;
@@ -1094,8 +1196,17 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     state.taken.splice(0, state.taken.length - MAX_TAKEN);
   }
 
+  const announce = (text: string): Promise<void> =>
+    inTurn("could not tell the owner something", async () => {
+      if (state.muted) return;
+      say(text);
+      await remind();
+    });
+
   return {
     conversation,
+    welcome: () => announce(welcomeText()),
+    announceAgent: (name) => announce(agentConnectedText(name)),
     async receive(text) {
       const sentAt = clock();
       const seen = new Set(state.messages.map(({ id }) => id));

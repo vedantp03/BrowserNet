@@ -1,0 +1,373 @@
+import { createHash, randomBytes } from "node:crypto";
+import { PurchaseSchema, type Purchase, type PurchaseState, Secret } from "@browsernet/contracts";
+import { openPglite } from "@browsernet/core";
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import { ADDRESS, KEY, STORE, VARIANT } from "../../../packages/shop/test/fake-shop.ts";
+import { newVaultKey } from "../src/vault.ts";
+import { faulty } from "./faulty-database.ts";
+import { ANN, BEN, CAT, gate, openWorld, until } from "./shared-world.ts";
+
+type World = Awaited<ReturnType<typeof openWorld>>;
+
+const REQUEST = { merchantId: STORE, sku: VARIANT, quantity: 1, maxTotal: 5_000, reason: "Cold feet" };
+const RETURN_TO = "http://localhost:33418/callback";
+
+const agentKey = async (world: World, session: string, name = "My agent"): Promise<string> => z.object({ key: z.string() }).parse((await world.call(session, "POST", "/v1/agents", { name })).body).key;
+
+const get = async (world: World, credential: string, id: string): Promise<Purchase> => PurchaseSchema.parse((await world.call(credential, "GET", `/v1/purchases/${id}`)).body);
+
+async function leaves(world: World, credential: string, id: string, states: PurchaseState[]): Promise<Purchase> {
+  return PurchaseSchema.parse((await world.call(credential, "GET", `/v1/purchases/${id}?wait_ms=20000&while=${states.join(",")}`)).body);
+}
+
+async function askFor(world: World, key: string): Promise<Purchase> {
+  const { id } = PurchaseSchema.parse((await world.call(key, "POST", "/v1/purchases", REQUEST)).body);
+  return leaves(world, key, id, ["draft", "quoted"]);
+}
+
+/** An agent app signs in the way that MCP clients do, up to the page where its owner decides. */
+async function appAsks(world: World) {
+  const verifier = randomBytes(32).toString("base64url");
+  const client = z.object({ client_id: z.string() }).parse((await world.call(null, "POST", "/oauth/register", { client_name: "Claude", redirect_uris: [RETURN_TO] })).body).client_id;
+  const query = new URLSearchParams({ response_type: "code", client_id: client, redirect_uri: RETURN_TO, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "s" });
+  const ask = async (): Promise<string> => {
+    const response = await fetch(`${world.running().apiUrl}/oauth/authorize?${query.toString()}`, { redirect: "manual" });
+    return new URL(response.headers.get("location") ?? "").pathname.replace("/connect/", "");
+  };
+  const requestId = await ask();
+  const token = async (fields: Record<string, string>) => {
+    const answer = await fetch(`${world.running().apiUrl}/oauth/token`, { method: "POST", body: new URLSearchParams({ client_id: client, ...fields }) });
+    return { status: answer.status, body: z.object({ access_token: z.string(), refresh_token: z.string() }).catch({ access_token: "none", refresh_token: "none" }).parse(await answer.json()) };
+  };
+  return { requestId, ask, token, exchange: (returnTo: string) => token({ grant_type: "authorization_code", code: new URL(returnTo).searchParams.get("code") ?? "", redirect_uri: RETURN_TO, code_verifier: verifier }) };
+}
+
+describe("two people on one BrowserNet", () => {
+  it("buy next to each other, each with their own agent, Shop account and phone", async () => {
+    const world = await openWorld();
+    const [ann, ben] = [await world.signUp(ANN), await world.signUp(BEN)];
+    const [annKey, benKey] = [await agentKey(world, ann), await agentKey(world, ben)];
+    await world.connectShop(ann);
+    await world.connectShop(ben);
+
+    const hers = await askFor(world, annKey);
+    expect(hers).toMatchObject({ state: "awaiting_approval" });
+    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toContain("Buy it? Reply YES or NO."));
+    const benHeard = world.photon.textsTo(BEN).length;
+
+    // Ben's YES is for nothing, because nobody asked him.
+    world.photon.receive("YES", { from: BEN });
+    await until(() => expect(world.photon.textsTo(BEN).length).toBe(benHeard + 1));
+    expect(world.photon.textsTo(BEN).at(-1)).toContain("There is nothing to answer right now");
+    expect((await get(world, ann, hers.id)).state).toBe("awaiting_approval");
+
+    // Nothing of hers opens with anything of his, whoever's name it goes under.
+    for (const credential of [ben, benKey]) {
+      expect((await world.call(credential, "GET", `/v1/purchases/${hers.id}`)).status).toBe(404);
+      expect((await world.call(credential, "GET", `/v1/purchases/${hers.id}/receipt`)).status).toBe(404);
+      expect((await world.call(credential, "POST", `/v1/purchases/${hers.id}/cancel`, {})).status).toBe(404);
+      expect((await world.call(credential, "GET", "/v1/purchases")).body).toEqual([]);
+    }
+    for (const [action, body] of [["approve", { quoteHash: hers.quoteHash }], ["decline", {}], ["check", {}], ["retry", {}], ["claim", { orderId: "1" }]] as const) {
+      expect((await world.call(ben, "POST", `/v1/purchases/${hers.id}/${action}`, body)).status).toBe(404);
+    }
+    expect((await world.call(ben, "GET", `/v1/purchases/${hers.id}/audit`)).status).toBe(404);
+    expect((await world.call(ben, "GET", "/v1/metrics")).body).toMatchObject({ purchases: 0 });
+    const agents = z.array(z.object({ id: z.string() })).parse((await world.call(ann, "GET", "/v1/agents")).body);
+    expect((await world.call(ben, "POST", `/v1/agents/${agents[0]?.id}/disconnect`, {})).status).toBe(404);
+    expect(await world.texts(ben)).toHaveLength(3);
+
+    // Only Ann's own YES counts.
+    world.photon.receive("YES", { from: ANN });
+    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/^Done with play money: Merino Wool Socks/));
+    expect((await get(world, ann, hers.id)).approval?.approvedBy).not.toBe("owner");
+
+    const tokens = world.shop.received.filter(({ tool }) => tool === "create_checkout").map(({ token }) => token);
+    expect(tokens).toEqual(["registered-token-1"]);
+    expect(await askFor(world, benKey)).toMatchObject({ state: "awaiting_approval" });
+    expect(world.shop.received.filter(({ tool }) => tool === "create_checkout").at(-1)?.token).toBe("registered-token-2");
+  });
+
+  it.each([
+    ["only for a moment", false],
+    ["for good", true],
+  ])("hear by phone about the item that waited for Shop, when the store has trouble with it %s", async (_name, isLasting) => {
+    const world = await openWorld();
+    const { photon, shop } = world;
+    // As seen on 2026-12-23, seconds after somebody had connected Shop.
+    const trouble = { type: "error", code: "something_new", severity: "recoverable", content: "The buyer's spend permission couldn't be checked. Try again later." };
+    const [first] = shop.products;
+    shop.products = [{ ...first, id: "first" }, { ...first, id: "second" }];
+    shop.change = (checkout) => {
+      const isFirst = [...shop.checkouts.keys()][0] === checkout["id"];
+      return isFirst && (isLasting || shop.calls("get_checkout").length === 0) ? { ...checkout, status: "incomplete", messages: [trouble] } : checkout;
+    };
+    await world.signUp(ANN);
+    photon.receive("wool socks under $30", { from: ANN });
+    await until(() => expect(photon.textsTo(ANN).at(-1)).toMatch(/^I found Merino Wool Socks, [^]*I then go on with your item by myself/));
+    const before = photon.textsTo(ANN).length;
+    shop.device = "approved";
+    await until(() => expect(photon.textsTo(ANN).at(-1)).toContain("Buy it?"));
+    expect(photon.textsTo(ANN).slice(before)).toEqual([
+      expect.stringMatching(/^Shop is connected\./),
+      ...(isLasting ? ["I could not get a full price for Merino Wool Socks. The store does not accept this order as it is. I am looking for another one."] : []),
+      expect.stringMatching(/^Merino Wool Socks/),
+    ]);
+    expect(shop.checkouts.size).toBe(isLasting ? 2 : 1);
+  });
+
+  it("let an app in for whoever says yes, and for nobody else", async () => {
+    const world = await openWorld();
+    const [ann, ben] = [await world.signUp(ANN), await world.signUp(BEN)];
+    const app = await appAsks(world);
+    expect((await world.call(null, "GET", `/v1/connect-requests/${app.requestId}`)).status).toBe(401);
+    // The page is not made for one of them. Whoever answers is the one that it shops for.
+    expect((await world.call(ben, "GET", `/v1/connect-requests/${app.requestId}`)).body).toMatchObject({ appName: "Claude", earlier: [] });
+    const { returnTo } = z.object({ returnTo: z.string() }).parse((await world.call(ann, "POST", `/v1/connect-requests/${app.requestId}/approve`, { name: "Claude" })).body);
+    expect((await world.call(ben, "POST", `/v1/connect-requests/${app.requestId}/approve`, { name: "Claude" })).status).toBe(404);
+    const { body: tokens } = await app.exchange(returnTo);
+    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/^Claude can shop for you now\./));
+    expect(world.photon.textsTo(BEN).join()).not.toContain("Claude");
+    expect((await world.call(ann, "GET", "/v1/agents")).body).toMatchObject([{ name: "Claude", disconnectedAt: null }]);
+    expect((await world.call(ben, "GET", "/v1/agents")).body).toEqual([]);
+
+    await askFor(world, tokens.access_token);
+    expect((await world.call(ann, "GET", "/v1/purchases")).body).toHaveLength(1);
+    expect((await world.call(ben, "GET", "/v1/purchases")).body).toEqual([]);
+
+    // An agent's token names its person. Naming somebody else in it opens nothing.
+    const [, annId = ""] = /^bn_access_([a-z2-7]{20})_/.exec(tokens.access_token) ?? [];
+    const benId = /^bn_agent_([a-z2-7]{20})_/.exec(await agentKey(world, ben))?.[1] ?? "";
+    expect(annId).not.toBe(benId);
+    for (const forged of [tokens.access_token.replace(annId, benId), tokens.access_token.replace(annId, "a".repeat(20)), tokens.access_token.replace(`${annId}_`, ""), tokens.refresh_token]) {
+      expect((await world.call(forged, "GET", "/v1/purchases")).status).toBe(401);
+    }
+    expect((await app.token({ grant_type: "refresh_token", refresh_token: tokens.refresh_token.replace(annId, benId) })).status).toBe(400);
+
+    // It also works after a restart, and until Ann ends it.
+    await world.restart();
+    const renewed = await app.token({ grant_type: "refresh_token", refresh_token: tokens.refresh_token });
+    expect(renewed.status).toBe(200);
+    expect((await world.call(renewed.body.access_token, "GET", "/v1/purchases")).body).toHaveLength(1);
+    const [agent] = z.array(z.object({ id: z.string() })).parse((await world.call(ann, "GET", "/v1/agents")).body);
+    await world.call(ann, "POST", `/v1/agents/${agent?.id}/disconnect`, {});
+    expect((await world.call(renewed.body.access_token, "GET", "/v1/purchases")).status).toBe(401);
+  });
+
+  it("does not lose an app that somebody is deciding about, however many others ask", async () => {
+    const world = await openWorld();
+    const ann = await world.signUp(ANN);
+    const { requestId, ask } = await appAsks(world);
+    const unopened = await ask();
+    expect((await world.call(ann, "GET", `/v1/connect-requests/${requestId}`)).status).toBe(200);
+    for (let round = 0; round < 20; round += 1) await Promise.all(Array.from({ length: 50 }, ask));
+    expect((await world.call(ann, "GET", `/v1/connect-requests/${unopened}`)).status).toBe(404);
+    expect((await world.call(ann, "POST", `/v1/connect-requests/${requestId}/approve`, { name: "Claude" })).status).toBe(200);
+  });
+
+  it("keeps an agent from everything that is for its owner", async () => {
+    const world = await openWorld();
+    const key = await agentKey(world, await world.signUp(ANN));
+    for (const [method, path] of [["GET", "/v1/account"], ["POST", "/v1/account/sign-out"], ["POST", "/v1/account/sign-out-elsewhere"], ["POST", "/v1/account/delete"], ["GET", "/v1/texts"], ["GET", "/v1/agents"], ["GET", "/v1/store-account"]] as const) {
+      expect((await world.call(key, method, path, method === "POST" ? {} : undefined)).status).toBe(403);
+    }
+    expect((await world.call(key, "POST", "/v1/invitations", {})).status).toBe(401);
+    for (const path of ["/v1/account/delete", "/v1/account/sign-out"]) expect((await world.call(null, "POST", path, {})).status).toBe(401);
+  });
+
+  it("does not let one of them use up the searches of the other", async () => {
+    const world = await openWorld();
+    const [ann, ben] = [await world.signUp(ANN), await world.signUp(BEN)];
+    const answers = await Promise.all(Array.from({ length: 41 }, () => world.call(ann, "POST", "/v1/products/search", { query: "socks" })));
+    expect(answers.map(({ status }) => status).toSorted()).toEqual([...Array.from({ length: 40 }, () => 200), 429]);
+    expect((await world.call(ben, "POST", "/v1/products/search", { query: "socks" })).status).toBe(200);
+    world.time.ahead += 61_000;
+    expect((await world.call(ann, "POST", "/v1/products/search", { query: "socks" })).status).toBe(200);
+  });
+
+  it("goes on for the others when somebody's part of the database is broken", async () => {
+    const world = await openWorld();
+    const [ann, ben] = [await world.signUp(ANN), await world.signUp(BEN)];
+    const [person] = await world.database.query("SELECT person_id FROM browsernet_people.sessions ORDER BY created_at LIMIT 1");
+    const { person_id: id } = z.object({ person_id: z.string() }).parse(person);
+    await world.database.query(`UPDATE person_${id}.kept SET body = 'v1.broken' WHERE name = 'texts'`);
+    await world.restart();
+    expect((await world.call(ben, "GET", "/v1/texts")).status).toBe(200);
+    expect(await world.call(ann, "GET", "/v1/texts")).toMatchObject({ status: 503, body: { error: { code: "UNAVAILABLE" } } });
+    world.photon.receive("wool socks", { from: BEN });
+    await until(() => expect(world.photon.textsTo(BEN).at(-1)).toMatch(/Merino|Shop/));
+    expect(world.reports.join()).toContain("could not open somebody's account");
+
+    // What is broken must not keep anybody from leaving.
+    expect((await world.call(ann, "GET", "/v1/app")).status).toBe(200);
+    expect(await world.account(ann)).toMatchObject({ phone: "the number ending in 0111", underWay: null });
+    expect((await world.call(ann, "POST", "/v1/account/sign-out-elsewhere", {})).status).toBe(200);
+    expect((await world.call(ann, "POST", "/v1/account/delete", {})).status).toBe(200);
+    expect((await world.call(ann, "GET", "/v1/account")).status).toBe(401);
+    expect(world.photon.seats.map(({ handle }) => handle)).toEqual([BEN]);
+    await world.signUp(ANN);
+  });
+
+  it("opens somebody's space by itself once the database works again", async () => {
+    const { database, faults } = faulty(await openPglite());
+    const world = await openWorld({ database, retryMs: 20 });
+    await world.signUp(ANN);
+    faults.push(...Array.from({ length: 3 }, () => ({ statement: /SELECT body FROM kept/, parameters: /"agents"/ })));
+    await world.restart();
+    // Nobody opens the console or uses an agent. She only texts.
+    await world.getsAnswer(ANN);
+    expect(faults).toEqual([]);
+    expect(world.reports.filter((report) => report.startsWith("could not open somebody's account"))).toHaveLength(3);
+  });
+
+  it("does not take play money for real money, or the other way round", async () => {
+    const world = await openWorld();
+    const ann = await world.signUp(ANN);
+    await expect(world.restart({ playMoney: false })).rejects.toThrow("These accounts are for play money.");
+    await world.restart();
+    expect((await world.call(ann, "GET", "/v1/app")).body).toMatchObject({ mode: "play" });
+  });
+
+  it("answers what came in while it was not running", async () => {
+    const world = await openWorld();
+    await world.signUp(ANN);
+    await world.signUp(BEN);
+    const before = [world.photon.textsTo(ANN).length, world.photon.textsTo(BEN).length];
+    await world.running().close();
+    world.photon.receive("help", { from: ANN });
+    world.photon.receive("help", { from: BEN });
+    await world.restart();
+    await until(() => expect([world.photon.textsTo(ANN).length, world.photon.textsTo(BEN).length]).toEqual(before.map((count) => count + 1)));
+    expect(world.photon.textsTo(ANN).at(-1)).toContain("Text me what you want");
+  });
+});
+
+describe("what is in the database", () => {
+  it("is of no use without the key: no phone number, token, code, text or address of theirs", async () => {
+    const world = await openWorld();
+    const session = await world.signUp(ANN);
+    const key = await agentKey(world, session, "Secret agent name");
+    const invitation = await world.invite();
+    await world.connectShop(session);
+    world.photon.receive("a birthday present", { from: ANN });
+    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toContain("Buy it?"));
+
+    const tables = z.array(z.object({ name: z.string() })).parse(await world.database.query("SELECT quote_ident(table_schema) || '.' || quote_ident(table_name) AS name FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')"));
+    expect(tables.length).toBeGreaterThan(6);
+    const dump = async (skip: RegExp): Promise<string> => {
+      const rows = await Promise.all(tables.filter(({ name }) => !skip.test(name)).map(({ name }) => world.database.query(`SELECT * FROM ${name}`)));
+      return JSON.stringify(rows);
+    };
+    const everything = await dump(/^$/);
+    for (const secret of [ANN, ANN.slice(2), session, key, invitation, invitation.replaceAll("-", ""), "registered-token-1", "refresh-token-1", "Secret agent name", "Welcome to BrowserNet"]) expect(everything).not.toContain(secret);
+    // Purchases themselves are not encrypted. They say where something goes and what was asked for.
+    const others = await dump(/\.(purchases|audit_events)$/);
+    for (const secret of [ADDRESS.street_address, KEY, "birthday"]) expect(others).not.toContain(secret);
+  });
+
+  it("does not open with another key, and is not changed by the attempt", async () => {
+    const world = await openWorld();
+    const session = await world.signUp(ANN);
+    await world.running().close();
+    await expect(world.restart({ key: new Secret(newVaultKey()) })).rejects.toThrow("cannot be opened with this secret key");
+    await world.restart();
+    expect((await world.account(session)).phone).toBe("the number ending in 0111");
+  });
+});
+
+describe("deleting an account", () => {
+  it("deletes everything of theirs, and nothing of anybody else's", async () => {
+    const world = await openWorld();
+    const [ann, ben] = [await world.signUp(ANN), await world.signUp(BEN)];
+    const other = await world.signIn(ANN);
+    const key = await agentKey(world, ann);
+    await world.connectShop(ann);
+    await askFor(world, key);
+    expect((await world.call(ann, "POST", "/v1/account/delete", {})).status).toBe(200);
+    for (const credential of [ann, other, key]) expect((await world.call(credential, "GET", "/v1/purchases")).status).toBe(401);
+    expect(world.photon.seats.map(({ handle }) => handle)).toEqual([BEN]);
+    const areas = await world.database.query("SELECT schema_name FROM information_schema.schemata WHERE schema_name LIKE 'person_%'");
+    expect(areas).toHaveLength(1);
+    expect(await world.database.query("SELECT * FROM browsernet_people.people")).toHaveLength(1);
+    expect(await world.database.query("SELECT * FROM browsernet_people.seats")).toEqual([]);
+    expect(await world.texts(ben)).toHaveLength(1);
+
+    const heard = world.photon.textsTo(ANN).length;
+    world.photon.receive("wool socks", { from: ANN });
+    world.photon.receive("help", { from: BEN });
+    await until(() => expect(world.photon.textsTo(BEN).at(-1)).toContain("Text me what you want"));
+    expect(world.photon.textsTo(ANN)).toHaveLength(heard);
+
+    // Somebody who comes back is new.
+    const again = await world.signUp(ANN);
+    expect((await world.call(again, "GET", "/v1/purchases")).body).toEqual([]);
+    expect(await world.texts(again)).toHaveLength(1);
+  });
+
+  it("says first what is still under way, and happens once when asked twice", async () => {
+    const world = await openWorld({ playMoney: false });
+    const ann = await world.signUp(ANN);
+    await world.connectShop(ann);
+    const { id, quoteHash } = await askFor(world, await agentKey(world, ann));
+    await world.call(ann, "POST", `/v1/purchases/${id}/approve`, { quoteHash });
+    expect((await leaves(world, ann, id, ["awaiting_approval", "approved", "paying"])).state).toBe("handed_off");
+    expect((await world.account(ann)).underWay).toBe(1);
+    const answers = await Promise.all([world.call(ann, "POST", "/v1/account/delete", {}), world.call(ann, "POST", "/v1/account/delete", {})]);
+    expect(answers.map(({ status }) => status).toSorted()).toEqual([200, 401]);
+    expect(world.reports).toEqual([]);
+  });
+
+  it("gives the place at Photon back later when Photon does not answer now", async () => {
+    const world = await openWorld();
+    const ann = await world.signUp(ANN);
+    world.photon.permissions.delete("platforms:write");
+    expect((await world.call(ann, "POST", "/v1/account/delete", {})).status).toBe(200);
+    expect(world.photon.seats).toHaveLength(1);
+    world.photon.permissions.add("platforms:write");
+    await world.ask(CAT);
+    await until(() => expect(world.photon.seats).toEqual([]));
+  });
+
+  it("gives a place back that Photon only gave while the account was deleted", async () => {
+    const world = await openWorld();
+    const ann = await world.signUp(ANN);
+    world.time.ahead += 60_000;
+    world.photon.seats = [];
+    world.photon.failures.push({ status: 403, code: "SHARED_LINE_NOT_ASSIGNED" });
+    const place = gate();
+    let requests = 0;
+    world.photon.waitFor = async (method, path) => {
+      if (method !== "POST" || !path.endsWith("/assignments")) return;
+      requests += 1;
+      await place.opened;
+    };
+    // Anybody can have this happen who knows the number.
+    await world.ask(ANN);
+    await until(() => expect(requests).toBe(1));
+    expect((await world.call(ann, "POST", "/v1/account/delete", {})).status).toBe(200);
+    place.open();
+    await until(() => expect(world.photon.seats).toHaveLength(1));
+    await until(async () => {
+      await world.ask(CAT);
+      expect(world.photon.seats).toEqual([]);
+    });
+  });
+
+  it("leaves everything as it was when the database fails half way", async () => {
+    const { database, faults } = faulty(await openPglite());
+    const world = await openWorld({ database });
+    const ann = await world.signUp(ANN);
+    faults.push({ statement: /DROP SCHEMA/ });
+    expect((await world.call(ann, "POST", "/v1/account/delete", {})).status).toBe(500);
+    // Her phone is answered again without anybody asking the console for something.
+    await world.getsAnswer(ANN);
+    // Whatever clears up places must not take hers.
+    await world.ask(CAT);
+    expect((await world.account(ann)).phone).toBe("the number ending in 0111");
+    await world.getsAnswer(ANN);
+    expect(world.photon.seats.map(({ handle }) => handle)).toEqual([ANN]);
+    expect((await world.call(ann, "POST", "/v1/account/delete", {})).status).toBe(200);
+    expect(world.photon.seats).toEqual([]);
+  });
+});

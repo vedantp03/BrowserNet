@@ -61,11 +61,13 @@ export const AppInfoSchema = z.object({
   mode: z.enum(["live", "play", "sandbox"]),
   /** Where agents connect. */
   mcpUrl: z.url(),
-  /** For agent apps that can only start a program on this computer. The key still has to be added. */
-  stdio: z.object({ command: z.string(), args: z.array(z.string()), env: z.record(z.string(), z.string()), keyVariable: z.string() }),
+  /** For agent apps that can only start a program on this computer. The key still has to be added. Null when BrowserNet runs elsewhere. */
+  stdio: z.object({ command: z.string(), args: z.array(z.string()), env: z.record(z.string(), z.string()), keyVariable: z.string() }).nullable(),
   hasStoreAccount: z.boolean(),
   /** Whether owners can connect their phones. Whoever runs BrowserNet sets that up once, for everybody. */
   canTextPhones: z.boolean(),
+  /** Whether this BrowserNet has many owners, who sign in with their phones. */
+  hasAccounts: z.boolean(),
   limits: z.object({ perPurchase: z.number().int(), perDay: z.number().int(), currency: z.string() }),
 });
 export type AppInfo = z.infer<typeof AppInfoSchema>;

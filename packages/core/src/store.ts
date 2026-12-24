@@ -1,6 +1,3 @@
-import { mkdir } from "node:fs/promises";
-import { dirname } from "node:path";
-import { PGlite } from "@electric-sql/pglite";
 import {
   AuditEventSchema,
   canTransition,
@@ -14,9 +11,9 @@ import {
   type RouteKind,
   type RouteState,
 } from "@browsernet/contracts";
-import pg from "pg";
 import { z } from "zod";
 import { CHAIN_START, chainEvents, plainJson, type ChainHead, type NewEvent } from "./audit.ts";
+import { type Database, openPglite, openPostgres, type Param, type Sql } from "./database.ts";
 import { assertNoCardNumbers } from "./text.ts";
 
 /**
@@ -73,31 +70,18 @@ CREATE OR REPLACE TRIGGER audit_events_keep BEFORE TRUNCATE ON audit_events
   FOR EACH STATEMENT EXECUTE FUNCTION browsernet_append_only();
 `;
 
-/** First key of every advisory lock core takes, so that other users of the database do not collide with it. */
-const LOCK_SPACE = 4207;
-const LOCK_SCHEMA = 1;
-const LOCK_APPROVALS = 2;
-const LOCK_ORDERS = 3;
+/** First keys of the advisory locks that core takes, so that other users of the database do not collide with them. */
+const LOCK_SCHEMA = 4207;
 /** Its second key is the agent. */
-const LOCK_SPACE_AGENTS = 4208;
+const LOCK_AGENTS = 4208;
+const LOCK_APPROVALS = 4209;
+const LOCK_ORDERS = 4210;
 
 /** Purchases whose approved total counts against the daily cap. */
 const COUNTED_STATES: readonly PurchaseState[] = ["approved", "paying", "submitted", "handed_off", "confirmed"];
 
 /** States in which the owner has the item, may have it, or is about to buy it. Requests made at the same moment count too. */
 const MAYBE_BOUGHT_STATES: readonly PurchaseState[] = ["draft", "on_hold", "quoted", "awaiting_approval", "approved", "paying", "submitted", "handed_off", "confirmed"];
-
-type Param = string | number | boolean | null;
-
-interface Sql {
-  query(text: string, params?: Param[]): Promise<unknown[]>;
-}
-
-interface Driver extends Sql {
-  /** Commits before it resolves. When it rejects, the caller must assume nothing about the commit. */
-  transaction<T>(work: (sql: Sql) => Promise<T>): Promise<T>;
-  close(): Promise<void>;
-}
 
 export interface PurchaseRow {
   purchase: Purchase;
@@ -305,11 +289,11 @@ function nextPurchase(current: Purchase, change: Change, at: string): Purchase {
 }
 
 class SqlStore implements Store {
-  readonly #driver: Driver;
+  readonly #database: Database;
   #closing: Promise<void> | null = null;
 
-  constructor(driver: Driver) {
-    this.#driver = driver;
+  constructor(database: Database) {
+    this.#database = database;
   }
 
   get closed(): boolean {
@@ -317,13 +301,13 @@ class SqlStore implements Store {
   }
 
   close(): Promise<void> {
-    this.#closing ??= this.#driver.close();
+    this.#closing ??= this.#database.close();
     return this.#closing;
   }
 
-  #open(): Driver {
+  #open(): Database {
     if (this.closed) throw new StoreClosedError();
-    return this.#driver;
+    return this.#database;
   }
 
   async insert({ purchase, idempotencyHash, requestHash }: NewPurchase, { waiting, recent }: AgentLimits = {}): Promise<{ row: PurchaseRow; created: boolean }> {
@@ -335,7 +319,7 @@ class SqlStore implements Store {
       };
       if (waiting !== undefined || recent !== undefined) {
         // Without the lock, requests that arrive together would not count each other.
-        await sql.query("SELECT pg_advisory_xact_lock($1::int, hashtext($2))::text AS locked", [LOCK_SPACE_AGENTS, purchase.agentId]);
+        await sql.query("SELECT pg_advisory_xact_lock($1::int, hashtext(current_schema() || ' ' || $2))::text AS locked", [LOCK_AGENTS, purchase.agentId]);
         // An answer that got lost may be asked for again, whatever the limits say.
         const row = await findExisting();
         if (row !== null) return { row, created: false };
@@ -403,7 +387,7 @@ class SqlStore implements Store {
   async applyApproval(seen: PurchaseRow, decide: (spent: number) => Change, currency: string, since: string, at: string): Promise<PurchaseRow | null> {
     return this.#open().transaction(async (sql) => {
       // Row locks cannot serialize approvals of different purchases, and each must see the others' totals.
-      await sql.query("SELECT pg_advisory_xact_lock($1::int, $2::int)::text AS locked", [LOCK_SPACE, LOCK_APPROVALS]);
+      await lockForAll(sql, LOCK_APPROVALS);
       const current = await lockIfUnchanged(sql, seen);
       return current === null ? null : writeChange(sql, current, decide(await sumApproved(sql, currency, since)), at);
     });
@@ -411,7 +395,7 @@ class SqlStore implements Store {
 
   async applyClaim(seen: PurchaseRow, decide: (others: PurchaseRow[]) => Change | null, at: string): Promise<{ row: PurchaseRow; changed: boolean } | null> {
     return this.#open().transaction(async (sql) => {
-      await sql.query("SELECT pg_advisory_xact_lock($1::int, $2::int)::text AS locked", [LOCK_SPACE, LOCK_ORDERS]);
+      await lockForAll(sql, LOCK_ORDERS);
       const current = await lockIfUnchanged(sql, seen);
       if (current === null) return null;
       const others = await sql.query(
@@ -536,6 +520,11 @@ class SqlStore implements Store {
   }
 }
 
+/** Holds back everybody else who wants the same lock for the purchases of the same person. */
+async function lockForAll(sql: Sql, lock: number): Promise<void> {
+  await sql.query("SELECT pg_advisory_xact_lock($1::int, hashtext(current_schema()))::text AS locked", [lock]);
+}
+
 async function lockIfUnchanged(sql: Sql, seen: PurchaseRow): Promise<PurchaseRow | null> {
   const [row] = await sql.query(`SELECT ${ROW_COLUMNS} FROM purchases WHERE id = $1 AND state = $2 AND version = $3 FOR UPDATE`, [
     seen.purchase.id,
@@ -621,18 +610,19 @@ async function writeChange(sql: Sql, current: PurchaseRow, change: Change, at: s
   return RowSchema.parse(rows[0]);
 }
 
-export async function openStore(driver: Driver): Promise<Store> {
+/** Keeps purchases in this database, or in one area of it. Closing the store closes what it was given. */
+export async function openStore(database: Database): Promise<Store> {
   try {
-    await driver.transaction(async (sql) => {
+    await database.transaction(async (sql) => {
       // CREATE ... IF NOT EXISTS still collides when two processes run it at the same moment.
-      await sql.query("SELECT pg_advisory_xact_lock($1::int, $2::int)::text AS locked", [LOCK_SPACE, LOCK_SCHEMA]);
+      await sql.query("SELECT pg_advisory_xact_lock($1::int, 1)::text AS locked", [LOCK_SCHEMA]);
       for (const statement of schemaStatements()) await sql.query(statement);
     });
   } catch (error) {
-    await driver.close();
+    await database.close();
     throw error;
   }
-  return new SqlStore(driver);
+  return new SqlStore(database);
 }
 
 /** Top-level statements end with a semicolon at the end of a line; the function body is indented. */
@@ -642,51 +632,7 @@ function schemaStatements(): string[] {
     .filter((statement) => statement !== "");
 }
 
-/** In memory without `dataDir`. PGlite runs without fsync: commits survive a process crash, not a power cut. */
-export async function openPgliteStore(options: { dataDir?: string } = {}): Promise<Store> {
-  const { dataDir } = options;
-  if (dataDir !== undefined && !dataDir.includes("://")) await mkdir(dirname(dataDir), { recursive: true, mode: 0o700 });
-  return openStore(pgliteDriver(await PGlite.create(dataDir === undefined ? {} : { dataDir })));
-}
+/** In memory without `dataDir`. */
+export const openPgliteStore = async (options: { dataDir?: string | undefined } = {}): Promise<Store> => openStore(await openPglite(options));
 
-export function pgliteDriver(db: PGlite): Driver {
-  return {
-    query: async (text, params = []) => (await db.query<unknown>(text, params)).rows,
-    transaction: (work) => db.transaction((tx) => work({ query: async (text, params = []) => (await tx.query<unknown>(text, params)).rows })),
-    close: () => db.close(),
-  };
-}
-
-export async function openPostgresStore(options: { connectionString: string }): Promise<Store> {
-  const pool = new pg.Pool({
-    connectionString: options.connectionString,
-    connectionTimeoutMillis: 10_000,
-    statement_timeout: 15_000,
-    idle_in_transaction_session_timeout: 15_000,
-  });
-  // An idle connection that drops emits "error" on the pool, and an unhandled one would end the process.
-  pool.on("error", (error) => console.error(`[browsernet/core] idle Postgres connection failed: ${error.name}`));
-  return openStore({
-    query: async (text, params = []) => (await pool.query<Record<string, unknown>>(text, params)).rows,
-    transaction: async (work) => {
-      const client = await pool.connect();
-      let broken: Error | undefined;
-      try {
-        await client.query("BEGIN");
-        const result = await work({ query: async (text, params = []) => (await client.query<Record<string, unknown>>(text, params)).rows });
-        const commit = await client.query("COMMIT");
-        // Postgres answers COMMIT of an aborted transaction with ROLLBACK instead of an error.
-        if (commit.command !== "COMMIT") throw new Error("Postgres rolled the transaction back");
-        return result;
-      } catch (error) {
-        await client.query("ROLLBACK").catch((rollbackError: unknown) => {
-          broken = rollbackError instanceof Error ? rollbackError : new Error("rollback failed");
-        });
-        throw error;
-      } finally {
-        client.release(broken);
-      }
-    },
-    close: () => pool.end(),
-  });
-}
+export const openPostgresStore = (options: { connectionString: string }): Promise<Store> => openStore(openPostgres(options));

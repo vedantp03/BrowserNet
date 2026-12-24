@@ -1,4 +1,4 @@
-import { type AgentConnection, type Caution, formatMoney, isPlayMoney, isSettled, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus, type TextConversation } from "@browsernet/contracts";
+import { type AccountInfo, type AgentConnection, type Caution, formatMoney, isPlayMoney, isSettled, type PhoneSignIn, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus, type TextConversation } from "@browsernet/contracts";
 import type { Audit } from "./api.ts";
 import { FAILURE_COPY, HANDOFF_COPY, STATE_COPY, stateSentence } from "./copy.ts";
 import { formatDayTime } from "./format.ts";
@@ -40,12 +40,6 @@ const CANCELLED_IS_NEWS_FOR_MS = 7 * 24 * 60 * 60_000;
 export function splitCancelled(finished: readonly Purchase[], now: number): { cancelled: Purchase[]; rest: Purchase[] } {
   const isNews = (purchase: Purchase) => purchase.state === "cancelled" && now - Date.parse(purchase.updatedAt) < CANCELLED_IS_NEWS_FOR_MS;
   return { cancelled: finished.filter(isNews), rest: finished.filter((purchase) => !isNews(purchase)) };
-}
-
-/** Whether the merchant can still change what the page says, although BrowserNet has nothing left to do. */
-export function mayChange(purchases: readonly Purchase[]): boolean {
-  // An order can turn up even for what the owner has called off, if they had the payment page before that.
-  return purchases.some(({ state, payableSince }) => state === "confirmed" || state === "cancelled" || state === "handed_off" || (state === "abandoned" && payableSince !== null));
 }
 
 /** A purchase that the owner is about to pay counts too: the page should notice the order while they come back to it. */
@@ -179,8 +173,17 @@ export function versionOf(value: Purchase[] | { purchase: Purchase; audit: Audit
 
 /** The account counts too, because the page asks for it while it is not connected. */
 export const textsVersion = (conversation: TextConversation, account: StoreAccountStatus | null): string => sha256Canonical({ conversation, account: account?.state ?? null }).slice(0, 32);
-/** The list of all purchases, with the notice above it. */
-export const listVersion = (purchases: Purchase[], account: StoreAccountStatus | null): string => `${versionOf(purchases)}-${account?.state ?? "none"}`;
+/** The list of all purchases, with what stands above it. When an agent was last used is not shown there. */
+export function listVersion(purchases: Purchase[], account: StoreAccountStatus | null, agents: AgentConnection[]): string {
+  return sha256Canonical({ purchases: versionOf(purchases), account: account && { state: account.state, signIn: account.signIn }, agents: agents.map(({ id, name, disconnectedAt }) => ({ id, name, isConnected: disconnectedAt === null })) }).slice(0, 32);
+}
+
+/** Without when each browser was last used, which would change by asking. */
+export function accountVersion({ phone, underWay, sessions }: AccountInfo): string {
+  return sha256Canonical({ phone, underWay, sessions: sessions.map(({ browser, signedInAt }) => ({ browser, signedInAt })) }).slice(0, 32);
+}
+
+export const signInVersion = (signIn: PhoneSignIn | null): string => sha256Canonical(signIn).slice(0, 32);
 
 export function connectionsVersion(agents: AgentConnection[], account: StoreAccountStatus | null): string {
   return sha256Canonical({ agents, account }).slice(0, 32);

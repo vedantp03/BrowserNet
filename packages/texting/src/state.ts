@@ -14,12 +14,19 @@ const SearchStateSchema = z.object({
   search: z.object({ query: z.string(), minPrice: z.number().optional(), maxPrice: z.number().optional() }),
   /** Below what the owner named, after they asked for something cheaper. For the item alone. */
   ceiling: z.number().optional(),
-  /** The products that the owner has been shown, so that none comes twice. */
+  /** The products that the owner has been shown, and the one that is being priced, so that none comes twice. */
   seen: z.array(z.string()).default([]),
+  /** Priced and never shown, because something better was found. They may come up in another search. */
+  passed: z.array(z.string()).default([]),
   /** Found and not shown yet. */
   candidates: z.array(CandidateSchema),
   cursor: z.string().nullable(),
-  current: z.object({ purchaseId: z.string(), candidate: CandidateSchema }).nullable(),
+  /** `isSettled` once the owner is asked about it whatever it costs: they picked it, or nothing better was found. */
+  current: z.object({ purchaseId: z.string(), candidate: CandidateSchema, isSettled: z.boolean().default(false) }).nullable(),
+  /** The least expensive one so far that delivery took over the limit. It stays open, for when nothing stays within it. */
+  over: z.object({ purchaseId: z.string(), candidate: CandidateSchema, total: z.number() }).nullable().default(null),
+  /** How many were found to be over the limit since the owner last answered. */
+  priced: z.number().int().default(0),
   /** What the shown item comes in, once the owner has asked. */
   choices: z.array(z.object({ name: z.string(), labels: z.array(z.string()) })),
   /** Items in a row that no price could be had for. */

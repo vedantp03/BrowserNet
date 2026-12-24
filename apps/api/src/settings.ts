@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { parseEnv } from "node:util";
 
-const SECRETS = ["BROWSERNET_OWNER_TOKEN", "SHOP_CLIENT_SECRET", "PHOTON_API_KEY"];
+const SECRETS = ["BROWSERNET_OWNER_TOKEN", "BROWSERNET_SECRET_KEY", "BROWSERNET_DATABASE_URL", "SHOP_CLIENT_SECRET", "PHOTON_API_KEY"];
 
 /** What a program that BrowserNet starts may see of its environment. */
 export function withoutSecrets(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

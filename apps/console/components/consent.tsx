@@ -3,6 +3,7 @@
 import { useActionState, useEffect, useRef, useState } from "react";
 import { answer } from "../app/connect/[id]/actions.ts";
 import { formatDayTime } from "../lib/format.ts";
+import { useIsReady } from "./use-is-ready.ts";
 
 interface EarlierAgent {
   id: string;
@@ -17,6 +18,7 @@ interface EarlierAgent {
 export function Consent({ request }: { request: { id: string; appName: string; earlier: EarlierAgent[] } }) {
   const [result, run, pending] = useActionState(answer, null);
   const [choice, setChoice] = useState("new");
+  const isReady = useIsReady();
   const done = useRef<HTMLDivElement>(null);
   const outcome = result?.kind === "done" ? result.value : null;
 
@@ -50,9 +52,10 @@ export function Consent({ request }: { request: { id: string; appName: string; e
             <input type="radio" name="agent" value="new" checked={choice === "new"} onChange={() => setChoice("new")} />
             <span>No, it is a new one</span>
           </label>
-          {earlier.map(({ id, name, connectedAt, disconnectedAt }) => (
+          {earlier.map(({ id, name, connectedAt, disconnectedAt, isNewPlace }) => (
             <label key={id}>
-              <input type="radio" name="agent" value={id} checked={choice === id} onChange={() => setChoice(id)} />
+              {/* Choosing this one brings up a warning, which needs the scripts. */}
+              <input type="radio" name="agent" value={id} checked={choice === id} onChange={() => setChoice(id)} disabled={isNewPlace && !isReady} />
               <span>
                 Yes, it is {name}
                 <span className="note">
@@ -84,9 +87,6 @@ export function Consent({ request }: { request: { id: string; appName: string; e
           Do not connect
         </button>
       </div>
-      <noscript>
-        <p className="callout">Connecting an agent needs JavaScript, which is turned off in this browser.</p>
-      </noscript>
     </form>
   );
 }

@@ -13,14 +13,20 @@ import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { OAuthClientInformationMixed, OAuthTokens } from "@modelcontextprotocol/sdk/shared/auth.js";
+import { Secret } from "@browsernet/contracts";
 import { CONSOLE_USER, consolePassword } from "@browsernet/contracts/console-key";
-import { type Browser, chromium, type Page } from "playwright";
+import { type Browser, type BrowserContextOptions, chromium, devices, type Page } from "playwright";
 import { z } from "zod";
 import type { RunOptions } from "../../api/src/run.ts";
 import { ADDRESS, FakeShop, KEY, STORE } from "../../../packages/shop/test/fake-shop.ts";
+import { type FakePhoton, PHOTON_KEY, PROJECT, startFakePhoton } from "../../../packages/texting/test/fake-photon.ts";
+import { looksWrong } from "./looks.ts";
 import { freePort } from "./ports.ts";
+import type { Secrets } from "./run-app.ts";
 
 const RUN_APP = fileURLToPath(new URL("run-app.ts", import.meta.url));
+const INVITE = fileURLToPath(new URL("../../api/src/invite.ts", import.meta.url));
+const SHOTS = "/tmp/browsernet-console";
 const READY_MS = 90_000;
 
 let failures = 0;
@@ -39,18 +45,18 @@ interface App {
   stop(): Promise<number | null>;
 }
 
-async function startApp(makeMode: (apiPort: number) => Promise<RunOptions["mode"]>, ...more: string[]): Promise<App> {
+async function startApp(makeMode: (apiPort: number) => Promise<RunOptions["mode"]>, secrets: Secrets = {}): Promise<App> {
   const [apiPort, consolePort, dataDir] = [await freePort(), await freePort(), await mkdtemp(join(tmpdir(), "browsernet-e2e-"))];
   const options: RunOptions = { dataDir, consolePort, openBrowser: false, mode: await makeMode(apiPort) };
   // A token that belongs to some other BrowserNet must not get in the way.
-  const child: ChildProcess = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), RUN_APP, JSON.stringify(options), ...more], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, BROWSERNET_OWNER_TOKEN: "from-another-browsernet" } });
+  const child: ChildProcess = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), RUN_APP, JSON.stringify(options), JSON.stringify(secrets)], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, BROWSERNET_OWNER_TOKEN: "from-another-browsernet" } });
   const exited = new Promise<number | null>((resolve) => child.once("exit", resolve));
   let output = "";
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`BrowserNet did not start in time:\n${output}`)), READY_MS);
     const read = (chunk: Buffer) => {
       output += chunk.toString("utf8");
-      if (!output.includes("Credentials: ")) return;
+      if (!/Credentials: |Agents connect to: /.test(output)) return;
       clearTimeout(timer);
       resolve();
     };
@@ -166,8 +172,8 @@ async function settle(tools: Tools, id: string, states: string[]): Promise<{ tex
   }
 }
 
-async function newPage(browser: Browser, { password }: App): Promise<{ page: Page; problems: string[] }> {
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, httpCredentials: { username: CONSOLE_USER, password } });
+async function newPage(browser: Browser, { password }: App, options: BrowserContextOptions = {}): Promise<{ page: Page; problems: string[] }> {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 }, ...(password !== "" && { httpCredentials: { username: CONSOLE_USER, password } }), ...options });
   await context.route("https://cdn.shopify.com/**", (route) => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"/>' }));
   const page = await context.newPage();
   const problems: string[] = [];
@@ -219,7 +225,7 @@ async function live(browser: Browser, app: App, shop: FakeShop): Promise<void> {
     check("live: the owner gets a link for Shop by text", ((await page.locator(".text a").last().getAttribute("href")) ?? "").startsWith("https://accounts.shop.app/"));
     await page.goto(`${app.consoleUrl}/purchases/${id}`);
     await page.getByRole("heading", { name: "Waiting for your Shop account" }).waitFor();
-    await page.screenshot({ path: "/tmp/browsernet-console/e2e-hold.png", fullPage: true });
+    await page.screenshot({ path: `${SHOTS}/e2e-hold.png`, fullPage: true });
     await page.goto(app.consoleUrl);
     await page.getByRole("heading", { name: "1 purchase waits for your Shop account" }).waitFor();
     await page.getByRole("link", { name: "Go to Connections" }).click();
@@ -262,11 +268,11 @@ async function live(browser: Browser, app: App, shop: FakeShop): Promise<void> {
     await page.keyboard.press("Enter");
     // An agent's request only takes a yes or a no. The owner's own search also takes a wish.
     await page.getByText(/Buy it\? Reply YES, NO or CHEAPER/).waitFor({ timeout: 20_000 });
-    await page.screenshot({ path: "/tmp/browsernet-console/e2e-texts-asked.png", fullPage: true });
+    await page.screenshot({ path: `${SHOTS}/e2e-texts-asked.png`, fullPage: true });
     await page.getByLabel("Your text").fill("yes");
     await page.keyboard.press("Enter");
     await page.getByText(/Only pay if the page shows/).nth(1).waitFor({ timeout: 20_000 });
-    await page.screenshot({ path: "/tmp/browsernet-console/e2e-texts.png", fullPage: true });
+    await page.screenshot({ path: `${SHOTS}/e2e-texts.png`, fullPage: true });
     check("live: a yes by text leads to the store's payment page", ((await page.locator(".text a").last().getAttribute("href")) ?? "").includes(KEY));
     check("live: BrowserNet never paid", !shop.received.some(({ tool }) => tool === "complete_checkout"));
     check("live: no errors in the browser", problems.length === 0, problems.join(" | "));
@@ -293,13 +299,254 @@ async function play(browser: Browser, app: App, shop: FakeShop): Promise<void> {
   await page.getByLabel("Your text").fill("yes");
   await page.keyboard.press("Enter");
   await page.getByText(/^BrowserNet: Done with play money: .* for \$18\.21\./).waitFor({ timeout: 20_000 });
-  await page.screenshot({ path: "/tmp/browsernet-console/e2e-play.png", fullPage: true });
+  await page.screenshot({ path: `${SHOTS}/e2e-play.png`, fullPage: true });
   check("play: nobody gets the store's payment page", !(await page.content()).includes(KEY));
   await page.goto(app.consoleUrl);
   await page.getByText("Done with play money").waitFor();
   check("play: the store never gets an order", !shop.received.some(({ tool }) => tool === "complete_checkout"));
   check("play: it is kept apart from real purchases", (await readdir(app.dataDir)).includes("play-db") && !(await readdir(app.dataDir)).includes("live-db"));
   check("play: no errors in the browser", problems.length === 0, problems.join(" | "));
+}
+
+/** The command that the operator uses, told where this BrowserNet is. */
+async function invite(app: App): Promise<string> {
+  const { secretKey } = z.object({ secretKey: z.string() }).parse(JSON.parse(await readFile(join(app.dataDir, "shared-key.json"), "utf8")));
+  const child = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), INVITE], { stdio: ["ignore", "pipe", "inherit"], env: { ...process.env, BROWSERNET_SECRET_KEY: secretKey, BROWSERNET_API_URL: app.apiUrl, BROWSERNET_CONSOLE_URL: app.consoleUrl } });
+  let output = "";
+  child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
+  await new Promise((resolve) => child.once("close", resolve));
+  return /http\S+/.exec(output)?.[0] ?? "";
+}
+
+async function until(photon: FakePhoton, phone: string, wanted: RegExp): Promise<string> {
+  for (const deadline = Date.now() + 20_000; Date.now() < deadline; await new Promise((resolve) => setTimeout(resolve, 50))) {
+    const last = photon.textsTo(phone).at(-1);
+    if (last !== undefined && wanted.test(last)) return last;
+  }
+  throw new Error(`${wanted.source} never came. The last text was: ${photon.textsTo(phone).at(-1)}`);
+}
+
+const CODE = /^(\d{8}) is your BrowserNet code/;
+
+/** Takes a picture for a person to look at, and checks what a program can. */
+async function look(page: Page, name: string): Promise<void> {
+  await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true });
+  const wrong = await looksWrong(page);
+  if (wrong.length > 0) check(`${name} can be read and fits`, false, wrong.join("; "));
+}
+
+/** From the link that somebody was sent to the page that they get when they are in. */
+async function signUp(page: Page, app: App, photon: FakePhoton, phone: string, name: string): Promise<void> {
+  await page.goto(await invite(app));
+  await page.getByRole("heading", { name: "You are invited to BrowserNet" }).waitFor();
+  await look(page, `people-${name}-1-invited`);
+  if (name === "ann") {
+    // A slip in the number must not cost her the invitation.
+    await page.getByLabel("Your phone number").fill("+1 415 555 01111");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByText("That is no phone number or email.").waitFor();
+    await page.getByLabel("Your phone number").fill("+1 415 555 0112");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByRole("heading", { name: "Text BrowserNet first" }).waitFor();
+    await page.getByRole("link", { name: "Use another number" }).click();
+    await page.getByRole("heading", { name: "You are invited to BrowserNet" }).waitFor();
+    check("people: whoever takes another number still has their invitation", (await page.getByLabel("Your invitation").inputValue()) !== "");
+  }
+  await page.getByLabel("Your phone number").fill(phone);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("heading", { name: "Text BrowserNet first" }).waitFor();
+  await look(page, `people-${name}-2-text-first`);
+  if (name === "ben") {
+    photon.receive("Hi BrowserNet, this is my phone.", { from: phone, transport: "sms" });
+    await page.getByRole("heading", { name: "That came as an SMS" }).waitFor();
+    await page.getByText("Nothing comes back?").click();
+    await look(page, `people-${name}-2-sms`);
+  }
+  photon.receive("Hi BrowserNet, this is my phone.", { from: phone });
+  // The page notices the text by itself.
+  await page.getByRole("heading", { name: "Enter your code" }).waitFor();
+  await look(page, `people-${name}-3-code`);
+  await page.getByLabel("The code").fill("1234");
+  await page.keyboard.press("Enter");
+  await page.getByText("That is not the code.").waitFor();
+  await look(page, `people-${name}-4-wrong`);
+  await page.getByLabel("The code").fill(CODE.exec(await until(photon, phone, CODE))?.[1] ?? "");
+  await page.keyboard.press("Enter");
+}
+
+/** Two people on one BrowserNet, with nothing replaced but Shop and the service that carries the texts. */
+async function people(browser: Browser, app: App, shop: FakeShop, photon: FakePhoton): Promise<void> {
+  const [ANN, BEN] = ["+14155550111", "+14155550122"];
+  const ann = await newPage(browser, app);
+  const { defaultBrowserType: _, ...iphone } = devices["iPhone 15"];
+  const ben = await newPage(browser, app, { ...iphone, colorScheme: "dark" });
+  const { page } = ann;
+  // Only the cookie may carry the session, where no script can read it.
+  const leaks: string[] = [];
+  for (const { page: watched } of [ann, ben]) {
+    watched.context().on("response", async (response) => {
+      if ((await response.text().catch(() => "")).includes("bn_session_")) leaks.push(response.url());
+    });
+  }
+
+  await page.goto(`${app.consoleUrl}/account`);
+  await page.getByRole("heading", { name: "Sign in with your phone" }).waitFor();
+  check("people: nobody gets in without signing in", page.url() === `${app.consoleUrl}/sign-in?next=%2Faccount` && (await page.getByRole("navigation").count()) === 0);
+  await look(page, "people-sign-in");
+
+  // Before the page's scripts have loaded, and in browsers without any, a press still does what the button says.
+  const early = await newPage(browser, app, { javaScriptEnabled: false });
+  await early.page.goto(`${app.consoleUrl}/sign-in?next=%2Faccount`);
+  await early.page.getByLabel("Your phone number").fill("+1 415 555 0133");
+  await early.page.getByRole("button", { name: "Continue" }).click();
+  await early.page.getByRole("heading", { name: "Enter your code" }).waitFor();
+  check("people: a button works before the scripts do", early.page.url() === `${app.consoleUrl}/sign-in/code?next=%2Faccount`);
+  await look(early.page, "people-early-code");
+  await early.page.getByText("No code comes?").click();
+  check("people: the page says how the phone itself can ask for a code", /text “CODE \d{4}”/.test((await early.page.locator("details").textContent()) ?? ""));
+
+  // Scripts that take a while must not take away what somebody has typed by then.
+  const slow = await newPage(browser, app);
+  let letScriptsIn = (): void => undefined;
+  const scripts = new Promise<void>((resolve) => void (letScriptsIn = resolve));
+  await slow.page.route(/\.js(\?|$)/, async (route) => {
+    await scripts;
+    await route.continue();
+  });
+  await slow.page.goto(`${app.consoleUrl}/sign-in?invitation=0000-0000-0000-0000`, { waitUntil: "commit" });
+  await slow.page.getByLabel("Your phone number").fill("+1 415 555 0133");
+  letScriptsIn();
+  await slow.page.waitForLoadState("networkidle");
+  await slow.page.getByLabel("Your invitation").fill("1111-1111-1111-1111");
+  await slow.page.getByRole("button", { name: "Continue" }).click();
+  await slow.page.getByText("This invitation does not work.").waitFor();
+  const typed = [await slow.page.getByLabel("Your phone number").inputValue(), await slow.page.getByLabel("Your invitation").inputValue()];
+  check("people: what was typed before the scripts were there stays, also after a refusal", typed.join() === "+1 415 555 0133,1111-1111-1111-1111");
+  await slow.page.context().close();
+
+  await signUp(page, app, photon, ANN, "ann");
+  await page.getByRole("heading", { name: "Welcome to BrowserNet" }).waitFor();
+  check("people: somebody who was invited gets in with their phone", page.url() === `${app.consoleUrl}/`);
+  await page.getByRole("link", { name: "Account" }).waitFor();
+  await until(photon, ANN, /^Welcome to BrowserNet/);
+  await look(page, "people-ann-5-start");
+
+  // On a phone, and on the way to connecting an agent.
+  await signUp(ben.page, app, photon, BEN, "ben");
+  await ben.page.getByRole("heading", { name: "Welcome to BrowserNet" }).waitFor();
+  await look(ben.page, "people-ben-5-start");
+
+  // Left open while everything else happens in other windows.
+  const start = await page.context().newPage();
+  await start.goto(app.consoleUrl);
+  await start.getByRole("link", { name: "Choose your agent" }).waitFor();
+
+  const agent = new AgentApp("Ann's Agent", await freePort());
+  const { tools, close } = await connect(app, page, "Ann's Agent", agent);
+  try {
+    await until(photon, ANN, /^Ann's Agent can shop for you now\./);
+    check("people: a connected agent texts its owner by itself, and nobody else", !photon.textsTo(BEN).join().includes("Ann's Agent"));
+    await start.getByText("Connect your shopping agent - done").waitFor();
+    await look(start, "people-ann-5-start-agent");
+    await page.goto(`${app.consoleUrl}/connections`);
+    await look(page, "people-connections");
+    check("people: an app that needs a program on this computer is not offered", (await page.getByText("Claude Desktop").count()) === 0);
+    await page.getByRole("button", { name: "Connect Shop" }).click();
+    const opened = page.waitForEvent("popup");
+    await page.getByRole("link", { name: "Open Shop" }).click();
+    await (await opened).waitForURL(`${app.consoleUrl}/connections`);
+    await page.getByText(ADDRESS.street_address).waitFor({ timeout: 20_000 });
+    await start.getByText("Everything is connected.").waitFor();
+    await look(start, "people-ann-5-start-ready");
+
+    const id = await ask(tools, "wool socks");
+    await until(photon, ANN, /Buy it\? Reply YES or NO\.$/);
+    await start.getByRole("heading", { name: "1 purchase is waiting for you" }).waitFor();
+    check("people: the start page follows what happens elsewhere", true);
+    await start.close();
+    await ben.page.goto(`${app.consoleUrl}/purchases/${id}`);
+    const seen = await ben.page.content();
+    // The browser reports the missing page as an error, which here is what should happen.
+    check("people: the other's purchase does not exist for them", ben.problems.splice(0).every((problem) => problem.includes("404")));
+    check("people: one of them finds nothing of the other's", !seen.includes(ADDRESS.street_address) && !seen.includes("Merino"));
+    await ben.page.goto(`${app.consoleUrl}/connections`);
+    check("people: not even their agents", (await ben.page.getByText("Ann's Agent").count()) === 0);
+    photon.receive("YES", { from: BEN });
+    await until(photon, BEN, /There is nothing to answer right now/);
+    photon.receive("YES", { from: ANN });
+    await until(photon, ANN, /^Done with play money: Merino Wool Socks/);
+    await settle(tools, id, ["confirmed"]);
+    check("people: a YES counts for whoever sent it", true);
+
+    await page.goto(`${app.consoleUrl}/texts`);
+    await page.getByText(/^BrowserNet: Done with play money/).waitFor();
+    await look(page, "people-texts");
+    check("people: the phone that somebody signs in with stays connected", (await page.getByRole("button", { name: /Disconnect/ }).count()) === 0 && !(await page.getByRole("log").innerText()).includes("your BrowserNet code"));
+    await page.goto(`${app.consoleUrl}/account`);
+    await page.getByRole("heading", { name: "Your account" }).waitFor();
+    await look(page, "people-account");
+    await ben.page.goto(`${app.consoleUrl}/account`);
+    await look(ben.page, "people-ben-account");
+    await early.page.context().addCookies(await ben.page.context().cookies());
+    await early.page.goto(`${app.consoleUrl}/account`);
+    check("people: nothing is deleted before the page can ask", await early.page.getByRole("button", { name: "Delete my account" }).isDisabled());
+    await early.page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await early.page.getByRole("heading", { name: "Sign in with your phone" }).waitFor();
+    // That was his session, so his page finds out as well. The answer that tells it counts as an error in the browser.
+    await ben.page.getByRole("heading", { name: "Sign in with your phone" }).waitFor();
+    check("people: the account page follows what happens elsewhere", ben.problems.splice(0).every((problem) => problem.includes("401")));
+    await ben.page.getByLabel("Your phone number").fill(BEN);
+    await ben.page.getByRole("button", { name: "Continue" }).click();
+    await ben.page.getByRole("heading", { name: "Enter your code" }).waitFor();
+    await ben.page.getByLabel("The code").fill(CODE.exec(await until(photon, BEN, CODE))?.[1] ?? "");
+    await ben.page.getByRole("button", { name: "Sign in" }).click();
+    await ben.page.getByRole("heading", { name: "Your account" }).waitFor();
+
+    // A page that is open somewhere else notices that it was signed out.
+    const second = await page.context().newPage();
+    await second.goto(`${app.consoleUrl}/texts`);
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await page.getByRole("heading", { name: "Sign in with your phone" }).waitFor();
+    await second.getByRole("heading", { name: "Sign in with your phone" }).waitFor();
+    check("people: signing out holds for every window", second.url() === `${app.consoleUrl}/sign-in?next=%2Ftexts`);
+    await second.close();
+    await page.goto(`${app.consoleUrl}/purchases/${id}`);
+    await page.getByLabel("Your phone number").fill("(415) 555-0111");
+    await page.getByRole("button", { name: "Continue" }).click();
+    await page.getByLabel("The code").fill(CODE.exec(await until(photon, ANN, CODE))?.[1] ?? "");
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("heading", { name: /Merino|play money/i }).first().waitFor();
+    check("people: signing in again leads to the page that they wanted", page.url() === `${app.consoleUrl}/purchases/${id}`);
+
+    // Somebody else keeps asking for codes for this phone.
+    for (let asked = 0; asked < 6; asked += 1) await fetch(`${app.apiUrl}/v1/phone-sign-ins`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone: ANN }) });
+    const other = await newPage(browser, app);
+    await other.page.goto(`${app.consoleUrl}/sign-in`);
+    await other.page.getByLabel("Your phone number").fill(ANN);
+    await other.page.keyboard.press("Enter");
+    await other.page.getByRole("heading", { name: "Ask for your code by text" }).waitFor();
+    await look(other.page, "people-ann-6-ask-by-text");
+    const wanted = await other.page.getByText(/^CODE \d{4}$/).innerText();
+    const codesBefore = photon.textsTo(ANN).length;
+    photon.receive(wanted, { from: ANN });
+    await other.page.getByRole("heading", { name: "Enter your code" }).waitFor();
+    for (const deadline = Date.now() + 10_000; photon.textsTo(ANN).length === codesBefore && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 50));
+    await other.page.getByLabel("The code").fill(CODE.exec(photon.textsTo(ANN).at(-1) ?? "")?.[1] ?? "");
+    await other.page.keyboard.press("Enter");
+    await other.page.getByRole("link", { name: "Account" }).waitFor();
+    check("people: nobody can be kept out by somebody who knows their number", other.problems.length === 0, other.problems.join(" | "));
+
+    await ben.page.getByRole("button", { name: "Delete my account" }).click();
+    await ben.page.getByText("Your account is deleted").waitFor();
+    await look(ben.page, "people-deleted");
+    check("people: a deleted account gives its place at the phone service back", photon.seats.map(({ handle }) => handle).join() === ANN);
+    check("people: the store never gets an order", !shop.received.some(({ tool }) => tool === "complete_checkout"));
+    check("people: no page and no answer contains a session", leaks.length === 0, leaks.join());
+    check("people: no errors in the browser", [...ann.problems, ...ben.problems].length === 0, [...ann.problems, ...ben.problems].join(" | "));
+  } finally {
+    await close();
+    agent.close();
+  }
 }
 
 /** Browsers and agents take either address for "localhost", so a stranger on one of them would get the owner's password. */
@@ -329,18 +576,23 @@ async function checkFiles(app: App): Promise<void> {
 
 const shop = await new FakeShop().start();
 const playShop = await new FakeShop().start();
+const sharedShop = await new FakeShop().start();
+const photon = await startFakePhoton();
 const apps: App[] = [];
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   // One after the other, because the first may have to build the console.
-  const liveApp = await startApp(async (port) => ({ kind: "live", port, shop: { url: shop.url, authUrl: shop.url } }), shop.registration.clientSecret);
+  const liveApp = await startApp(async (port) => ({ kind: "live", port, shop: { url: shop.url, authUrl: shop.url } }), { shop: shop.registration.clientSecret });
   apps.push(liveApp);
   const practiceApp = await startApp(async (api) => ({ kind: "practice", ports: { api, sandbox: 0, payment: 0, rogue: 0 }, timeScale: 0.2 }));
   apps.push(practiceApp);
-  const playApp = await startApp(async (port) => ({ kind: "live", playMoney: true, port, shop: { url: playShop.url, authUrl: playShop.url } }), playShop.registration.clientSecret);
+  const playApp = await startApp(async (port) => ({ kind: "live", playMoney: true, port, shop: { url: playShop.url, authUrl: playShop.url } }), { shop: playShop.registration.clientSecret });
   apps.push(playApp);
-  await Promise.all([practice(browser, practiceApp), live(browser, liveApp, shop), play(browser, playApp, playShop)]);
-  await Promise.all(apps.map(checkFiles));
+  const sharedApp = await startApp(async (port) => ({ kind: "shared", playMoney: true, port, photon: { projectId: PROJECT, apiKey: new Secret(""), baseUrl: photon.url }, shop: { url: sharedShop.url, authUrl: sharedShop.url } }), { shop: sharedShop.registration.clientSecret, photon: PHOTON_KEY });
+  apps.push(sharedApp);
+  await Promise.all([practice(browser, practiceApp), live(browser, liveApp, shop), play(browser, playApp, playShop), people(browser, sharedApp, sharedShop, photon)]);
+  await Promise.all(apps.filter((app) => app !== sharedApp).map(checkFiles));
+  check("the key of a shared BrowserNet is readable by its owner only", ((await stat(join(sharedApp.dataDir, "shared-key.json"))).mode & 0o777) === 0o600);
   const open = (await Promise.all(apps.map(strangersCanListen))).flat();
   check("no other program can listen where BrowserNet and its console are", open.length === 0, open.join());
 } catch (error) {
@@ -352,7 +604,7 @@ try {
   const free = (await Promise.all(apps.map(strangersCanListen))).flat();
   check("and leave their addresses free again", free.length === apps.length * 4, free.join());
   await Promise.all(apps.map(({ dataDir }) => rm(dataDir, { recursive: true, force: true })));
-  await Promise.all([shop.stop(), playShop.stop()]);
+  await Promise.all([shop.stop(), playShop.stop(), sharedShop.stop(), photon.close()]);
 }
 
 process.stdout.write(failures === 0 ? "\nAll checks passed.\n" : `\n${failures} failed.\n`);

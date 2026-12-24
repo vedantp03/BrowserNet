@@ -1,4 +1,6 @@
 import {
+  type AccountInfo,
+  AccountInfoSchema,
   type AgentConnection,
   AgentConnectionSchema,
   type AppInfo,
@@ -14,11 +16,21 @@ import {
   type NewAgentKey,
   NewAgentKeySchema,
   OrderSchema,
+  type PhoneCode,
+  type PhoneCodeAnswer,
+  PhoneCodeAnswerSchema,
+  type PhoneSignIn,
+  type PhoneSignInAnswer,
+  PhoneSignInAnswerSchema,
+  PhoneSignInIdSchema,
+  type PhoneSignInRequest,
+  PhoneSignInSchema,
   type Purchase,
   PurchaseSchema,
   type PurchaseState,
   type Receipt,
   ReceiptSchema,
+  type Secret,
   SERVICE_ERROR_CODES,
   type ServiceErrorCode,
   type SignInAnswer,
@@ -34,12 +46,13 @@ import {
   TextHelpersSchema,
 } from "@browsernet/contracts";
 import { z } from "zod";
-import type { ConsoleConfig } from "./config.ts";
 
 export type ApiProblem =
   /** No answer arrived. For an approval this does not say whether it was recorded. */
   | { kind: "unreachable" }
   | { kind: "unauthorized" }
+  /** Whoever uses this browser has to sign in with their phone. */
+  | { kind: "signed_out" }
   | { kind: "service"; code: ServiceErrorCode }
   /** An answer arrived that the contracts do not describe. */
   | { kind: "unexpected"; status: number };
@@ -85,6 +98,20 @@ export interface OwnerApi {
   connectRequest(id: string): Promise<ApiResult<ConnectRequest>>;
   approveConnect(id: string, approval: ConnectApproval): Promise<ApiResult<{ returnTo: string }>>;
   declineConnect(id: string): Promise<ApiResult<{ returnTo: string }>>;
+
+  /** The rest is only there where people sign in with their phones. */
+  account(): Promise<ApiResult<AccountInfo>>;
+  signOut(): Promise<ApiResult<unknown>>;
+  signOutElsewhere(): Promise<ApiResult<unknown>>;
+  deleteAccount(): Promise<ApiResult<unknown>>;
+}
+
+/** What a browser can do that is not signed in yet. */
+export interface SignInApi {
+  start(request: PhoneSignInRequest): Promise<ApiResult<PhoneSignInAnswer>>;
+  get(id: string): Promise<ApiResult<PhoneSignIn>>;
+  sendNewCode(id: string): Promise<ApiResult<PhoneSignInAnswer>>;
+  enterCode(id: string, entry: PhoneCode): Promise<ApiResult<PhoneCodeAnswer>>;
 }
 
 /** The id goes into a URL path, so anything outside this alphabet never leaves the console. */
@@ -96,23 +123,23 @@ export const ConnectIdSchema = PurchaseIdSchema;
 const AuditSchema = z.object({ events: z.array(AuditEventSchema), intact: z.boolean() });
 const ErrorBodySchema = z.object({ error: z.object({ code: z.enum(SERVICE_ERROR_CODES) }) });
 
-export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof fetch; timeoutMs?: number; cancelTimeoutMs?: number } = {}): OwnerApi {
-  const send = options.fetch ?? fetch;
-  const timeoutMs = options.timeoutMs ?? 10_000;
-  /** Before a purchase is called off, the API asks the store once more, for up to 10 seconds. */
-  const cancelTimeoutMs = options.cancelTimeoutMs ?? 20_000;
-  /** The API asks the store for the sign-in and then for the account. */
-  const finishTimeoutMs = 30_000;
-  const helperTimeoutMs = 20_000;
+interface CallOptions {
+  fetch?: typeof fetch;
+  timeoutMs?: number;
+  /** For a token that somebody got by signing in. When it is no longer good, they only have to do that again. */
+  isSession?: boolean;
+}
+type Call = <T>(schema: z.ZodType<T>, path: string, post?: { body?: unknown; timeoutMs?: number }) => Promise<ApiResult<T>>;
 
-  async function call<T>(schema: z.ZodType<T>, path: string, post?: { body?: unknown; timeoutMs?: number }): Promise<ApiResult<T>> {
+function createCall(apiUrl: string, token: Secret | null, { fetch: send = fetch, timeoutMs = 10_000, isSession = false }: CallOptions): Call {
+  return async (schema, path, post) => {
     let response: Response;
     let body: unknown;
     try {
-      response = await send(`${config.apiUrl}${path}`, {
+      response = await send(`${apiUrl}${path}`, {
         method: post ? "POST" : "GET",
         headers: {
-          authorization: `Bearer ${config.ownerToken.reveal()}`,
+          ...(token !== null && { authorization: `Bearer ${token.reveal()}` }),
           ...(post?.body !== undefined && { "content-type": "application/json" }),
         },
         ...(post?.body !== undefined && { body: JSON.stringify(post.body) }),
@@ -135,11 +162,36 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
       const parsed = schema.safeParse(body);
       return parsed.success ? { ok: true, data: parsed.data } : { ok: false, problem: { kind: "unexpected", status: response.status } };
     }
-    if (response.status === 401) return { ok: false, problem: { kind: "unauthorized" } };
+    if (response.status === 401) return { ok: false, problem: { kind: isSession ? "signed_out" : "unauthorized" } };
     const error = ErrorBodySchema.safeParse(body);
     if (error.success) return { ok: false, problem: { kind: "service", code: error.data.error.code } };
     return { ok: false, problem: { kind: "unexpected", status: response.status } };
-  }
+  };
+}
+
+/** The service that carries the texts has to make room for a phone, or give its place back. */
+const PHONE_TIMEOUT_MS = 20_000;
+
+export function createSignInApi({ apiUrl }: { apiUrl: string }, options: CallOptions = {}): SignInApi {
+  const call = createCall(apiUrl, null, options);
+  const path = (id: string) => `/v1/phone-sign-ins/${PhoneSignInIdSchema.parse(id)}`;
+  return {
+    start: (request) => call(PhoneSignInAnswerSchema, "/v1/phone-sign-ins", { body: request, timeoutMs: PHONE_TIMEOUT_MS }),
+    get: (id) => call(PhoneSignInSchema, path(id)),
+    sendNewCode: (id) => call(PhoneSignInAnswerSchema, `${path(id)}/new-code`, {}),
+    enterCode: (id, entry) => call(PhoneCodeAnswerSchema, `${path(id)}/code`, { body: entry, timeoutMs: PHONE_TIMEOUT_MS }),
+  };
+}
+
+export function createOwnerApi({ apiUrl, ownerToken }: { apiUrl: string; ownerToken: Secret }, options: CallOptions & { cancelTimeoutMs?: number } = {}): OwnerApi {
+  const call = createCall(apiUrl, ownerToken, options);
+  /** Before a purchase is called off, the API asks the store once more, for up to 10 seconds. */
+  const cancelTimeoutMs = options.cancelTimeoutMs ?? 20_000;
+  /** The API asks the store for the sign-in and then for the account. */
+  const finishTimeoutMs = 30_000;
+  /** What is under way for the account ends first, and then its place at the phone service. */
+  const deleteTimeoutMs = 40_000;
+  const helperTimeoutMs = 20_000;
 
   const agentPath = (id: string) => `/v1/agents/${AgentIdSchema.parse(id)}`;
   const connectPath = (id: string) => `/v1/connect-requests/${ConnectIdSchema.parse(id)}`;
@@ -165,9 +217,8 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
     finishStore: (answer) => call(StoreAccountStatusSchema, "/v1/store-account/finish", { body: answer, timeoutMs: finishTimeoutMs }),
     texts: () => call(TextConversationSchema, "/v1/texts"),
     sendText: (text) => call(TextConversationSchema, "/v1/texts", { body: { text } }),
-    // Photon has to make room for the number, or give it back.
-    connectPhone: (setup) => call(PhoneAnswerSchema, "/v1/texts/phone", { body: setup, timeoutMs: helperTimeoutMs }),
-    disconnectPhone: () => call(PhoneAnswerSchema, "/v1/texts/phone/disconnect", { body: {}, timeoutMs: helperTimeoutMs }),
+    connectPhone: (setup) => call(PhoneAnswerSchema, "/v1/texts/phone", { body: setup, timeoutMs: PHONE_TIMEOUT_MS }),
+    disconnectPhone: () => call(PhoneAnswerSchema, "/v1/texts/phone/disconnect", { body: {}, timeoutMs: PHONE_TIMEOUT_MS }),
     // Both may first have to ask the agent's own program whether it is ready.
     textHelpers: () => call(TextHelpersSchema, "/v1/texts/helpers"),
     chooseTextHelper: (id) => call(TextHelpersSchema, "/v1/texts/helpers", { body: { id }, timeoutMs: helperTimeoutMs }),
@@ -177,5 +228,10 @@ export function createOwnerApi(config: ConsoleConfig, options: { fetch?: typeof 
     connectRequest: (id) => call(ConnectRequestSchema, connectPath(id)),
     approveConnect: (id, approval) => call(ConnectOutcomeSchema, `${connectPath(id)}/approve`, { body: approval }),
     declineConnect: (id) => call(ConnectOutcomeSchema, `${connectPath(id)}/decline`, {}),
+
+    account: () => call(AccountInfoSchema, "/v1/account"),
+    signOut: () => call(z.unknown(), "/v1/account/sign-out", {}),
+    signOutElsewhere: () => call(z.unknown(), "/v1/account/sign-out-elsewhere", {}),
+    deleteAccount: () => call(z.unknown(), "/v1/account/delete", { timeoutMs: deleteTimeoutMs }),
   };
 }

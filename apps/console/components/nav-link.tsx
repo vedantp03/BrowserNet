@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-export function NavLink({ href, children }: { href: "/" | "/texts" | "/connections" | "/metrics"; children: string }) {
+export function NavLink({ href, children }: { href: "/" | "/texts" | "/connections" | "/metrics" | "/account"; children: string }) {
   const path = usePathname();
   const current = href === "/" ? path === "/" || path.startsWith("/purchases/") : path === href;
   return (

@@ -15,6 +15,9 @@ export interface StateCopy {
   tone: Tone;
 }
 
+/** In place of "confirmed", for what only BrowserNet knows about. */
+export const PLAYED = "Done with play money";
+
 export const STATE_COPY: Readonly<Record<PurchaseState, StateCopy>> = {
   draft: {
     label: "Getting a quote",
@@ -277,6 +280,12 @@ export function describeProblem(problem: Problem): ProblemCopy {
         title: "The console needs its password",
         sentence: "It keeps other programs on this computer from approving purchases in your name.",
         steps: ["Reload this page, and enter the name and the password from the window where you started BrowserNet."],
+      };
+    case "signed_out":
+      return {
+        title: "You are not signed in",
+        sentence: "Your purchases are only shown to you.",
+        steps: ["Reload this page to sign in with your phone."],
       };
     case "token_missing":
       return {

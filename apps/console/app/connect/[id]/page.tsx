@@ -53,7 +53,7 @@ export default async function ConnectPage({ params }: { params: Promise<{ id: st
         <Row label="Where it is">
           {local ? (
             <>
-              <p>An app on this computer</p>
+              <p>An app on this device</p>
               <p className="note">{address}</p>
             </>
           ) : (

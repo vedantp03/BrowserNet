@@ -61,14 +61,14 @@ export default async function ConnectionsPage() {
   return (
     <>
       {/* Both an agent that signs in and the owner's own sign-in at Shop finish in another window. */}
-      <LiveRefresh version={connectionsVersion(agents.data, account.data)} active watching source="/live?connections" />
+      <LiveRefresh version={connectionsVersion(agents.data, account.data)} active source="/live?connections" />
       <header className="page-head">
         <h1>Connections</h1>
         <p className="lede">{account.data === null ? "Your agents ask for purchases here. Only you can approve them." : "Your Shop account says where things go. Your agents ask for purchases. Only you can approve them."}</p>
       </header>
 
       {account.data !== null && (
-        <section className="block" aria-labelledby="shop-heading">
+        <section className="block" id="shop" aria-labelledby="shop-heading">
           <h2 id="shop-heading">Your Shop account</h2>
           <StoreAccountSheet account={account.data} now={Date.now()} />
         </section>
@@ -85,7 +85,7 @@ export default async function ConnectionsPage() {
         )}
       </section>
 
-      <section className="block" aria-labelledby="connect-heading">
+      <section className="block" id="connect" aria-labelledby="connect-heading">
         <h2 id="connect-heading">Connect an agent</h2>
         <div className="setups">
           {agentApps(info.data).map(({ id, name, hint, steps, key }) => (
@@ -111,7 +111,7 @@ export default async function ConnectionsPage() {
             </details>
           ))}
         </div>
-        <p className="note">Apps that run on somebody else’s servers, such as ChatGPT or claude.ai in a browser, cannot reach a BrowserNet on your computer.</p>
+        <p className="note">Apps that run on somebody else’s servers, such as ChatGPT or claude.ai in a browser, cannot reach this BrowserNet, because it is not on the internet.</p>
       </section>
     </>
   );

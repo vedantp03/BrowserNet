@@ -14,6 +14,10 @@ It runs in one of three modes, which never share a database.
 | Who pays | the owner, on the store's own page | nobody: the payment is only played | BrowserNet, with a test card, at most once |
 | Real money | yes, but only what the owner pays themselves | never | never |
 
+Each of these serves the one owner whose computer it runs on.
+`npm run accounts` serves many people instead, so far with play money, and also has a database of its own.
+[Accounts](#accounts) says what is different then.
+
 ```
 agent ──MCP / HTTP──▶ apps/api ──▶ packages/core ──▶ packages/shop ─▶ Shop ─▶ real stores     (owner pays)
 owner ──texts, console─▶ │              │    ├─────▶ route-ucp ─────▶ sandbox (UCP)            (BrowserNet pays)
@@ -24,7 +28,7 @@ owner ──texts, console─▶ │              │    ├─────▶ r
 ```
 
 `packages/contracts` holds every shared type.
-Read `ports.ts`, `states.ts`, `failures.ts`, `catalog.ts`, `agents.ts`, `texts.ts` and `scenarios.ts` first; this document does not repeat them.
+Read `ports.ts`, `states.ts`, `failures.ts`, `catalog.ts`, `agents.ts`, `accounts.ts`, `texts.ts` and `scenarios.ts` first; this document does not repeat them.
 
 ## Safety rules
 
@@ -73,6 +77,10 @@ A reviewer should try to break each one.
     It believes the checkout's own word.
     An order from the owner's history counts by itself only when the checkout is over, exactly one order fits, and no other purchase could have it.
     Otherwise the owner says which one it is.
+12. **Nobody reaches what belongs to somebody else.**
+    A credential leads to one person's space before anything else about the request is looked at, and that space holds nothing of anybody else.
+    Core takes nobody but the owner that it was made for as the owner.
+    Somebody else's purchase is answered like one that does not exist.
 
 ## Packages and their entry points
 
@@ -89,6 +97,9 @@ createPurchaseService(deps: {
 }): PurchaseService
 openPgliteStore(options?: { dataDir?: string }): Promise<Store>      // in memory without dataDir
 openPostgresStore(options: { connectionString: string }): Promise<Store>
+openPglite(options?: { dataDir?: string }): Promise<Database>; openPostgres(options: { connectionString: string }): Database
+inArea(database: Database, area: string): Database                   // finds only the tables of one Postgres schema
+openStore(database: Database): Promise<Store>
 // OwnerPolicy = { perPurchaseCap: number; dailyCap: number; currency: string; allowedMerchants: string[];
 //                 anyMerchantPaidByOwner?: boolean; anyTestMerchant?: boolean; maxWaitingPerAgent?: number; maxRequestsPerHour?: number }
 // Store has close(): Promise<void>. Its other methods are internal to core.
@@ -113,6 +124,7 @@ withPlayMoney(route: RouteAdapter): RouteAdapter
 openTextShopper(options: { service; catalog; account?; owner: Actor; limit; agentName; helper?; store; ... }): Promise<TextShopper>  // the conversation
 openPhoneLine(options: { texts: TextShopper; service: PhoneService; owner: string; number; conversation; store; ... }): Promise<PhoneLine>
 createPhotonService(options: { projectId: string; apiKey: Secret }): PhoneService                                          // Apple's Messages app
+openPhoneHub(options: { service: PhoneService; store; hasLine; onOther; ... }): Promise<PhoneHub>                          // one connection for many phones
 
 // packages/route-ucp
 createUcpRoute(options?: { fetch?: typeof fetch; timing?: ... }): RouteAdapter
@@ -127,9 +139,10 @@ startSandbox(options?: { port?: number; paymentPort?: number; roguePort?: number
 // port 0 picks a free port, so tests can run side by side
 
 // apps/api
-createApi(options: { service; auth; catalog; storeAccount: StoreAccount | null; texts: TextLine; helpers; phone; agents; signIn; info }): FastifyInstance
+createApi(options: { identify: Identify; signIn; accounts: Accounts | null; info }): FastifyInstance                                  // identify: credential -> { actor, space, session }
 startLive(options?: LiveOptions): Promise<{ apiUrl: string; ownerToken: string; agentKey: string; close(): Promise<void> }>
 startStack(options?: StackOptions): Promise<{ apiUrl: string; sandbox; ownerToken: string; agentKey: string; close(): Promise<void> }>  // the practice shop
+startShared(options: SharedOptions): Promise<{ apiUrl: string; operatorToken: string; close(): Promise<void> }>              // many people
 
 // apps/mcp
 createMcpServer(options: { apiUrl: string; agentKey: string }): McpServer
@@ -189,6 +202,9 @@ Audit events are append-only and hash-chained; `audit()` recomputes the chain, a
 8. `start()` recovers unfinished work: `draft` quotes again, `on_hold` goes on waiting, `approved` carries on, `paying` becomes `failed` with `CHECKOUT_INTERRUPTED` and its spend is cancelled, `submitted` and `handed_off` reconcile.
    Never re-execute a `paying` or `submitted` purchase.
    `stop()` waits for work in flight or aborts it cleanly.
+9. A write that fails may have gone through all the same, when only the database's answer got lost.
+   So the purchase is looked at again after every failed write: whoever follows it is told, and it goes on from the state that is stored.
+   Otherwise the owner would not be asked about a price, or an approved purchase would lie still until the next start.
 
 The route state is internal and never appears in the API.
 Card data must be impossible to store, so reject any route state or audit data containing a digit run that passes the Luhn check at 13 to 19 digits.
@@ -264,7 +280,9 @@ The registration's secret comes from `.env` or the environment, goes only to Sho
 - A store that says it needs something from the buyer in person gives the caution `MERCHANT_ASKS_MORE`, because its final total can still differ.
 - The payment page is on the store's domain, or at `https://shop.app/checkouts/` when the owner is signed in, because Shop runs the checkout.
   Any other address is refused.
-- `payments_spend_permission_not_covered` only says that an agent may not spend the owner's money, so it is no obstacle and no caution.
+- Every `payments_spend_permission…` code is only about an agent that would spend the owner's money, so it is no obstacle and no caution.
+- A checkout with an error that BrowserNet does not know is read once more after 2 seconds, both for the quote and before the handoff, because stores have trouble for a moment.
+  The audit log keeps the store's codes, at most five, and nothing that does not look like a code.
 - A checkout's ID and its `continue_url` hold the key that opens it.
   They stay in the route state and the owner's handoff, and never reach the audit log, an error or an agent.
 - `checkout_summary` is the platform's own text for the buyer.
@@ -330,6 +348,7 @@ A plan has a limited number of places, so disconnecting gives the place back.
 - Texts from any other number or address are not answered, and the Texts page says that one came.
 - BrowserNet holds a connection open and needs no address that can be reached from the internet.
   After a break it goes on from the last event that it has dealt with.
+  When Photon refuses to go on from there, it starts with what is new and reports that texts may be missing.
   Photon can deliver an event twice, so the latest message IDs are kept and each text is dealt with once.
 - Every text to the owner is sent with a key that belongs to that one message, also after a restart, so a lost answer does not lead to a second copy.
 - A YES or a NO counts for a question only when Photon had sent the last text about that question at least 1.5 seconds before the answer came in, both by Photon's clock.
@@ -380,7 +399,18 @@ The owner is asked for their Shop account when a purchase is `on_hold`, whoever 
   About an item that another agent asked for, only a yes or a no counts, because that agent does not hear the rest.
 - The search goes to the catalog as it is, and the results are offered in the catalog's order, one at a time.
   Each offer is an ordinary purchase of the agent `agent-texts`, which has no key, so its price is the store's real total.
+- The owner's price limit is meant for the total, but the catalog only knows it for the item.
+  So the search goes on when delivery and tax take an item over the limit.
+  The least expensive one of those stays open meanwhile, and `agent-texts` calls off the others.
+  At most three items are priced for one answer, because each opens a checkout at a store.
+  When none of them stays within the limit, or nothing else can be had, the one that stayed open is offered, and the question says that it is over the limit.
+  An item that waited for the Shop account, or that the owner picked from the options, is offered whatever it costs.
+- Big stores with a checkout of their own, such as Amazon, are not in the catalog.
+  When a text asks for one of them, the owner is told so, and its name is no part of the search.
+- A text that is nothing but answers and courtesies, such as "great, no thanks", is that answer.
+  With a yes in it, the owner is asked for a plain YES.
   An item without a price is passed over, at most three in a row.
+  When it is one that waited for the Shop account, the owner knows it by name, so they are told that it has no price before the next one is offered.
 
 ### Questions and news
 
@@ -393,6 +423,93 @@ The owner is asked for their Shop account when a purchase is `on_hold`, whoever 
 - After STOP nothing is sent until START.
 - The conversation holds the owner's address and payment links, so it is kept in a 0600 file.
   A number that could be a payment card is removed from a text before it is kept.
+
+## Accounts
+
+`npm run accounts` starts a BrowserNet that many people share.
+Everything above holds for each of them, and `apps/api/src/shared.ts` puts it together.
+
+### A space for each person
+
+A `Space` is everything that belongs to one owner: their purchases, agents, Shop account, conversation and phone.
+It is the same code as for a BrowserNet with one owner, opened once for each person.
+`identify` turns a credential into an actor and one space, and every route works on that space only.
+
+- Each person has a Postgres schema of their own, `person_<id>`.
+  `inArea` sets the `search_path` at the start of every transaction, so a query that forgets whose rows it wants finds no table of anybody else.
+  What belongs to nobody in particular is in `browsernet_people`: who there is, sessions, invitations, and places at Photon.
+- What a BrowserNet with one owner keeps in 0600 files is in the table `kept` here: agents, the Shop sign-in, the conversation, the phone.
+  It is encrypted with AES-256-GCM, and every value is bound to its person and its name.
+  Purchases are not encrypted one by one.
+- All of it hangs on one key, `BROWSERNET_SECRET_KEY` or `.data/shared-key.json`.
+  Without that key nothing of this can be read again, and BrowserNet does not start with another one.
+- Phone numbers outside a person's own space are only kept as fingerprints made with that key.
+- All spaces open at the start, because orders have to be followed and texts answered for people who do not come back to the console.
+  When one does not open, the others work, and it is tried again by itself: after 5 seconds, then less and less often, up to once a minute.
+  Until then its owner can still sign out or delete the account, and nothing else.
+- One database is for play money or for real purchases, and BrowserNet does not start with the other one.
+- Every person has the limits for themselves.
+  Searches are limited too, because Shop counts those of all people together, and one agent that runs wild should not use them all up.
+
+### Signing in
+
+A person signs in with their phone, and there is no password.
+Whoever has the phone can approve purchases by text anyway.
+
+1. They enter their number, and the first time an invitation, which works once within 30 days.
+2. Photon only lets BrowserNet text somebody who has texted first.
+   So a new person sees a number and a first text to send, as a link on the phone and as a QR code on a computer.
+   That text also shows that the phone is theirs, but only when it came over iMessage.
+3. They get a code of 8 digits by text, and enter it on the page that asked for it.
+   It works for 10 minutes and 6 tries, and in no other browser.
+   Browsers can have at most 5 codes in an hour and 12 in a day sent to one phone, whoever sits in front of them.
+   A short text such as `CODE 4827` gets a code for the page that shows it, at any time, and is the only way after that.
+   No other text of somebody with an account is taken as a request for a code, because it may be the answer to a question about a purchase.
+   So nobody can flood a phone or guess its code, and nobody can keep its owner out either.
+   What the page says hangs on how often browsers asked, and what is sent on how often texts went out.
+   So the page does not give away who has an account, and nobody can make BrowserNet forget what it sent to a phone.
+   These counts are only in memory, so a restart sets them back.
+4. The browser gets a session: a random token in an `HttpOnly` cookie, of which only a hash is kept.
+   It ends after 30 days without use, or 180 days in any case.
+
+- The page looks the same for a number without an account as for one with an account, unless somebody has an unused invitation.
+- A code that is texted to BrowserNet does nothing, and the sender is told where it belongs.
+- Nothing is made before the code is right: account, schema and used invitation are one transaction.
+- A place at Photon either belongs to an account or is in the table `seats`, the list of places to give back, also after a restart.
+  It changes sides in the same transaction as the account.
+  It is only given back after a last look at that list, because an answer from before may be out of date.
+  Photon gives a phone that comes back its old place, so a place is never given back while somebody is getting it or signs in with it.
+- Things that change one phone's account happen one after the other, and nobody waits for somebody else's phone.
+- When the database's answer to a change gets lost, BrowserNet looks at what is there before it goes on.
+- The forms also work before the page's scripts have loaded.
+  Whatever a script has to ask first, such as whether to delete the account, waits for it.
+- Whoever runs BrowserNet makes invitations with `npm run invite`.
+  Its token comes from the key, and can do nothing else.
+
+### Agents
+
+An agent's tokens begin with whose they are, such as `bn_access_<person>_`, so a request finds its space without a list of all tokens.
+That part is no secret, and the rest is compared with the hashes in that person's space.
+An app registers without an account, so its registration is not kept: its client ID is what it said about itself, signed.
+No agent runs on the server, so nobody can choose Claude Code to answer their texts yet, and the fixed rules answer.
+
+### One connection for all phones
+
+Photon sends the texts of the whole project through one stream with one cursor.
+`openPhoneHub` hands each text to the line of the phone that it came from, and texts from phones without an account to the sign-in.
+The cursor only moves past a text once whoever got it has dealt with it, so a crash loses none.
+A line that got a text already drops it when it comes again.
+There are two exceptions, and both are reported: a line keeps at most its latest 200 texts, and a text that nobody could deal with for a day is left out.
+Otherwise one person whose space does not open would hold back the cursor for everybody.
+
+### Deleting an account
+
+The page says how many purchases are still under way, because nobody looks after them any more.
+When that number has changed since the page was loaded, nothing is deleted and the page asks again.
+Then the space is closed, its schema dropped with the audit log, the sessions and agents end, and the place at Photon is given back.
+The place goes on the list of places to give back in the same transaction, so it is tried again later when Photon does not answer.
+When the database does not go along, everything stays as it was and the space opens again.
+Orders at stores stay as they are, and so do the copies that Photon and the Messages app have.
 
 ## UCP route
 
@@ -529,6 +646,10 @@ Compare tokens in constant time.
 | `POST /v1/texts/phone`, `POST /v1/texts/phone/disconnect` | owner | `{ owner }`, the number or email that they text from |
 | `GET /v1/agents`, `POST /v1/agents`, `POST /v1/agents/:id/disconnect` | owner | a new key is in the answer once and is only kept as a hash |
 | `GET /v1/connect-requests/:id`, `POST .../approve`, `.../decline` | owner | an app that asks to be connected |
+| `POST /v1/invitations` | operator | accounts only, as are the next three |
+| `POST /v1/phone-sign-ins`, `GET .../:id`, `POST .../:id/new-code`, `.../:id/code` | anyone | the ID is random and only known to the browser that asked. The right code gives a session |
+| `GET /v1/account` | session | sessions, and how many purchases are under way |
+| `POST /v1/account/sign-out`, `/sign-out-elsewhere`, `/delete` | session | |
 | `POST /mcp` | agent | the MCP server over Streamable HTTP, without sessions |
 | `/.well-known/oauth-*`, `/oauth/register`, `/authorize`, `/token`, `/revoke` | anyone | sign-in for agent apps |
 
@@ -553,7 +674,7 @@ An agent app needs nothing but the address of `/mcp`.
    The agent's other sign-ins carry on.
 
 Return addresses must be HTTPS, a port on this computer, or the scheme of an app.
-Tokens and keys are kept as hashes in `agents.json`.
+Tokens and keys are kept as hashes, in `agents.json` or in the person's space.
 Disconnecting an agent works from its next request on.
 Requests to `/mcp` that a foreign website caused are refused by their `Origin`.
 
@@ -570,12 +691,19 @@ A password is only sent to the console's own port, which nobody else can hold wh
 `npm start` prints it, and opens the console through a page in `.data/` that only the owner can read.
 That page leads to `/enter`, which takes the password out of the address again.
 
+With accounts, the console has no token and no password of its own.
+It passes on the session from the browser's cookie, and the API decides what that may do.
+`proxy.ts` sends browsers without a session to `/sign-in`, which leads back to the page that was asked for.
+Signing in and out, and deleting an account, are server actions, so another website cannot cause them.
+No page is kept in a cache, because each belongs to one person.
+
 - Purchases: ready to pay, needing approval, active, then finished.
 - One purchase: the quote with the store's own details, approve and decline, what is missing in the owner's account, the store's payment page, timeline, receipt or failure.
 - Texts: the conversation by text, the connection to the owner's phone, and who answers.
 - Connections: the Shop account, the connected agents, and how to connect each agent app.
 - `/connect/<id>`: the owner's answer to an app that asks to be connected.
 - Metrics.
+- With accounts also `/sign-in`, and Account: where one is signed in, and deleting everything.
 
 Product pictures come from `cdn.shopify.com`, the only other site that the content security policy allows.
 Everything from an agent, an app or a store is shown as text, and links show their real host.

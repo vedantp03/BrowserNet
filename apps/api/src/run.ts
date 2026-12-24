@@ -1,17 +1,27 @@
 import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
+import { Secret } from "@browsernet/contracts";
 import { CONSOLE_USER, consolePassword } from "@browsernet/contracts/console-key";
-import { startConsole } from "./console-process.ts";
-import { type Credentials, loadOrCreateCredentials } from "./credentials.ts";
+import { openPglite, openPostgres } from "@browsernet/core";
+import { type ConsoleAccess, startConsole } from "./console-process.ts";
+import { type Credentials, loadOrCreateCredentials, loadOrCreateSharedKey } from "./credentials.ts";
 import { type Live, type LiveOptions, startLive } from "./live.ts";
+import { requireFree } from "./loopback.ts";
 import { openInBrowser, writeConsoleOpener } from "./open-console.ts";
 import type { PhoneFiles } from "./phone.ts";
 import { createSecretFile, type SecretFile } from "./secret-file.ts";
+import { DEFAULT_API_PORT } from "./serve.ts";
+import { type SharedOptions, startShared } from "./shared.ts";
 import { type Stack, type StackOptions, startStack } from "./stack.ts";
 
 const SHUTDOWN_LIMIT_MS = 20_000;
+const LINGER_MS = 1_000;
 
-const reasonOf = (error: unknown) => (error instanceof Error ? error.message : "unknown reason");
+/** Several addresses of one server fail together, and only the single errors say why. */
+const reasonOf = (error: unknown): string => {
+  if (error instanceof AggregateError && error.message === "") return reasonOf(error.errors[0]);
+  return error instanceof Error ? error.message : "unknown reason";
+};
 
 type Kept = "credentials" | "dataDir" | "agentsFile" | "textsFile" | "helperFile" | "helperHome" | "accountFile" | "phoneFiles" | "consoleUrl";
 
@@ -22,8 +32,14 @@ export interface RunOptions {
   consolePort: number | null;
   /** Whether to show the console in the owner's browser once it runs. */
   openBrowser: boolean;
-  mode: ({ kind: "live" } & Omit<LiveOptions, Kept>) | ({ kind: "practice" } & Omit<StackOptions, Kept>);
+  mode: ({ kind: "live" } & Omit<LiveOptions, Kept>) | ({ kind: "practice" } & Omit<StackOptions, Kept>) | SharedMode;
 }
+
+/** For many people, who sign in with their phones. */
+type SharedMode = { kind: "shared"; /** Where the accounts are kept. In the data directory when left out. */ databaseUrl?: string; /** Kept in the data directory when left out. */ key?: Secret } & Omit<SharedOptions, "key" | "database" | "consoleUrl">;
+
+/** Next to the data of every mode, because people only have one way in. */
+export const SHARED_KEY_FILE = "shared-key.json";
 
 /** Runs BrowserNet in this process until SIGINT or SIGTERM. A second signal stops it without cleaning up. */
 export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }: RunOptions): Promise<void> {
@@ -54,12 +70,42 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
         process.exitCode = 1;
       }
     }
+    // Everything is saved and closed. What is left is a connection whose other end does not answer any more.
+    setTimeout(() => process.exit(), LINGER_MS).unref();
   }
   const onSignal = () => void shutDown();
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
-  function open(credentials: Credentials): Promise<Live | Stack> {
+  async function startForMany({ kind: _, key, databaseUrl, ...options }: SharedMode): Promise<void> {
+    const secret = key ?? new Secret((await loadOrCreateSharedKey(file(SHARED_KEY_FILE))).secretKey);
+    const isPlay = options.playMoney === true;
+    const database = databaseUrl === undefined ? await openPglite({ dataDir: file(isPlay ? "shared-play-db" : "shared-db") }) : openPostgres({ connectionString: databaseUrl });
+    const shared = await startShared({ ...options, key: secret, database, ...(consolePort !== null && { consoleUrl: `http://localhost:${consolePort}` }) });
+    closers.push(() => shared.close());
+    if (stopping.signal.aborted) return;
+    await openConsole({ apiUrl: shared.apiUrl, signIn: "phone" });
+    console.log(`BrowserNet is ready for many people. It works with real stores and their real prices, ${isPlay ? "but pays with play money: nothing is really bought" : "and each owner pays there"}.`);
+    if (consolePort !== null) console.log(`People sign in here: http://localhost:${consolePort}`);
+    console.log("Make an invitation for somebody new in another window: npm run invite");
+    console.log(`Agents connect to: ${shared.apiUrl}/mcp`);
+    if (consolePort !== null && openBrowser) openInBrowser(`http://localhost:${consolePort}`);
+  }
+
+  /** Runs the console, and stops everything when it ends. */
+  async function openConsole(access: { apiUrl: string } & ConsoleAccess): Promise<void> {
+    if (consolePort === null) return;
+    const running = await startConsole({ port: consolePort, ...access, signal: stopping.signal, say: (line) => console.log(line) });
+    closers.push(() => running.stop());
+    void running.ended.then(() => {
+      if (stopping.signal.aborted) return;
+      console.error("The console stopped, so BrowserNet stops too.");
+      process.exitCode = 1;
+      void shutDown();
+    });
+  }
+
+  function open(mode: Exclude<RunOptions["mode"], SharedMode>, credentials: Credentials): Promise<Live | Stack> {
     const kept: { credentials: Credentials; agentsFile: SecretFile; helperFile: SecretFile; phoneFiles: PhoneFiles; consoleUrl?: string } = {
       credentials,
       agentsFile: createSecretFile(file("agents.json")),
@@ -74,21 +120,15 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
   }
 
   async function start(): Promise<void> {
+    // Before a database is opened. Two programs on the same files lose what either of them writes.
+    await requireFree((mode.kind === "practice" ? mode.ports?.api : mode.port) ?? DEFAULT_API_PORT);
+    if (mode.kind === "shared") return startForMany(mode);
     const credentials = await loadOrCreateCredentials(file("credentials.json"));
     if (stopping.signal.aborted) return;
-    const stack = await open(credentials);
+    const stack = await open(mode, credentials);
     closers.push(() => stack.close());
     if (stopping.signal.aborted) return;
-    if (consolePort !== null) {
-      const ownersConsole = await startConsole({ port: consolePort, apiUrl: stack.apiUrl, credentialsFile: file("credentials.json"), signal: stopping.signal, say: (line) => console.log(line) });
-      closers.push(() => ownersConsole.stop());
-      void ownersConsole.ended.then(() => {
-        if (stopping.signal.aborted) return;
-        console.error("The console stopped, so BrowserNet stops too.");
-        process.exitCode = 1;
-        void shutDown();
-      });
-    }
+    await openConsole({ apiUrl: stack.apiUrl, signIn: "password", credentialsFile: file("credentials.json") });
 
     console.log(`BrowserNet is ready. ${mode.kind === "practice" ? "It only has the practice shop, and no real money moves." : mode.playMoney === true ? "It works with real stores and their real prices, but pays with play money: nothing is really bought." : "It works with real stores, and you pay on the store's own page."}`);
     if (consolePort !== null) console.log(`Open your console: http://localhost:${consolePort}`);

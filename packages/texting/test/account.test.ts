@@ -2,7 +2,7 @@ import { CatalogError, type Purchase } from "@browsernet/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { HelperError, type TextHelper } from "../src/index.ts";
 import { isClearlySearch, readAboutShop } from "../src/read.ts";
-import { FakeAccount, MERCHANT, open, order, World } from "./world.ts";
+import { FakeAccount, MERCHANT, open, order, product, World } from "./world.ts";
 
 const FOUND = "I found Keyboard one, $50.00 before delivery and taxes.";
 const PICKED = FOUND.replace("I found", "Claude picked");
@@ -47,6 +47,45 @@ describe("connecting Shop by text", () => {
     await text("yes");
     await hears(/Pay \$66\.00/);
     expect((await purchases()).map(({ request: { sku }, state }) => [sku, state])).toEqual([["two", "handed_off"], ["one", "abandoned"]]);
+  });
+
+  it("says where it can buy when the owner names another store", async () => {
+    const { text } = await openWithShop();
+    expect(await text("keyboard under $70, preferably amazon")).toEqual(["I cannot buy from Amazon, only from stores that sell through Shop, so I am looking there.", LINK(1)]);
+  });
+
+  it("asks about the item that waited, also when delivery takes it over the limit", async () => {
+    const { account, text, hears } = await openWithShop();
+    await text("keyboard under $52");
+    await account.approve();
+    await hears(/^Keyboard one\n\$56\.00[^]*With delivery and tax, that is over your \$52\.00\./);
+  });
+
+  it("goes on with one item when Shop ends the connection while it looks for one within the limit", async () => {
+    const { world, account, text, hears, purchases } = await openWithShop();
+    await account.approve();
+    world.products = [product("one", 5_000), product("two", 5_100)];
+    const quote = world.route.quote.bind(world.route);
+    let priced = 0;
+    world.route.quote = (...input) => {
+      if ((priced += 1) === 2) account.state = "expired";
+      return quote(...input);
+    };
+    const open = async (): Promise<string[]> => (await purchases()).filter(({ state }) => ["draft", "on_hold", "quoted", "awaiting_approval"].includes(state)).map(({ request: { sku } }) => sku);
+    expect((await text("keyboard under $52")).at(-1)).toMatch(/^I found Keyboard two, /);
+    expect(await open()).toEqual(["two"]);
+    await account.approve();
+    await hears(/^Keyboard two\n[^]*over your \$52\.00\.\n/);
+    expect(await open()).toEqual(["two"]);
+  });
+
+  it("says so when the item gets no price after all, before it shows another one", async () => {
+    const { world, account, text, heard, hears } = await openWithShop();
+    await text("keyboard under $70");
+    world.failures.set("one", { code: "MERCHANT_ERROR", message: "The store does not accept this order as it is." });
+    await account.approve();
+    await hears(/^Keyboard two\n\$66\.00/);
+    expect(heard().slice(-3)).toEqual([CONNECTED, "I could not get a full price for Keyboard one. The store does not accept this order as it is. I am looking for another one.", expect.stringContaining("Keyboard two")]);
   });
 
   it("does the same for what the owner's agent picked, after the agent has had its say", async () => {

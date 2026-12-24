@@ -1,14 +1,15 @@
 import type { PhoneStatus } from "@browsernet/contracts";
 import type { ReactNode } from "react";
 import { disconnectThePhone } from "../app/texts/actions.ts";
+import { formatPhone } from "../lib/format.ts";
 import { ActionButton } from "./action-button.tsx";
 import { PhoneForm } from "./phone-form.tsx";
 import { Row } from "./sheet.tsx";
 
 /** The number to text. On a phone or a Mac, it opens Messages. */
-function NumberToText({ number }: { number: string | null }) {
+export function NumberToText({ number }: { number: string | null }) {
   if (number === null) return "your BrowserNet number";
-  const shown = number.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, "+1 ($1) $2-$3");
+  const shown = formatPhone(number);
   return /^\+\d+$/.test(number) ? (
     <a href={`sms:${number}`} className="nowrap">
       {shown}
@@ -35,7 +36,7 @@ function headline({ state, owner, number }: PhoneStatus): ReactNode {
   }
 }
 
-function details({ state, owner, number }: PhoneStatus): ReactNode {
+function details({ state, owner, number }: PhoneStatus, isAccount: boolean): ReactNode {
   switch (state) {
     case "connecting":
       return `BrowserNet answers texts from ${owner}.`;
@@ -44,25 +45,27 @@ function details({ state, owner, number }: PhoneStatus): ReactNode {
     case "connected":
       return (
         <>
-          Text <NumberToText number={number} /> whenever you want something. BrowserNet answers nobody else.
+          Text <NumberToText number={number} /> whenever you want something.{isAccount ? "" : " BrowserNet answers nobody else."}
         </>
       );
     case "trouble":
-      return "BrowserNet keeps trying, and nothing you texted is lost in the meantime. To change your number, disconnect first.";
+      return `BrowserNet keeps trying, and nothing you texted is lost in the meantime.${isAccount ? "" : " To change your number, disconnect first."}`;
   }
 }
 
-/** The owner's real phone, in place of this page. */
-export function PhoneRow({ phone, canConnect }: { phone: PhoneStatus | null; canConnect: boolean }) {
+/** The owner's real phone, in place of this page. It cannot be taken off where they sign in with it. */
+export function PhoneRow({ phone, canConnect, isAccount }: { phone: PhoneStatus | null; canConnect: boolean; isAccount: boolean }) {
   if (phone !== null) {
     return (
       <Row label="Your phone">
         <p className="lead">{headline(phone)}</p>
         {phone.problem !== null && <p className="callout">{phone.problem}</p>}
-        <p>{details(phone)}</p>
-        <ActionButton action={disconnectThePhone} busy="Disconnecting" label="Disconnect your phone" confirm="Disconnect your phone? BrowserNet forgets your number and stops texting you.">
-          Disconnect
-        </ActionButton>
+        <p>{details(phone, isAccount)}</p>
+        {!isAccount && (
+          <ActionButton action={disconnectThePhone} busy="Disconnecting" label="Disconnect your phone" confirm="Disconnect your phone? BrowserNet forgets your number and stops texting you.">
+            Disconnect
+          </ActionButton>
+        )}
       </Row>
     );
   }

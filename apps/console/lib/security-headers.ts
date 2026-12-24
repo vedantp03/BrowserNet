@@ -19,7 +19,8 @@ export function contentSecurityPolicy(nonce: string, development: boolean): stri
 
 export const STATIC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   "X-Frame-Options": "DENY",
-  "Referrer-Policy": "no-referrer",
+  // Other sites learn nothing. With "no-referrer", browsers would hide the origin of a form that is sent before the scripts run, and the check of it would fail.
+  "Referrer-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Resource-Policy": "same-origin",

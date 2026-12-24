@@ -1,5 +1,5 @@
 import type { Purchase } from "@browsernet/contracts";
-import { STATE_COPY, type Tone } from "../lib/copy.ts";
+import { PLAYED, STATE_COPY, type Tone } from "../lib/copy.ts";
 import { isPlayed } from "../lib/purchases.ts";
 
 /** Shape carries the meaning together with the words, so nothing depends on seeing color. */
@@ -23,7 +23,7 @@ export function StateMark({ purchase }: { purchase: Purchase }) {
       <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true" focusable="false">
         {SHAPES[tone]}
       </svg>
-      {isPlayed(purchase) ? "Done with play money" : label}
+      {isPlayed(purchase) ? PLAYED : label}
     </span>
   );
 }

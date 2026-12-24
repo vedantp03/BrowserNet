@@ -73,7 +73,7 @@ export async function agentRoutes(app: FastifyInstance, { signIn }: { signIn: Si
       return reply.code(known.status).send({ error: "invalid_request", error_description: known.message });
     });
 
-    oauth.post("/oauth/register", open, async (request, reply) => reply.code(201).send(await signIn.register(request.body)));
+    oauth.post("/oauth/register", open, async (request, reply) => reply.code(201).send(signIn.register(request.body)));
     oauth.post("/oauth/token", open, async (request) => signIn.exchange(request.body, originOf(request)));
     oauth.post("/oauth/revoke", open, async (request) => {
       await signIn.revoke(request.body);

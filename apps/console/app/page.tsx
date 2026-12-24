@@ -3,13 +3,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Countdown } from "@/components/countdown.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
+import { NumberToText } from "@/components/phone-row.tsx";
 import { ProblemPage } from "@/components/problem.tsx";
 import { PurchaseList } from "@/components/purchase-list.tsx";
 import { QuoteRows } from "@/components/quote-rows.tsx";
 import { Row, Sheet } from "@/components/sheet.tsx";
+import { ConnectShop } from "@/components/store-account.tsx";
 import { plural } from "@/lib/format.ts";
-import { groupOpen, headline, inProgress, listVersion, mayChange, splitCancelled } from "@/lib/purchases.ts";
-import { agentName, FINISHED_LIMIT, loadPurchases, loadStoreAccount } from "@/lib/server.ts";
+import { groupOpen, headline, inProgress, listVersion, splitCancelled } from "@/lib/purchases.ts";
+import { agentName, FINISHED_LIMIT, loadAgents, loadInfo, loadPurchases, loadStoreAccount, loadTexts } from "@/lib/server.ts";
 
 export async function generateMetadata(): Promise<Metadata> {
   const loaded = await loadPurchases();
@@ -34,20 +36,57 @@ function HowToStart() {
   );
 }
 
+/** For somebody who has just signed in with their phone. After these two, everything can happen by text. */
+async function FirstSteps({ hasAgent, account }: { hasAgent: boolean; account: StoreAccountStatus | null }) {
+  const texts = await loadTexts();
+  return (
+    <section aria-labelledby="start-heading" className="block">
+      <h2 id="start-heading">How to start</h2>
+      <ol className="steps">
+        <li>
+          <p className="lead">Connect your shopping agent{hasAgent && " - done"}</p>
+          {!hasAgent && (
+            <>
+              <p>Claude Code, Codex, Cursor or another one. It finds things and asks for them, and can never approve a purchase.</p>
+              <p className="only-touch">These run on a computer, so do this step there. You can sign in on both.</p>
+              <Link href="/connections#connect" className="button">
+                Choose your agent
+              </Link>
+            </>
+          )}
+        </li>
+        {account !== null && (
+          <li>
+            <p className="lead">Connect your Shop account{account.state === "connected" && " - done"}</p>
+            {account.state !== "connected" && <ConnectShop account={account} now={Date.now()} />}
+          </li>
+        )}
+        <li>
+          <p className="lead">Go on by text</p>
+          <p>
+            Ask your agent for something, or text what you want to <NumberToText number={texts.ok ? (texts.data.phone?.number ?? null) : null} />. The exact price comes to your phone, and nothing is bought until you answer YES.
+          </p>
+        </li>
+      </ol>
+    </section>
+  );
+}
+
 /** Without this account no store knows where to deliver, so everything that agents ask for has to wait. */
 function StoreAccountNotice({ account }: { account: StoreAccountStatus | null }) {
   if (account === null || account.state === "connected") return null;
   return (
     <p className="callout notice">
-      {account.state === "expired" ? "Your Shop sign-in has ended, so your agents cannot buy anything." : "Your agents cannot buy anything until you connect your Shop account."}{" "}
+      {account.state === "expired" ? "Your Shop sign-in has ended, so nothing can be bought." : "Nothing can be bought until you connect your Shop account."}{" "}
       <Link href="/connections">Go to Connections</Link>
     </p>
   );
 }
 
 export default async function PurchasesPage() {
-  const [loaded, storeAccount] = await Promise.all([loadPurchases(), loadStoreAccount()]);
+  const [loaded, storeAccount, info, connections] = await Promise.all([loadPurchases(), loadStoreAccount(), loadInfo(), loadAgents()]);
   if (!loaded.ok) return <ProblemPage problem={loaded.problem} />;
+  const hasAccounts = info.ok && info.data.hasAccounts;
 
   const account = storeAccount.ok ? storeAccount.data : null;
   const { open, finished } = loaded.data;
@@ -55,13 +94,15 @@ export default async function PurchasesPage() {
   const asks = waiting.length + toPay.length;
   const onHold = open.filter(({ state }) => state === "on_hold").length;
   const agents = new Map(await Promise.all(waiting.map(async ({ agentId }) => [agentId, await agentName(agentId)] as const)));
+  const hasAgent = connections.ok && connections.data.some(({ disconnectedAt }) => disconnectedAt === null);
+  const isReady = hasAgent && (account === null || account.state === "connected");
   const now = Date.now();
   const { cancelled, rest } = splitCancelled(finished, now);
   const empty = open.length === 0 && finished.length === 0;
 
   return (
     <>
-      <LiveRefresh version={listVersion([...open, ...finished], account)} active={inProgress(open)} watching={mayChange([...open, ...finished]) || (account !== null && account.state !== "connected")} source="/live" />
+      <LiveRefresh version={listVersion([...open, ...finished], account, connections.ok ? connections.data : [])} active={inProgress(open) || empty} source="/live" />
       <header className="page-head">
         <h1>
           {asks > 0
@@ -69,7 +110,9 @@ export default async function PurchasesPage() {
             : onHold > 0
               ? `${plural(onHold, "purchase")} ${onHold === 1 ? "waits" : "wait"} for your Shop account`
               : empty
-                ? "No purchases yet"
+                ? hasAccounts
+                  ? "Welcome to BrowserNet"
+                  : "No purchases yet"
                 : "Nothing is waiting for you"}
         </h1>
         <p className="lede">
@@ -79,11 +122,15 @@ export default async function PurchasesPage() {
               ? "You approved the total. Nothing is paid before you do that yourself, on the store's own page."
               : onHold > 0
                 ? "There is no price before the store knows where to deliver. Nothing is bought until you approve the exact total."
-                : "When an agent wants to buy something, you decide here before anything is paid."}
+                : empty && hasAccounts
+                  ? isReady
+                    ? "Everything is connected. From here on, it can all happen in your texts."
+                    : "Your phone is connected. After these steps, everything can happen in your texts."
+                  : "When an agent wants to buy something, you decide here before anything is paid."}
         </p>
       </header>
 
-      <StoreAccountNotice account={account} />
+      {!(empty && hasAccounts) && <StoreAccountNotice account={account} />}
 
       {toPay.length > 0 && (
         <section aria-labelledby="to-pay-heading" className="block">
@@ -125,7 +172,7 @@ export default async function PurchasesPage() {
           {finished.length === FINISHED_LIMIT && <p className="note">Only the latest {FINISHED_LIMIT} are listed.</p>}
         </section>
       )}
-      {empty && <HowToStart />}
+      {empty && (hasAccounts ? <FirstSteps hasAgent={hasAgent} account={account} /> : <HowToStart />)}
     </>
   );
 }

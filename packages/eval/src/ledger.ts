@@ -1,5 +1,6 @@
 import { SandboxRouteSchema, type LedgerEntry } from "@browsernet/contracts";
 import { z } from "zod";
+import { messageOf } from "./message.ts";
 
 const count = z.number().int().min(0);
 
@@ -15,7 +16,9 @@ const LedgerEntrySchema = z.object({
 
 /** The merchant's own record. Only the eval may read it. */
 export async function readLedger(sandboxOrigin: string): Promise<LedgerEntry[]> {
-  const response = await fetch(new URL("/__sandbox/ledger", sandboxOrigin), { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  const response = await fetch(new URL("/__sandbox/ledger", sandboxOrigin), { redirect: "error", signal: AbortSignal.timeout(10_000) }).catch((error: unknown) => {
+    throw new Error(`The sandbox ledger did not answer: ${messageOf(error)}`, { cause: error });
+  });
   if (!response.ok) throw new Error(`The sandbox ledger answered ${response.status}`);
   const parsed = z.array(LedgerEntrySchema).safeParse(await response.json());
   if (!parsed.success) throw new Error("The sandbox ledger does not match the contract");

@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { type Caution, CheckoutHalt, type Failure, type InspectResult, type Listing, type Order, type OrderCandidate, type QuoteResult, type RouteAdapter, type RouteContext } from "@browsernet/contracts";
 import { z } from "zod";
 import { conditionOf, ProductAnswerSchema } from "./catalog.ts";
-import { addressKey, amountPaid, asksMore, CheckoutSchema, deliversElsewhere, nextUpdate, observe, obstacle, paymentPage, reviewOf, UnreadableCheckout, type Checkout, type Destination } from "./checkout.ts";
-import { ShopError, type ShopClient } from "./client.ts";
+import { addressKey, amountPaid, asksMore, CheckoutSchema, deliversElsewhere, isUnexplained, nextUpdate, observe, obstacle, paymentPage, problemCodes, reviewOf, UnreadableCheckout, type Checkout, type Destination } from "./checkout.ts";
+import { ShopError, type ShopClient, wait } from "./client.ts";
 import { isFromStore, OrderSearchSchema, placedSince, toOrder, type OrderRecord } from "./orders.ts";
 import { siteHost } from "./store-domain.ts";
 import { plain, webUrl } from "./text.ts";
@@ -38,6 +38,7 @@ const StateSchema = z.object({
 type State = z.infer<typeof StateSchema>;
 
 const MAX_UPDATES = 4;
+const SECOND_LOOK_MS = 2_000;
 /** Shop asks not to poll order searches. The first few cover an owner who pays right away. */
 const EAGER_SEARCHES = 5;
 const EAGER_SEARCH_GAP_MS = 60_000;
@@ -76,7 +77,7 @@ function toFailure(error: unknown): Failure {
   return { code: "MERCHANT_ERROR", message: "The store refused the checkout.", ...details };
 }
 
-export function createShopRoute({ client, account, country, clock = Date.now }: { client: ShopClient; account: DeliveryAccount; country: string; clock?: () => number }): RouteAdapter {
+export function createShopRoute({ client, account, country, clock = Date.now, secondLookMs = SECOND_LOOK_MS }: { client: ShopClient; account: DeliveryAccount; country: string; clock?: () => number; secondLookMs?: number }): RouteAdapter {
   const searches = new Map<string, { count: number; last: number }>();
 
   /** For calls that can do without a sign-in, also while it cannot be renewed. */
@@ -97,6 +98,21 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
       await account.rejected(token, signal);
       return CheckoutSchema.parse(await client.call("get_checkout", args, { signal }));
     }
+  }
+
+  /** For the log: how the checkout is, and what the store calls its problems. */
+  const looks = (checkout: Checkout): Record<string, unknown> => {
+    const problems = problemCodes(checkout);
+    return { status: checkout.status, ...(problems !== "" && { problems }) };
+  };
+
+  /** The checkout once more, a little later, when something unknown is in the way that may have been over in a moment. */
+  async function lookTwice(ctx: RouteContext, shop: string, checkout: Checkout): Promise<Checkout> {
+    if (!isUnexplained(checkout)) return checkout;
+    await wait(secondLookMs, ctx.signal);
+    const again = await readCheckout({ shop, checkoutId: checkout.id }, ctx.signal);
+    ctx.note("shop.checkout_read_again", looks(again));
+    return again;
   }
 
   /**
@@ -123,7 +139,7 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
   async function openCheckout(ctx: RouteContext, destination: Destination, token: string | undefined): Promise<Checkout> {
     const { merchant, request, signal } = ctx;
     const shop = merchant.id;
-    let checkout = CheckoutSchema.parse(
+    const opened = CheckoutSchema.parse(
       await client.call(
         "create_checkout",
         {
@@ -138,14 +154,22 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
         { signal, token },
       ),
     );
-    ctx.note("shop.checkout_opened", { status: checkout.status });
-    for (let i = 0; i < MAX_UPDATES; i++) {
-      const next = nextUpdate(checkout, destination);
-      if (next === null) break;
-      checkout = CheckoutSchema.parse(await client.call("update_checkout", { shop, id: checkout.id, checkout: next, meta: { "idempotency-key": randomUUID() } }, { signal, token }));
-      ctx.note("shop.checkout_updated", { status: checkout.status });
+    ctx.note("shop.checkout_opened", looks(opened));
+
+    async function withDelivery(checkout: Checkout): Promise<Checkout> {
+      let current = checkout;
+      for (let i = 0; i < MAX_UPDATES; i++) {
+        const next = nextUpdate(current, destination);
+        if (next === null) break;
+        current = CheckoutSchema.parse(await client.call("update_checkout", { shop, id: current.id, checkout: next, meta: { "idempotency-key": randomUUID() } }, { signal, token }));
+        ctx.note("shop.checkout_updated", looks(current));
+      }
+      return current;
     }
-    return checkout;
+
+    const first = await withDelivery(opened);
+    const second = await lookTwice(ctx, shop, first);
+    return second === first ? first : withDelivery(second);
   }
 
   async function searchOrders(state: State, query: string, since: number, signal: AbortSignal): Promise<OrderRecord[] | null> {
@@ -289,7 +313,7 @@ export function createShopRoute({ client, account, country, clock = Date.now }: 
       let page: string | null;
       try {
         const state = StateSchema.parse(routeState);
-        const checkout = await readCheckout(state, signal);
+        const checkout = await lookTwice(ctx, state.shop, await readCheckout(state, signal));
         const expired = Date.parse(checkout.expires_at ?? "") <= clock();
         const problem = expired ? ({ code: "QUOTE_EXPIRED", message: "The store's checkout has expired." } as const) : obstacle(checkout);
         if (problem !== null) return failed(problem);

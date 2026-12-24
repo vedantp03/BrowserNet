@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { type AgentConnection, AgentConnectionSchema, AgentNameSchema, type SignInOrigin } from "@browsernet/contracts";
 import { z } from "zod";
+import type { AppClient } from "./app-clients.ts";
 import type { SecretFile } from "./secret-file.ts";
 
 export const ACCESS_TTL_MS = 60 * 60_000;
@@ -12,7 +13,6 @@ const REFRESH_TTL_MS = 90 * 24 * 60 * 60_000;
  */
 const REUSE_GRACE_MS = 60_000;
 const LAST_USED_STEP_MS = 60_000;
-const MAX_CLIENTS = 200;
 const MAX_SIGN_INS_PER_AGENT = 20;
 /** Tokens of one sign-in that are good at the same time. Windows that refresh at once leave some behind. */
 const MAX_TOKENS_PER_SIGN_IN = 20;
@@ -48,11 +48,10 @@ const AgentSchema = z.object({
 });
 type Agent = z.infer<typeof AgentSchema>;
 
-const ClientSchema = z.object({ id: z.string().min(1), appName: z.string(), redirectUris: z.array(z.string()).min(1), registeredAt: TimeSchema });
-/** An app that has introduced itself. That alone gives it no access. */
-export type AppClient = z.infer<typeof ClientSchema>;
+/** Apps that registered before an ID said everything about its app. */
+const EarlierClientSchema = z.object({ id: z.string().min(1), appName: z.string(), redirectUris: z.array(z.string()).min(1) });
 
-const StateSchema = z.object({ agents: z.array(AgentSchema), clients: z.array(ClientSchema) });
+const StateSchema = z.object({ agents: z.array(AgentSchema), clients: z.array(EarlierClientSchema).default([]) });
 
 export interface Tokens {
   agentId: string;
@@ -73,8 +72,8 @@ export interface AgentRegistry {
   /** Null when there is no such agent. */
   disconnect(id: string): Promise<AgentConnection | null>;
 
-  registerClient(appName: string, redirectUris: string[]): Promise<AppClient>;
-  client(id: string): AppClient | null;
+  /** An app from the time when this kept a list of them. */
+  earlierClient(id: string): AppClient | null;
   /** Earlier agents of an app with this name, newest first. */
   earlier(appName: string): AgentConnection[];
   /**
@@ -90,11 +89,23 @@ export interface AgentRegistry {
 }
 
 const hashOf = (secret: string): string => createHash("sha256").update(secret, "utf8").digest("hex");
-const newSecret = (kind: "agent" | "access" | "refresh"): string => `bn_${kind}_${randomBytes(32).toString("base64url")}`;
 
-export async function openAgentRegistry({ file, clock = Date.now }: { file: SecretFile; clock?: () => number }): Promise<AgentRegistry> {
+export interface AgentRegistryOptions {
+  file: SecretFile;
+  /** Part of every key and token, for finding this registry among those of other people. Letters and digits. */
+  personId?: string;
+  /** Called when an agent has signed in, for the first time or again. */
+  onSignIn?: (agent: AgentConnection) => void;
+  clock?: () => number;
+}
+
+/** Whose registry a key or token is from. It says nothing about whether that knows it. */
+export const personIn = (credential: string): string | null => /^bn_(?:agent|access|refresh)_([a-z0-9]+)_/.exec(credential)?.[1] ?? null;
+
+export async function openAgentRegistry({ file, personId, onSignIn = () => undefined, clock = Date.now }: AgentRegistryOptions): Promise<AgentRegistry> {
+  const newSecret = (kind: "agent" | "access" | "refresh"): string => `bn_${kind}_${personId === undefined ? "" : `${personId}_`}${randomBytes(32).toString("base64url")}`;
   const saved = await file.load();
-  const parsed = StateSchema.safeParse(saved ?? (saved === null ? { agents: [], clients: [] } : undefined));
+  const parsed = StateSchema.safeParse(saved ?? (saved === null ? { agents: [] } : undefined));
   // Starting over would silently disconnect every agent, so that is left to the owner.
   if (!parsed.success) throw new Error("The list of connected agents is damaged. Delete .data/agents.json to start over, and connect your agents again.");
   const state = parsed.data;
@@ -210,19 +221,7 @@ export async function openAgentRegistry({ file, clock = Date.now }: { file: Secr
       return shown(agent);
     },
 
-    async registerClient(appName, redirectUris) {
-      const client: AppClient = { id: `app_${randomUUID()}`, appName, redirectUris, registeredAt: iso(clock()) };
-      const inUse = new Set(state.agents.flatMap(({ signIns }) => signIns.map(({ clientId }) => clientId)));
-      while (state.clients.length >= MAX_CLIENTS) {
-        const unused = state.clients.findIndex(({ id }) => !inUse.has(id));
-        state.clients.splice(Math.max(unused, 0), 1);
-      }
-      state.clients.push(client);
-      await commit();
-      return client;
-    },
-
-    client: (id) => state.clients.find((client) => client.id === id) ?? null,
+    earlierClient: (id) => state.clients.find((client) => client.id === id) ?? null,
 
     earlier: (appName) => newestFirst(state.agents.filter((agent) => agent.via === "sign_in" && agent.appName === appName)),
 
@@ -237,10 +236,9 @@ export async function openAgentRegistry({ file, clock = Date.now }: { file: Secr
       const signIn: SignInRecord = { id: randomUUID(), clientId: client.id, access: [], refresh: [], used: [] };
       agent.signIns.push(signIn);
       agent.origins = [{ ...origin, at: iso(clock()) }, ...agent.origins].slice(0, MAX_ORIGINS_SHOWN);
-      // Other registrations may have pushed it out while the owner was deciding.
-      if (!state.clients.some(({ id }) => id === client.id)) state.clients.push(client);
       const tokens = issue(agent, signIn, null);
       await commit();
+      onSignIn(shown(agent));
       return tokens;
     },
 

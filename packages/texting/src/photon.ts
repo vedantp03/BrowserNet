@@ -42,7 +42,7 @@ const ReceivedSchema = z.object({
 
 const FailedSchema = z.object({
   type: z.literal("message.failed"),
-  data: z.object({ object: z.object({ id: z.string().min(1), failure: z.object({ code: z.string() }).optional() }) }),
+  data: z.object({ object: z.object({ id: z.string().min(1), space: z.object({ id: z.string().min(1) }), failure: z.object({ code: z.string() }).optional() }) }),
 });
 
 const SentSchema = z.object({ id: z.string().min(1), createdAt: z.iso.datetime({ offset: true }) });
@@ -67,7 +67,7 @@ function wordsOf(format: string | undefined, text: string): string {
 
 function eventOf(value: unknown): PhoneEvent | null {
   const failed = FailedSchema.safeParse(value).data?.data.object;
-  if (failed !== undefined) return { kind: "undelivered", id: failed.id, reason: `Photon says: ${failed.failure?.code ?? "it failed"}.` };
+  if (failed !== undefined) return { kind: "undelivered", id: failed.id, spaceId: failed.space.id, reason: `Photon says: ${failed.failure?.code ?? "it failed"}.` };
   if (!DirectSchema.safeParse(value).success) return null;
   const received = ReceivedSchema.safeParse(value);
   if (!received.success) return { kind: "unreadable", error: received.error };
@@ -164,12 +164,24 @@ export function createPhotonService({ projectId, apiKey, baseUrl }: PhotonOption
       }
     },
     async listen(cursor, handle, signal) {
-      try {
-        for await (const item of photon.events.subscribe({ projectId, startSeq: cursor, signal })) {
-          // A cursor that is there already must never be replaced by the one that the service starts with.
-          if (item.kind === "started") await handle({ cursor: cursor === 0 ? item.startSeq : cursor, event: null });
-          else await handle({ cursor: item.seq, event: item.kind === "undecodable" ? { kind: "unreadable", error: item.error } : eventOf(item.event) });
+      let hasStarted = false;
+      async function follow(from: number): Promise<void> {
+        for await (const item of photon.events.subscribe({ projectId, startSeq: from, signal })) {
+          if (item.kind === "started") {
+            hasStarted = true;
+            // A cursor that is there already must never be replaced by the one that the service starts with.
+            await handle({ cursor: from === 0 ? item.startSeq : from, event: null });
+            if (from !== cursor) await handle({ cursor: item.startSeq, event: { kind: "unreadable", error: new PhoneError("Photon no longer has what came in since the last connection, so texts from that time are missing.") } });
+          } else await handle({ cursor: item.seq, event: item.kind === "undecodable" ? { kind: "unreadable", error: item.error } : eventOf(item.event) });
         }
+      }
+      try {
+        await follow(cursor).catch((error: unknown) => {
+          // Photon only keeps events for a while. Asking for the same place again would go on for ever, and nobody would get an answer.
+          const isRefused = error instanceof EventStreamError && error.kind === "rejected" && !error.retryable;
+          if (!isRefused || hasStarted || cursor === 0) throw error;
+          return follow(0);
+        });
       } catch (error) {
         if (signal.aborted) return;
         // A refused connection does not say why. A plain request does.

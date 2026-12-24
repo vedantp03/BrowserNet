@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readPlainWord, readText, type Reading, refined } from "../src/read.ts";
+import { isImpatient, readPlainWord, readText, type Reading, refined } from "../src/read.ts";
 
 const read = (text: string, asked = false): Reading => readText(text, { asked, currency: "USD" });
 const search = (query: string, prices: { minPrice?: number; maxPrice?: number } = {}): Reading => ({ kind: "search", search: { query, ...prices } });
@@ -9,6 +9,10 @@ describe("answers", () => {
   it.each(["NO", "no.", "nope", "next", "No thanks", "👎"])("takes %j for a no", (text) => expect(read(text, true)).toEqual({ kind: "no" }));
   it.each(["yes but in blue", "yes if it is under $50", "yes, the red one", "no, the wireless keyboard", "ok", "sure", "okay go", "y not"])("does not guess what %j means", (text) => expect(read(text, true)).toEqual({ kind: "unclear" }));
   it.each([["STOP", "stop"], ["cancel", "stop"], ["Start", "start"], ["help", "help"], ["?", "help"], ["OPTIONS", "options"], ["never mind", "done"]])("knows %j", (text, kind) => expect(read(text, true)).toEqual({ kind }));
+  it.each([["great, no thanks", "no"], ["one last thing, stop", "stop"], ['"stop"', "stop"], ["Great, thanks!", "thanks"], ["ok, cool. thanks", "thanks"], ["thanks, never mind", "done"]])("knows the answer in %j", (text, kind) => {
+    for (const asked of [true, false]) expect(read(text, asked)).toEqual({ kind: asked && kind === "thanks" ? "unclear" : kind });
+  });
+  it.each(["great, yes", "Perfect, yes please", '"yes"', "yes, no", "ok, yes", "cool. buy it"])("asks again after %j, and does not look for it", (text) => expect(read(text, true)).toEqual({ kind: "unclear" }));
   it("never takes a sentence with a yes in it for one", () => {
     for (const text of ["is it a yes", "say yes to the dress", "yesterday's news mug", "yes".repeat(3)]) expect(read(text, true).kind).not.toBe("yes");
   });
@@ -59,6 +63,11 @@ describe("follow-ups", () => {
   });
 });
 
+describe("small talk while the owner waits", () => {
+  it.each(["any luck?", "still looking?", "Hello?", "are you there", "anything yet?", "how long will it take", "did you find one?"])("knows %j", (text) => expect(isImpatient(text)).toBe(true));
+  it.each(["blue lamp", "anything in blue", "hello kitty mug", "still life painting", "how about a lamp?"])("does not take %j for that", (text) => expect(isImpatient(text)).toBe(false));
+});
+
 describe("searches", () => {
   it.each<[string, Reading]>([
     ["wireless keyboard under $70", search("wireless keyboard", { maxPrice: 7_000 })],
@@ -75,6 +84,46 @@ describe("searches", () => {
     ["coffee mug for $20 or less", search("coffee mug", { maxPrice: 2_000 })],
     ["I need some running shoes size 11", search("running shoes size 11")],
   ])("reads %j", (text, expected) => expect(read(text)).toEqual(expected));
+
+  it.each<[string, string]>([
+    ["One last thing, can you find me a mug for less than 20.", "mug"],
+    ["one more thing. find me a lamp", "lamp"],
+    ["one last thing can you find me a lamp", "lamp"],
+    ["Also, find me a lamp", "lamp"],
+    ["ok, i need a lamp", "lamp"],
+    ['"MagSafe case for iPhone 16 under $60"', "MagSafe case for iPhone 16"],
+    ["\u201cblue lamp\u201d", "blue lamp"],
+  ])("leaves out of %j what is not about the item", (text, query) => expect(read(text)).toMatchObject({ kind: "search", search: { query } }));
+  it.each(["ok computer vinyl", "hello kitty mug", 'monitor 27"', "hi-vis vest", "hi vis vest", "hey dude shoes", "one more thing t-shirt", "last thing he told me novel", "book on the amazon", "and yet it moves poster"])("looks for all of %j", (text) => expect(read(text)).toEqual(search(text)));
+
+  it.each<[string, string, string]>([
+    ["One last thing, can you find me a mug for less than 20. Preferably amazon", "mug", "Amazon"],
+    ["mug from amazon under $20", "mug", "Amazon"],
+    ["shoes at Target for running", "shoes for running", "Target"],
+    ["get me a lamp on Amazon.com please", "lamp", "Amazon"],
+    ["a desk, ideally from ikea if possible", "desk", "IKEA"],
+    ["lamp from best buy or walmart", "lamp", "Best Buy"],
+    ["mug from amazon pls", "mug", "Amazon"],
+    ["mug from amazon today, thanks", "mug", "Amazon"],
+    ["mug from amazon \u{1F64F}", "mug", "Amazon"],
+    ["mug from amazon in blue", "mug in blue", "Amazon"],
+    ["mug from amazon.co.uk", "mug", "Amazon"],
+    ["search amazon for a mug", "mug", "Amazon"],
+    ["can you check ebay for a mug", "mug", "eBay"],
+    ["mug, amazon if possible", "mug", "Amazon"],
+    ["I need a mug. I prefer amazon", "mug", "Amazon"],
+  ])("notices the other store in %j", (text, query, elsewhere) => expect(read(text)).toMatchObject({ kind: "search", search: { query }, elsewhere }));
+  it("notices one also when that is all there is, or in more about the same search", () => {
+    for (const text of ["can you buy from amazon?", "amazon?", "Amazon", "I prefer amazon"]) expect(read(text, true)).toEqual({ kind: "elsewhere", store: "Amazon" });
+    expect(readText("from amazon", { asked: true, currency: "USD", query: "mug" })).toEqual({ kind: "elsewhere", store: "Amazon" });
+    expect(readText("in blue from amazon", { asked: true, currency: "USD", query: "mug" })).toEqual({ kind: "refine", words: "in blue", place: "after", elsewhere: "Amazon" });
+    expect(readText("under $15 on amazon", { asked: true, currency: "USD", query: "mug" })).toEqual({ kind: "price", prices: { maxPrice: 1_500 }, elsewhere: "Amazon" });
+  });
+  it("does not take a yes with a store in it for a yes", () => {
+    for (const text of ["yes from amazon", "yes, on amazon", "buy it on amazon", "from amazon yes"]) expect(read(text, true).kind).not.toBe("yes");
+  });
+  it.each(["case for amazon kindle", "amazon echo stand", "target for archery", "stand for amazon", "a poster of target practice"])("does not take the thing in %j for a store", (text) => expect(read(text)).not.toHaveProperty("elsewhere"));
+  it("says nothing about a store that the owner does not want", () => expect(read("a mug, not from amazon")).toEqual(search("mug")));
 
   it("does not take measures and counts for prices", () => {
     for (const text of ["desk under 30 inches", "27 inch monitor", "usb c cable 2 pack", "iphone 15 case", "bottle over 32 oz", "size 9 to 10 socks", "5 pound dumbbell"]) {

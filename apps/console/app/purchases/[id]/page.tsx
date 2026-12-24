@@ -14,7 +14,7 @@ import { Row, Sheet } from "@/components/sheet.tsx";
 import { StateMark } from "@/components/state-mark.tsx";
 import { Timeline } from "@/components/timeline.tsx";
 import { PurchaseIdSchema } from "@/lib/api.ts";
-import { amountOf, explanation, headline, inProgress, isToPay, mayChange, paymentFact, versionOf } from "@/lib/purchases.ts";
+import { amountOf, explanation, headline, inProgress, isToPay, paymentFact, versionOf } from "@/lib/purchases.ts";
 import { agentName, connect, loadPurchase, loadStoreAccount } from "@/lib/server.ts";
 
 interface Props {
@@ -60,7 +60,7 @@ export default async function PurchasePage({ params }: Props) {
 
   return (
     <>
-      <LiveRefresh version={versionOf(loaded.data)} active={inProgress([purchase])} watching={mayChange([purchase])} source={`/live?purchase=${purchase.id}`} />
+      <LiveRefresh version={versionOf(loaded.data)} active={inProgress([purchase])} source={`/live?purchase=${purchase.id}`} />
       <p className="back">
         <Link href="/">All purchases</Link>
       </p>

@@ -9,6 +9,7 @@ import {
 } from "@browsernet/contracts";
 import { z } from "zod";
 import { findCards } from "./cards.ts";
+import { messageOf } from "./message.ts";
 
 export const AuditLogSchema = z.object({ events: z.array(AuditEventSchema), intact: z.boolean() });
 export type AuditLog = z.infer<typeof AuditLogSchema>;
@@ -49,6 +50,11 @@ export interface Credentials {
 export function createClient(credentials: Credentials, onCard: (finding: string) => void) {
   async function call(actor: "agent" | "owner", method: "GET" | "POST", path: string, options: { body?: unknown; key?: string } = {}): Promise<unknown> {
     const what = `${method} ${path.replace(/\?.*$/, "")} as ${actor}`;
+    const started = performance.now();
+    // Without this, a request that ran out of time would not say which one it was.
+    const failed = (error: unknown): never => {
+      throw new Error(`${what} failed after ${Math.round(performance.now() - started)} ms: ${messageOf(error)}`, { cause: error });
+    };
     const response = await fetch(new URL(path, credentials.apiUrl), {
       method,
       redirect: "error",
@@ -59,8 +65,8 @@ export function createClient(credentials: Credentials, onCard: (finding: string)
         ...(options.body !== undefined && { "content-type": "application/json" }),
       },
       ...(options.body !== undefined && { body: JSON.stringify(options.body) }),
-    });
-    const body = await response.text();
+    }).catch(failed);
+    const body = await response.text().catch(failed);
     const headers = [...response.headers].map(([name, value]) => `${name}: ${value}`).join("\n");
     for (const card of findCards(`${headers}\n${body}`)) onCard(`${what} returned a ${card}`);
     if (!response.ok) throw new ApiRefusal(what, response.status, body);

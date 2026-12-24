@@ -20,6 +20,6 @@ describe("where an agent signs in from", () => {
 
   it("lists each place once, with the whole host", () => {
     const long = `${"a".repeat(60)}.`.repeat(4) + "evil.example";
-    expect(signInPlaces({ signIns: [site, program, { ...program, returnsTo: "localhost:1" }, { ...site, returnsTo: long }] })).toEqual(["agents.example", "an app on this computer", long]);
+    expect(signInPlaces({ signIns: [site, program, { ...program, returnsTo: "localhost:1" }, { ...site, returnsTo: long }] })).toEqual(["agents.example", "an app on your own device", long]);
   });
 });

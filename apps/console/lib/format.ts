@@ -38,6 +38,9 @@ export function formatRate(rate: number | null): string {
   return `${Number(percent.toFixed(1))}%`;
 }
 
+/** A number in the way that Americans write theirs. Others stay as they are. */
+export const formatPhone = (number: string): string => number.replace(/^\+1(\d{3})(\d{3})(\d{4})$/, "+1 ($1) $2-$3");
+
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }

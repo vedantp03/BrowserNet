@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createApi } from "../src/api.ts";
+import type { ApiAuth } from "../src/auth.ts";
+import { onlyOwner } from "../src/space.ts";
 import { createFakeService, QUOTE_HASH, REQUEST } from "./fake-service.ts";
 import { AGENT_KEY, AUTH, bearer, fakeParts, openApi, OWNER_TOKEN, type TestApi } from "./helpers.ts";
 
@@ -200,7 +202,7 @@ describe("who may call what", () => {
 describe("startup checks", async () => {
   const service = createFakeService();
   const parts = await fakeParts();
-  const start = (auth: Parameters<typeof createApi>[0]["auth"]) => () => createApi({ service, ...parts, auth });
+  const start = (auth: ApiAuth) => () => createApi({ ...parts, identify: onlyOwner(auth, { ...parts.space, service }) });
 
   it("refuses an agent key that equals the owner token", () => {
     expect(start({ ownerToken: "same", agentKeys: { other: "agent-a", same: "agent-b" } })).toThrow(/equals the owner token/);
@@ -219,7 +221,7 @@ describe("startup checks", async () => {
   });
 
   it("refuses a route that does not say who may call it", async () => {
-    const app = createApi({ service, ...parts, auth: AUTH });
+    const app = start(AUTH)();
     expect(() => app.get("/v1/new", async () => "open")).toThrow(/does not say who may call it/);
     await app.close();
   });

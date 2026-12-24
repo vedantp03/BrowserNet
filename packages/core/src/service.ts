@@ -94,7 +94,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
   const active = new Map<string, Work>();
   const tasks = new Set<Promise<void>>();
 
-  const kernel = createKernel({ ...deps, merchants, timing, clock, stopping: () => stopping.signal, wake: (id) => wake(id) });
+  const kernel = createKernel({ ...deps, merchants, timing, clock, stopping: () => stopping.signal, wake: (id) => wake(id), doubt: (id) => track(lookAgain(id)) });
 
   function track(task: Promise<void>): void {
     const tracked = task.finally(() => tasks.delete(tracked));
@@ -111,6 +111,20 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     if (!running) return;
     active.set(id, { again: false, interrupt: new AbortController() });
     track(drive(id));
+  }
+
+  /** After a write that failed. If it went through all the same, nobody has heard of it, and nothing goes on by itself. */
+  async function lookAgain(id: string): Promise<void> {
+    for (let delay = STEP_RETRY_FIRST_MS; !stopping.signal.aborted && !store.closed; delay = Math.min(delay * 2, STEP_RETRY_MAX_MS)) {
+      await sleep(delay, stopping.signal);
+      try {
+        if ((await store.get(id)) === null) return;
+        kernel.changed(id);
+        return wake(id);
+      } catch (error) {
+        kernel.report("could not look at a purchase again, trying again", error);
+      }
+    }
   }
 
   /**
@@ -223,7 +237,16 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
   }
 
   async function expireQuotes(): Promise<void> {
+    /** Whether anything waits for the owner. There can be hundreds of services, and most of them have nothing to look at. */
+    let isWaiting = true;
+    const unsubscribe = kernel.subscribeAll(() => void (isWaiting = true));
+    stopping.signal.addEventListener("abort", unsubscribe, { once: true });
     while (!stopping.signal.aborted && !store.closed) {
+      if (!isWaiting) {
+        await sleep(EXPIRY_CHECK_MS, stopping.signal);
+        continue;
+      }
+      isWaiting = false;
       try {
         for (const id of await store.expiredQuotes(kernel.now())) {
           await kernel.advance(id, (current) => (isIn(current, "awaiting_approval") && quoteExpired(current) ? failed(quoteExpiredFailure()) : null));
@@ -233,7 +256,9 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
             isIn(current, "on_hold") ? failed({ code: "ACCOUNT_NOT_READY", message: current.purchase.hold?.message ?? "Your account was not ready in time." }) : null,
           );
         }
+        if ((await store.list({ states: ["awaiting_approval", "on_hold"], limit: 1 })).length > 0) isWaiting = true;
       } catch (error) {
+        isWaiting = true;
         kernel.report("could not expire old quotes", error);
       }
       await sleep(EXPIRY_CHECK_MS, stopping.signal);
@@ -264,10 +289,13 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
     track(expireQuotes());
   }
 
+  /** The owner of somebody else's purchases is nobody here. */
+  const isOwner = (actor: Actor): boolean => actor.kind === "owner" && actor.id === owner.id;
+
   /** The purchase, if this actor may know that it exists. */
   async function visible(actor: Actor, id: string): Promise<PurchaseRow> {
     const row = await store.get(String(id));
-    if (row === null || (actor.kind !== "owner" && row.purchase.agentId !== actor.id)) throw new ServiceError("NOT_FOUND", "There is no such purchase.");
+    if (row === null || (!isOwner(actor) && row.purchase.agentId !== actor.id)) throw new ServiceError("NOT_FOUND", "There is no such purchase.");
     return row;
   }
 
@@ -278,7 +306,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
    * How often a merchant cancels counts everybody's orders, because it says something about the merchant only.
    */
   function shownTo(actor: Actor, purchase: Purchase): Purchase {
-    if (actor.kind === "owner") return purchase;
+    if (isOwner(actor)) return purchase;
     const cautions = purchase.cautions.filter((caution) => caution.code !== "SIMILAR_PURCHASE" || caution.agentId === actor.id);
     return {
       ...purchase,
@@ -302,14 +330,14 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
   }
 
   function orderShownTo(actor: Actor, order: Order): Order {
-    if (actor.kind === "owner") return order;
+    if (isOwner(actor)) return order;
     const { shipment, ...rest } = order;
     const { trackingUrl: _, ...parcel } = shipment ?? {};
     return { ...rest, permalinkUrl: new URL(order.permalinkUrl).origin, ...(shipment === undefined ? {} : { shipment: { ...parcel, status: shipment.status } }) };
   }
 
   function requireOwner(actor: Actor): void {
-    if (actor.kind !== "owner") throw new ServiceError("FORBIDDEN", "Only the owner can do this.");
+    if (!isOwner(actor)) throw new ServiceError("FORBIDDEN", "Only the owner can do this.");
   }
 
   function wrongState(action: string, state: PurchaseState): ServiceError {
@@ -407,7 +435,10 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       const { maxWaitingPerAgent: waiting, maxRequestsPerHour: perHour } = policy;
       const limits = { waiting, recent: perHour === undefined ? undefined : { count: perHour, since: new Date(Date.parse(at) - HOUR_MS).toISOString() } };
       const { row, created } = await store.insert({ purchase, requestHash, idempotencyHash: sha256Canonical(key.data) }, limits).catch((error: unknown) => {
-        if (!(error instanceof AgentLimitError)) throw error;
+        if (!(error instanceof AgentLimitError)) {
+          kernel.doubt(purchase.id);
+          throw error;
+        }
         if (error.limit === "recent") throw new ServiceError("TOO_MANY_REQUESTS", "This agent has requested as many purchases in the last hour as it may.");
         throw new ServiceError("TOO_MANY_WAITING", "Too many purchases are already waiting for the owner, who has to decide on some of them first.");
       });
@@ -426,7 +457,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       if (!states.success || !limit.success) throw new ServiceError("INVALID_REQUEST", "The filter is not valid.");
       const rows = await store.list({
         limit: Math.min(limit.data, MAX_LIST_LIMIT),
-        ...(actor.kind === "owner" ? {} : { agentId: actor.id }),
+        ...(isOwner(actor) ? {} : { agentId: actor.id }),
         ...(states.data === undefined ? {} : { states: [...new Set(states.data)] }),
       });
       return rows.map((row) => shownTo(actor, row.purchase));
@@ -477,7 +508,10 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
           policy.currency,
           new Date(now.getTime() - DAY_MS).toISOString(),
           now.toISOString(),
-        );
+        ).catch((error: unknown) => {
+          kernel.doubt(id);
+          throw error;
+        });
         if (row === null) continue;
         kernel.changed(id);
         wake(id);
@@ -494,7 +528,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
 
     async cancel(actor, id) {
       const row = await visible(actor, id);
-      const isTheirs = ({ state, payer }: Purchase): boolean => actor.kind === "owner" && state === "handed_off" && payer === "owner";
+      const isTheirs = ({ state, payer }: Purchase): boolean => isOwner(actor) && state === "handed_off" && payer === "owner";
       if (isTheirs(row.purchase) && (await lookOnce(kernel, row, LAST_LOOK_MS)).purchase.order !== null) {
         throw new ServiceError("WRONG_STATE", "The store has an order for this purchase, so it was not called off. To stop it, cancel the order at the store.");
       }

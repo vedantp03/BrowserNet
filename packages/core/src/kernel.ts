@@ -34,6 +34,8 @@ export interface KernelDeps {
   stopping: () => AbortSignal;
   /** Has the service look at a purchase again. */
   wake: (id: string) => void;
+  /** Hears of a write that failed. It may have gone through all the same, when only the answer got lost. */
+  doubt: (id: string) => void;
 }
 
 /** Decides from the current row what happens next. Null leaves the row alone. Must have no side effects. */
@@ -118,7 +120,7 @@ export function createKernel(deps: KernelDeps): Kernel {
     }
   };
 
-  const advance = (id: string, decide: Decide): Promise<Advanced> =>
+  const tryToAdvance = (id: string, decide: Decide): Promise<Advanced> =>
     onCurrent(id, async (row) => {
       const change = decide(row);
       if (change === null) return { row, changed: false };
@@ -130,7 +132,10 @@ export function createKernel(deps: KernelDeps): Kernel {
     let delay = RETRY_FIRST_MS;
     for (let attempt = 1; ; attempt++) {
       try {
-        return await work();
+        const advanced = await work();
+        // An attempt before may have made the change and lost the answer, so that nobody has heard of it.
+        if (attempt > 1 && !advanced.changed) changed(advanced.row.purchase.id);
+        return advanced;
       } catch (error) {
         const stopping = deps.stopping().aborted;
         if (store.closed || error instanceof CardDataError || (stopping && attempt >= RETRIES_WHILE_STOPPING)) throw error;
@@ -172,8 +177,15 @@ export function createKernel(deps: KernelDeps): Kernel {
     hurry: new Map(),
     runaways: new Set(),
     now,
-    advance,
-    persist: (id, decide) => untilStored(() => advance(id, decide)),
+    async advance(id, decide) {
+      try {
+        return await tryToAdvance(id, decide);
+      } catch (error) {
+        deps.doubt(id);
+        throw error;
+      }
+    },
+    persist: (id, decide) => untilStored(() => tryToAdvance(id, decide)),
     claim: (id, decide) => untilStored(() => onCurrent(id, (row) => store.applyClaim(row, (others) => decide(row, others), now()))),
     record,
     report,

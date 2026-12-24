@@ -26,6 +26,7 @@ const MODE_COPY = {
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const info = await loadInfo();
   const mode = info.ok ? MODE_COPY[info.data.mode] : null;
+  const isSignedOut = !info.ok && info.problem.kind === "signed_out";
   return (
     <html lang="en">
       <body>
@@ -37,12 +38,14 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
             <Link href="/" className="wordmark">
               BrowserNet
             </Link>
-            <nav aria-label="Main">
-              <NavLink href="/">Purchases</NavLink>
-              <NavLink href="/texts">Texts</NavLink>
-              <NavLink href="/connections">Connections</NavLink>
-              <NavLink href="/metrics">Metrics</NavLink>
-            </nav>
+            {!isSignedOut && (
+              <nav aria-label="Main">
+                <NavLink href="/">Purchases</NavLink>
+                <NavLink href="/texts">Texts</NavLink>
+                <NavLink href="/connections">Connections</NavLink>
+                {info.ok && info.data.hasAccounts ? <NavLink href="/account">Account</NavLink> : <NavLink href="/metrics">Metrics</NavLink>}
+              </nav>
+            )}
             {mode && (
               <p className="mode">
                 {mode.short}

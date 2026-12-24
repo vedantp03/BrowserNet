@@ -381,12 +381,15 @@ export function receiptFor(purchase: Purchase, events: readonly AuditEvent[]): R
   };
 }
 
+export const STDIO: NonNullable<AppInfo["stdio"]> = { command: "/usr/local/bin/node", args: ["--import", "tsx", "/Users/alex/BrowserNet/apps/mcp/src/main.ts"], env: { BROWSERNET_API_URL: "http://localhost:4100" }, keyVariable: "BROWSERNET_AGENT_KEY" };
+
 export const APP_INFO: AppInfo = {
   mode: "live",
   mcpUrl: "http://localhost:4100/mcp",
-  stdio: { command: "/usr/local/bin/node", args: ["--import", "tsx", "/Users/alex/BrowserNet/apps/mcp/src/main.ts"], env: { BROWSERNET_API_URL: "http://localhost:4100" }, keyVariable: "BROWSERNET_AGENT_KEY" },
+  stdio: STDIO,
   hasStoreAccount: true,
   canTextPhones: true,
+  hasAccounts: false,
   limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" },
 };
 
