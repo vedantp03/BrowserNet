@@ -15,6 +15,9 @@ export interface Vault {
   seal(place: string, text: string): string;
   /** Throws when it was sealed for another place or with another key, or was changed. */
   open(place: string, sealed: string): string;
+  /** The same for a whole file. */
+  sealBytes(place: string, bytes: Buffer): Buffer;
+  openBytes(place: string, sealed: Buffer): Buffer;
   /** The same for the same text, and useless without the key. For finding something without storing it. */
   fingerprint(kind: string, text: string): string;
   /** Another secret, for one purpose. */
@@ -35,24 +38,30 @@ export function createVault(key: Secret): Vault {
   const root = Buffer.from(key.reveal(), "base64");
   const subkey = (purpose: string): Buffer => Buffer.from(hkdfSync("sha256", root, "", `browsernet ${purpose}`, KEY_BYTES));
 
+  function sealBytes(place: string, bytes: Buffer): Buffer {
+    const nonce = randomBytes(NONCE_BYTES);
+    const cipher = createCipheriv("aes-256-gcm", subkey(`seal ${place}`), nonce, { authTagLength: TAG_BYTES }).setAAD(Buffer.from(place));
+    const body = [cipher.update(bytes), cipher.final()];
+    return Buffer.concat([nonce, cipher.getAuthTag(), ...body]);
+  }
+  function openBytes(place: string, sealed: Buffer): Buffer {
+    try {
+      const decipher = createDecipheriv("aes-256-gcm", subkey(`seal ${place}`), sealed.subarray(0, NONCE_BYTES), { authTagLength: TAG_BYTES }).setAAD(Buffer.from(place));
+      decipher.setAuthTag(sealed.subarray(NONCE_BYTES, NONCE_BYTES + TAG_BYTES));
+      return Buffer.concat([decipher.update(sealed.subarray(NONCE_BYTES + TAG_BYTES)), decipher.final()]);
+    } catch (error) {
+      throw new SealError("Something that was saved cannot be opened with this secret key", { cause: error });
+    }
+  }
+
   return {
-    seal(place, text) {
-      const nonce = randomBytes(NONCE_BYTES);
-      const cipher = createCipheriv("aes-256-gcm", subkey(`seal ${place}`), nonce, { authTagLength: TAG_BYTES }).setAAD(Buffer.from(place));
-      const body = Buffer.concat([cipher.update(text, "utf8"), cipher.final()]);
-      return `${FORMAT}.${Buffer.concat([nonce, cipher.getAuthTag(), body]).toString("base64url")}`;
-    },
+    sealBytes,
+    openBytes,
+    seal: (place, text) => `${FORMAT}.${sealBytes(place, Buffer.from(text, "utf8")).toString("base64url")}`,
     open(place, sealed) {
-      try {
-        const [format, encoded = ""] = sealed.split(".");
-        if (format !== FORMAT) throw new Error("Unknown format");
-        const bytes = Buffer.from(encoded, "base64url");
-        const decipher = createDecipheriv("aes-256-gcm", subkey(`seal ${place}`), bytes.subarray(0, NONCE_BYTES), { authTagLength: TAG_BYTES }).setAAD(Buffer.from(place));
-        decipher.setAuthTag(bytes.subarray(NONCE_BYTES, NONCE_BYTES + TAG_BYTES));
-        return Buffer.concat([decipher.update(bytes.subarray(NONCE_BYTES + TAG_BYTES)), decipher.final()]).toString("utf8");
-      } catch (error) {
-        throw new SealError("Something in the database cannot be opened with this secret key", { cause: error });
-      }
+      const [format, encoded = ""] = sealed.split(".");
+      if (format !== FORMAT) throw new SealError("Something that was saved cannot be opened with this secret key");
+      return openBytes(place, Buffer.from(encoded, "base64url")).toString("utf8");
     },
     fingerprint: (kind, text) => createHmac("sha256", subkey(`fingerprint ${kind}`)).update(text, "utf8").digest("hex"),
     derive: (purpose) => subkey(`derive ${purpose}`).toString("base64url"),

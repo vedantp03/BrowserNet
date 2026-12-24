@@ -121,6 +121,16 @@ describe("setup steps", () => {
     }
   });
 
+  it("send people to Claude and ChatGPT only when those can reach BrowserNet", () => {
+    const mcpUrl = "https://browsernet.example/mcp";
+    const [claude, chatgpt] = agentApps({ mcpUrl, stdio: null });
+    expect([claude?.steps, chatgpt?.steps].map((steps) => steps?.flatMap(({ copy, link }) => copy ?? link?.href ?? []))).toEqual([
+      ["https://claude.ai/customize/connectors", mcpUrl],
+      ["https://chatgpt.com/plugins", mcpUrl],
+    ]);
+    expect(apps.map(({ id }) => id)).not.toContain("claude");
+  });
+
   it("give links that hold a readable configuration", () => {
     const href = (id: string) => apps.find((app) => app.id === id)?.steps.find(({ link }) => link)?.link?.href ?? "";
     const cursor = new URL(href("cursor"));
@@ -142,6 +152,14 @@ describe("setup steps", () => {
     const api = { info: async () => ({ ok: true, data: elsewhere }), createAgentKey } as Partial<OwnerApi> as OwnerApi;
     expect((await createKey(headers, form({ name: "Claude Desktop", kind: "desktop" }), async () => ({ ok: true, api }))).kind).toBe("refused");
     expect(createAgentKey).not.toHaveBeenCalled();
+  });
+
+  it("offer apps that run elsewhere only when they can reach BrowserNet", () => {
+    const mcpUrl = "https://browsernet.example/mcp";
+    const onInternet = agentApps({ mcpUrl, stdio: null });
+    expect(onInternet.slice(0, 2).map(({ id }) => id)).toEqual(["claude", "chatgpt"]);
+    for (const { id, steps } of onInternet) expect(steps.map(({ copy, link }) => `${copy ?? ""} ${link ? decodeURIComponent(link.href) : ""}`).join(" "), id).toContain(mcpUrl);
+    expect(apps.map(({ id }) => id)).not.toContain("chatgpt");
   });
 
   it("suggest names that the API accepts", () => {

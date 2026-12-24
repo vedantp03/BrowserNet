@@ -6,10 +6,11 @@ import { LiveRefresh } from "@/components/live-refresh.tsx";
 import { ProblemPage } from "@/components/problem.tsx";
 import { Row, Sheet } from "@/components/sheet.tsx";
 import { UNDER_WAY_FIELD } from "@/lib/account.ts";
-import { formatDay, formatDayTime, plural } from "@/lib/format.ts";
+import { plural } from "@/lib/format.ts";
 import { accountVersion } from "@/lib/purchases.ts";
 import { loadAccount, loadInfo } from "@/lib/server.ts";
 import { plainText } from "@/lib/text.ts";
+import { localTimes } from "@/lib/times.ts";
 import { deleteEverything, signOutHere, signOutTheOthers } from "./actions.ts";
 
 export const metadata: Metadata = { title: "Account" };
@@ -22,6 +23,7 @@ export default async function AccountPage() {
   if (!account.ok) return <ProblemPage problem={account.problem} />;
 
   const { phone, createdAt, sessions, underWay } = account.data;
+  const { day, dayTime } = await localTimes();
   const warning = underWay === 0 ? "" : underWay === null ? " BrowserNet cannot see right now whether purchases are under way. It stops following them." : ` ${plural(underWay, "purchase")} that you approved ${underWay === 1 ? "is" : "are"} still under way, and BrowserNet stops following ${underWay === 1 ? "it" : "them"}.`;
   return (
     <>
@@ -33,7 +35,7 @@ export default async function AccountPage() {
       <Sheet>
         <Row label="Your phone">
           <p className="lead">You sign in with {phone}.</p>
-          <p className="note">Your account is from {formatDay(createdAt)}. A YES from this phone approves a purchase, so if you ever give the number up, delete your account first.</p>
+          <p className="note">Your account is from {day(createdAt)}. A YES from this phone approves a purchase, so if you ever give the number up, delete your account first.</p>
         </Row>
         <Row label="Signed in">
           <ul className="sessions">
@@ -44,8 +46,8 @@ export default async function AccountPage() {
                   {isThis && " (this one)"}
                 </p>
                 <p className="note">
-                  Since {formatDayTime(signedInAt)}
-                  {!isThis && `, last used on ${formatDayTime(lastUsedAt)}`}
+                  Since {dayTime(signedInAt)}
+                  {!isThis && `, last used on ${dayTime(lastUsedAt)}`}
                 </p>
               </li>
             ))}

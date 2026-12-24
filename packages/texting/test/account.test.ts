@@ -267,6 +267,22 @@ describe("connecting Shop by text", () => {
     expect(await text("link")).toEqual([LINK(1, "Connect your Shop account here:", false)]);
   });
 
+  it("names the page where a connection lasts to an owner who has just lost one", async () => {
+    const page = "https://browsernet.example/connections";
+    const { world, account, text, hears } = await openWithShop({ lastingConnectUrl: page });
+    const stays = `To stay connected, connect Shop on this page instead:\n${page}`;
+    // Not to somebody who connects for the first time. One link is enough then.
+    expect(await text("keyboard")).toEqual([LINK(1)]);
+    await account.approve();
+    await hears(/^Keyboard one\n/);
+    await text("yes");
+    world.order = order();
+    await hears(/^Ordered/);
+    await account.end();
+    await hears(/^Shop has ended our connection, so I cannot see news about your orders[^\n]*on this page instead:\nhttps:\/\/browsernet\.example\/connections$/);
+    expect((await text("usb hub under $70")).at(-1)).toBe(`${LINK(2, `${FOUND} Shop has ended our connection. Connect it again here:`)}\n${stays}`);
+  });
+
   it("stays silent after a stop, and leaves an open question alone", async () => {
     const { account, text, heard, quiet, claudeAsks } = await openWithShop();
     await text("keyboard");

@@ -4,6 +4,7 @@ import { desktopConfig } from "./agent-apps.ts";
 import { AgentIdSchema, type ApiProblem, type ApiResult, ConnectIdSchema, type OwnerApi } from "./api.ts";
 import type { Problem } from "./copy.ts";
 import { checkSameOrigin, type HeaderReader } from "./request-guard.ts";
+import { UNCLEAR } from "./unclear.ts";
 
 export type ActionResult<T = null> = { kind: "done"; value: T } | { kind: "refused"; message: string };
 export type ApiSource = () => Promise<{ ok: true; api: OwnerApi } | { ok: false; problem: Problem }>;
@@ -19,7 +20,7 @@ const SIGNED_OUT = "You are not signed in any more. Reload the page to sign in a
 function explain(problem: ApiProblem, gone: string): string {
   if (problem.kind === "signed_out") return SIGNED_OUT;
   if (problem.kind === "service" && problem.code === "NOT_FOUND") return gone;
-  if (problem.kind === "unreachable" || problem.kind === "unexpected") return "BrowserNet did not give a clear answer. Reload the page to see where things stand.";
+  if (problem.kind === "unreachable" || problem.kind === "unexpected") return UNCLEAR.other;
   return "BrowserNet turned this down. Reload the page and try again.";
 }
 

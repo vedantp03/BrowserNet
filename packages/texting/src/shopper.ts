@@ -3,7 +3,7 @@ import { type Actor, CatalogError, formatMoney, isPlayMoney, type PhoneStatus, t
 import { HelperError, type TextHelper } from "./helper.ts";
 import { isImpatient, isClearlySearch, isPlainTrait, isQuestion, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
 import { type Candidate, NEW_STATE, type SearchState, type State, StateSchema } from "./state.ts";
-import { accountContext, agentConnectedText, connectedText, doneText, droppedText, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, pickedText, pricingContext, questionText, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, waitingText, welcomeText } from "./wording.ts";
+import { accountContext, agentConnectedText, connectedText, doneText, droppedText, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, lastingText, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, pickedText, pricingContext, questionText, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, waitingText, welcomeText } from "./wording.ts";
 
 export interface TextShopperOptions {
   service: PurchaseService;
@@ -19,6 +19,10 @@ export interface TextShopperOptions {
   helper?: () => TextHelper | null;
   /** The connection to the owner's phone, for showing how it is. */
   phone?: () => PhoneStatus | null;
+  /** The page with the owner's connections, if they can open it from their phone. */
+  connectionsUrl?: string | null;
+  /** The same page, if Shop also stays connected when they connect it there. */
+  lastingConnectUrl?: string | null;
   /** Holds the owner's address and payment links, so it must be private to them. */
   store: { load(): Promise<unknown>; save(value: unknown): Promise<void> };
   clock?: () => number;
@@ -99,7 +103,7 @@ const defaultReport = (context: string, error: unknown): void => console.error(`
  * agent answers when there is one, and fixed rules do otherwise. A yes, a no and a stop never reach the agent.
  */
 export async function openTextShopper(options: TextShopperOptions): Promise<TextShopper> {
-  const { service, catalog, account = null, owner, limit, agentName, helper = () => null, phone = () => null, store, clock = Date.now, approvalMs = APPROVAL_MS, report = defaultReport } = options;
+  const { service, catalog, account = null, owner, limit, agentName, helper = () => null, phone = () => null, connectionsUrl = null, lastingConnectUrl = null, store, clock = Date.now, approvalMs = APPROVAL_MS, report = defaultReport } = options;
   const agent: Actor = { kind: "agent", id: TEXT_AGENT.id };
   const saved = StateSchema.safeParse(await store.load());
   const state: State = saved.data ?? structuredClone(NEW_STATE);
@@ -585,7 +589,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     state.linkUntil = null;
     if (signIn === null) return sayAboutShop(`${intro}${intro === "" ? "" : " "}${SAY.noLink}`);
     state.linkUntil = Date.parse(signIn.expiresAt);
-    sayAboutShop(linkText({ signIn, minutes: minutesUntil(state.linkUntil), intro, why, items }));
+    sayAboutShop(linkText({ signIn, minutes: minutesUntil(state.linkUntil), intro, why, items, lasting: lastingConnectUrl }));
   }
 
   /** Says what waits and what the owner can do about it. `wanted` is what they may have meant to look for. */
@@ -678,7 +682,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     const since = clock() - FOLLOWED_MS;
     const followed = await service.listPurchases(owner, { states: ["submitted", "handed_off", "confirmed"], limit: RECENT });
     if (followed.some((purchase) => !isPlayMoney(purchase) && purchase.order?.shipment?.status !== "delivered" && Date.parse(purchase.updatedAt) > since)) {
-      say(SAY.blind);
+      say(lastingConnectUrl === null ? SAY.blind : `${SAY.blind} ${lastingText(lastingConnectUrl)}`);
       await remindAnew();
     }
   }
@@ -1206,7 +1210,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
   return {
     conversation,
     welcome: () => announce(welcomeText()),
-    announceAgent: (name) => announce(agentConnectedText(name)),
+    announceAgent: (name) => announce(agentConnectedText(name, connectionsUrl)),
     async receive(text) {
       const sentAt = clock();
       const seen = new Set(state.messages.map(({ id }) => id));

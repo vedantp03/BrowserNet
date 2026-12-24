@@ -54,3 +54,25 @@ describe("contentSecurityPolicy", () => {
     expect(policy.replace(`https://${PRODUCT_IMAGE_HOST}`, "")).not.toMatch(/unsafe|https?:|ws:|\*/);
   });
 });
+
+describe("a console on the internet", () => {
+  const PUBLIC = "https://browsernet.example";
+  const own = { host: "browsernet.example", origin: PUBLIC };
+
+  it("goes by its public name, over HTTPS only", () => {
+    expect(checkHost(new Headers(own), PUBLIC).ok).toBe(true);
+    expect(checkSameOrigin(new Headers({ ...own, "sec-fetch-site": "same-origin" }), PUBLIC).ok).toBe(true);
+    expect(checkHost(new Headers({ host: "BrowserNet.example:443" }), PUBLIC).ok).toBe(true);
+    expect(checkSameOrigin(new Headers({ ...own, origin: "http://browsernet.example" }), PUBLIC)).toEqual({ ok: false, reason: "origin" });
+    expect(checkSameOrigin(new Headers({ ...own, origin: "http://localhost:4200" }), PUBLIC)).toEqual({ ok: false, reason: "origin" });
+    expect(checkSameOrigin(new Headers({ ...own, "sec-fetch-site": "same-site" }), PUBLIC)).toEqual({ ok: false, reason: "origin" });
+  });
+
+  it.each(["www.browsernet.example", "browsernet.example.evil.test", "browsernet.example:8080", "evil.test"])("refuses %s", (host) => {
+    expect(checkHost(new Headers({ host }), PUBLIC)).toEqual({ ok: false, reason: "host" });
+  });
+
+  it("has no public name unless somebody gives it one", () => {
+    expect(checkHost(new Headers(own), null)).toEqual({ ok: false, reason: "host" });
+  });
+});

@@ -63,6 +63,10 @@ export interface SpaceOptions<P extends Phone> {
   };
   /** Where that agent keeps its own files. Null to do without one. */
   helperHome: string | null;
+  /** The page with the owner's connections. Left out when their phone cannot open it. */
+  connectionsUrl?: string;
+  /** Whether Shop also stays connected when it is connected on that page. */
+  isShopLasting?: boolean;
   /** How to start it. Only tests change it. */
   helperCommand?: string[];
   /** Connects the conversation to the owner's phone. */
@@ -77,7 +81,7 @@ export interface OpenSpace<P extends Phone> extends Space {
 }
 
 /** Opens what an owner has besides their purchases: agents, the conversation by text, and the phone that it goes to. */
-export async function openSpace<P extends Phone>({ service, catalog, storeAccount, owner, personId, mode, limits, files, helperHome, helperCommand, openPhone, closers }: SpaceOptions<P>): Promise<OpenSpace<P>> {
+export async function openSpace<P extends Phone>({ service, catalog, storeAccount, owner, personId, mode, limits, files, helperHome, connectionsUrl, isShopLasting, helperCommand, openPhone, closers }: SpaceOptions<P>): Promise<OpenSpace<P>> {
   let texts: TextShopper | null = null;
   const agents = await openAgentRegistry({ file: files.agents, ...(personId !== undefined && { personId }), onSignIn: ({ name }) => void texts?.announceAgent(name) });
   closers.push(() => agents.close());
@@ -92,6 +96,7 @@ export async function openSpace<P extends Phone>({ service, catalog, storeAccoun
     agentName: (id) => agents.list().find((agent) => agent.id === id)?.name ?? (id === TEXT_AGENT.id ? TEXT_AGENT.name : "One of your agents"),
     helper: () => helpers.current(),
     phone: () => phone?.status() ?? null,
+    ...(connectionsUrl !== undefined && { connectionsUrl, ...(isShopLasting && { lastingConnectUrl: connectionsUrl }) }),
     store: files.texts,
   });
   texts = shopper;

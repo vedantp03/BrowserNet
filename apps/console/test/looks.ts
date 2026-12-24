@@ -54,8 +54,8 @@ export async function looksWrong(page: Page): Promise<string[]> {
   const isDark = await page.evaluate(() => matchMedia("(prefers-color-scheme: dark)").matches);
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
-    // Buttons fade from one color to the other. One that is replaced meanwhile rejects.
-    await page.evaluate(async () => void (await Promise.allSettled(document.getAnimations().map(({ finished }) => finished))));
+    // Buttons fade from one color to the other. One that is replaced meanwhile rejects, and one that gets hidden never ends.
+    await page.evaluate(async () => void (await Promise.race([Promise.allSettled(document.getAnimations().map(({ finished }) => finished)), new Promise((resolve) => setTimeout(resolve, 2_000))])));
     found.push(...(await lowContrast(page)).map((text) => `${colorScheme}: ${text}`));
   }
   await page.emulateMedia({ colorScheme: isDark ? "dark" : "light" });

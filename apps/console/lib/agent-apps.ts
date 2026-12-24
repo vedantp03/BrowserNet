@@ -22,10 +22,41 @@ const NAME = "browsernet";
 
 const base64 = (value: unknown): string => Buffer.from(JSON.stringify(value), "utf8").toString("base64");
 
+/** Whether apps that run on somebody else's servers can reach this BrowserNet. */
+export const isOnInternet = (mcpUrl: string): boolean => mcpUrl.startsWith("https://");
+
+const elsewhere = (mcpUrl: string, signIn: string): AgentApp[] => [
+  {
+    id: "claude",
+    name: "Claude",
+    hint: "On the web, your computer and your phone",
+    steps: [
+      { text: "Open Claude’s connectors in your browser. Choose Add, then “Add custom connector”. A free account can have one of these. On a Team or Enterprise plan, an owner of it has to add BrowserNet first.", link: { href: "https://claude.ai/customize/connectors", label: "Open Claude" } },
+      { text: "Give it this address, and the name BrowserNet if it asks for one. Then choose Continue:", copy: mcpUrl },
+      { text: "Leave what Claude has detected as it is, and choose Add. If it then shows Connect, choose that too." },
+      { text: signIn },
+      { text: "In a chat, choose the plus sign, then Connectors, and turn BrowserNet on." },
+    ],
+  },
+  {
+    id: "chatgpt",
+    name: "ChatGPT",
+    hint: "On the web",
+    steps: [
+      { text: "Open ChatGPT’s plugins in your browser. Choose the plus sign, then “Add custom MCP server”.", link: { href: "https://chatgpt.com/plugins", label: "Open ChatGPT" } },
+      { text: "Name it BrowserNet, and write what it is for, such as: Shops for me. Give it this address as the server URL:", copy: mcpUrl },
+      { text: "Choose OAuth to sign in, tick “I understand and want to continue”, and choose “Create as a plugin”. Then install it." },
+      { text: signIn },
+      { text: "Start a new chat, type @ and choose BrowserNet." },
+    ],
+  },
+];
+
 /** How each app is connected, in the words and commands of its own documentation. */
 export function agentApps({ mcpUrl, stdio }: Pick<AppInfo, "mcpUrl" | "stdio">): AgentApp[] {
   const signIn = "Your browser opens a BrowserNet page. Choose Connect there.";
   const apps: AgentApp[] = [
+    ...(isOnInternet(mcpUrl) ? elsewhere(mcpUrl, signIn) : []),
     {
       id: "claude-code",
       name: "Claude Code",
@@ -82,7 +113,7 @@ export function agentApps({ mcpUrl, stdio }: Pick<AppInfo, "mcpUrl" | "stdio">):
       hint: "Anything that supports MCP",
       steps: [
         { text: "Give the app this address, and choose “Streamable HTTP” if it asks for a type:", copy: mcpUrl },
-        { text: `If the app can sign in, it opens your browser. ${signIn}` },
+        { text: "If the app can sign in, it opens a BrowserNet page in your browser. Choose Connect there." },
         { text: "If it cannot, make a key and send it as a bearer token." },
       ],
       key: "bearer",

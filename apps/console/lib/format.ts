@@ -1,14 +1,47 @@
-/** The console runs on the owner's machine, so the server's time zone is the owner's. */
-const DAY_TIME = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const DAY = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric" });
-const CLOCK = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit" });
+/** Where a browser says which time zone it is in. */
+export const ZONE_COOKIE = "browsernet_zone";
+
+export interface Zone {
+  name: string;
+  /** Nobody has said it yet, so the times have to say which one they are in. */
+  isGuess: boolean;
+}
+
+/** The server's own time zone stands in. That is right for a console on the owner's computer, and only a guess on the internet. */
+export function zoneFrom(cookie: string | undefined, isElsewhere: boolean): Zone {
+  try {
+    if (cookie !== undefined) {
+      new Intl.DateTimeFormat("en-US", { timeZone: cookie });
+      return { name: cookie, isGuess: false };
+    }
+  } catch {
+    // Not a time zone that is known here.
+  }
+  return { name: Intl.DateTimeFormat().resolvedOptions().timeZone, isGuess: isElsewhere };
+}
+
+/** Writes times the way they are on the clock of the person who reads them. */
+export interface Times {
+  dayTime(iso: string): string;
+  day(iso: string): string;
+  clock(iso: string): string;
+}
 
 /** ICU puts a narrow no-break space before AM and PM, and browsers and Node do not agree on it. */
 const plainSpaces = (text: string) => text.replace(/[\u202f\u00a0]/g, " ");
 
-export const formatDayTime = (iso: string) => plainSpaces(DAY_TIME.format(new Date(iso)));
-export const formatDay = (iso: string) => plainSpaces(DAY.format(new Date(iso)));
-export const formatClock = (iso: string) => plainSpaces(CLOCK.format(new Date(iso)));
+export function timesIn({ name, isGuess }: Zone): Times {
+  const writer = (options: Intl.DateTimeFormatOptions) => {
+    const format = new Intl.DateTimeFormat("en-US", { timeZone: name, ...options });
+    return (iso: string): string => plainSpaces(format.format(new Date(iso)));
+  };
+  const zone = isGuess ? ({ timeZoneName: "short" } as const) : {};
+  return {
+    dayTime: writer({ month: "short", day: "numeric", hour: "numeric", minute: "2-digit", ...zone }),
+    day: writer({ weekday: "long", month: "long", day: "numeric" }),
+    clock: writer({ hour: "numeric", minute: "2-digit", second: "2-digit", ...zone }),
+  };
+}
 
 /** "9:41", or "1:02:05" from an hour up. Rounds down, so it never promises time that is not there. */
 export function formatCountdown(ms: number): string {

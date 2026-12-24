@@ -10,7 +10,7 @@ describe("a new account", () => {
     const { photon, call } = world;
     const invitation = await world.invite();
     const asked = await world.ask("(415) 555-0111", ` ${invitation.toUpperCase()} `);
-    expect(asked).toMatchObject({ state: "text_first", isNew: true, phone: "the number ending in 0111", toText: { number: LINE_NUMBER, text: "Hi BrowserNet, this is my phone." }, problem: null });
+    expect(asked).toMatchObject({ state: "text_first", isNew: true, phone: "+1 ... 0111", toText: { number: LINE_NUMBER, text: "Hi BrowserNet, this is my phone." }, problem: null });
     // Nothing is sent to a phone that has not written first.
     expect(photon.texts).toEqual([]);
 
@@ -22,7 +22,7 @@ describe("a new account", () => {
     const { status, body } = await world.enter(asked.id, `${code.slice(0, 4)} ${code.slice(4)}`);
     expect({ status, body }).toEqual({ status: 200, body: { session: expect.stringMatching(/^bn_session_/), isNew: true } });
     const { session } = body as { session: string };
-    expect(await world.account(session)).toMatchObject({ phone: "the number ending in 0111", underWay: 0, sessions: [{ browser: "Test browser", isThis: true }] });
+    expect(await world.account(session)).toMatchObject({ phone: "+1 ... 0111", underWay: 0, sessions: [{ browser: "Test browser", isThis: true }] });
 
     await until(() => expect(photon.textsTo(ANN).at(-1)).toMatch(/^Welcome to BrowserNet\. Your phone is connected/));
     // The conversation begins with the welcome. The code is nowhere in it.
@@ -444,8 +444,8 @@ describe("signing in again", () => {
     await world.sessionFrom(mine.id, first ?? "");
   });
 
-  it("still does not say who has an account after thousands of other numbers", async () => {
-    const world = await openWorld();
+  it("still does not say who has an account after more numbers than it can count", async () => {
+    const world = await openWorld({ maxCounted: 500 });
     await world.signUp(ANN);
     world.time.ahead += 25 * 60 * 60_000;
     const before = world.photon.textsTo(ANN).length;
@@ -455,12 +455,12 @@ describe("signing in again", () => {
       return state;
     };
     expect([await askOften(ANN), await askOften(BEN)]).toEqual(["ask_by_text", "ask_by_text"]);
-    for (let asked = 0; asked < 10_000; asked += 100) await Promise.all(Array.from({ length: 100 }, (_, index) => world.ask(`+1212${2_000_000 + asked + index}`)));
+    for (let asked = 0; asked < 500; asked += 100) await Promise.all(Array.from({ length: 100 }, (_, index) => world.ask(`+1212${2_000_000 + asked + index}`)));
     expect([(await world.ask(ANN)).state, (await world.ask(BEN)).state]).toEqual(["code_sent", "code_sent"]);
     // The page forgets, and the phone still gets no more than its five.
     await world.getsAnswer(ANN);
     expect(world.photon.textsTo(ANN).slice(before).filter((text) => codeIn(text) !== "no code")).toHaveLength(5);
-  }, 60_000);
+  });
 
   it("keeps answering the phone when the database fails while its place is renewed", async () => {
     const { database, faults } = faulty(await openPglite());

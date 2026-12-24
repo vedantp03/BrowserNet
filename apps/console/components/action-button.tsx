@@ -1,7 +1,7 @@
 "use client";
 
-import { useActionState } from "react";
 import type { ActionResult } from "../lib/connections.ts";
+import { useAnswer } from "./use-answer.ts";
 import { useIsReady } from "./use-is-ready.ts";
 
 interface Props {
@@ -19,7 +19,7 @@ interface Props {
 
 /** A button that does one thing on the server, and says why when it could not. */
 export function ActionButton({ action, children, busy, primary = false, fields = {}, label, confirm }: Props) {
-  const [result, run, pending] = useActionState(action, null);
+  const [result, run, pending] = useAnswer(action);
   const isReady = useIsReady();
   return (
     <form
@@ -35,6 +35,11 @@ export function ActionButton({ action, children, busy, primary = false, fields =
       <button type="submit" className={primary ? "button button-primary" : "button"} disabled={pending || (confirm !== undefined && !isReady)} {...(label !== undefined && { "aria-label": label })}>
         {pending ? busy : children}
       </button>
+      {confirm !== undefined && (
+        <noscript>
+          <p className="note">This button needs JavaScript, because it asks you once more before it does anything.</p>
+        </noscript>
+      )}
       <div role="alert">{result?.kind === "refused" && <p className="callout">{result.message}</p>}</div>
     </form>
   );

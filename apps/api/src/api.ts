@@ -30,7 +30,7 @@ import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest }
 import { agentRoutes, resourceMetadataUrl } from "./agent-routes.ts";
 import { accountRoutes, type Accounts } from "./account-routes.ts";
 import { ApiError, describeUnexpected, toApiError } from "./errors.ts";
-import { hasRepeatedHeader, isLocalHost, originOf, portOf } from "./origin.ts";
+import { hasRepeatedHeader, originOf, portOf } from "./origin.ts";
 import {
   AgentListSchema,
   AgentParamsSchema,
@@ -61,6 +61,8 @@ declare module "fastify" {
   }
   interface FastifyRequest {
     caller: Caller | null;
+    /** This server's address as the client wrote it. Only for requests that name this server. */
+    ownOrigin: string;
   }
 }
 
@@ -71,6 +73,8 @@ export interface ApiOptions {
   /** Null when there is one owner, who has a token instead of an account. */
   accounts: Accounts | null;
   info: Pick<AppInfo, "mode" | "limits" | "canTextPhones"> & { stdio: Omit<NonNullable<AppInfo["stdio"]>, "env"> | null };
+  /** Where people and agents find it when it is on the internet. */
+  publicUrl?: string | undefined;
   /** Receives unexpected errors with their ID. Defaults to stderr. */
   log?: (line: string) => void;
 }
@@ -105,7 +109,7 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export function createApi(options: ApiOptions): FastifyInstance {
-  const { identify, signIn, accounts, info } = options;
+  const { identify, signIn, accounts, info, publicUrl = null } = options;
   const log = options.log ?? ((line: string) => void process.stderr.write(`${line}\n`));
   const closing = new AbortController();
 
@@ -115,7 +119,7 @@ export function createApi(options: ApiOptions): FastifyInstance {
       if (known.status === 401) {
         // An agent app that finds this address starts the sign-in on its own.
         const forAgents = request.routeOptions.url === "/mcp";
-        reply.header("www-authenticate", forAgents ? `Bearer resource_metadata="${resourceMetadataUrl(originOf(request))}", scope="${SCOPE}"` : "Bearer");
+        reply.header("www-authenticate", forAgents ? `Bearer resource_metadata="${resourceMetadataUrl(request.ownOrigin)}", scope="${SCOPE}"` : "Bearer");
       }
       return reply.code(known.status).send({ error: { code: known.code, message: known.message } });
     }
@@ -147,6 +151,7 @@ export function createApi(options: ApiOptions): FastifyInstance {
   });
 
   app.decorateRequest("caller", null);
+  app.decorateRequest("ownOrigin", "");
   app.setErrorHandler(sendError);
   app.setNotFoundHandler(() => {
     throw new ApiError(404, "NOT_FOUND", "There is nothing at this address");
@@ -159,7 +164,9 @@ export function createApi(options: ApiOptions): FastifyInstance {
   app.addHook("onRequest", async (request, reply) => {
     reply.header("cache-control", "no-store");
     reply.header("x-content-type-options", "nosniff");
-    if (!isLocalHost(request)) throw new ApiError(421, "MISDIRECTED_REQUEST", "The Host header does not name this server");
+    const origin = originOf(request, publicUrl);
+    if (origin === null) throw new ApiError(421, "MISDIRECTED_REQUEST", "The Host header does not name this server");
+    request.ownOrigin = origin;
     if (closing.signal.aborted) throw new ApiError(503, "SHUTTING_DOWN", "BrowserNet is shutting down");
 
     // Unknown addresses have no access rule and need a credential too.
@@ -209,7 +216,7 @@ export function createApi(options: ApiOptions): FastifyInstance {
     }
   }
 
-  void app.register(agentRoutes, { signIn });
+  void app.register(agentRoutes, { signIn, isOnInternet: publicUrl !== null });
   if (accounts !== null) void app.register(accountRoutes, { accounts });
 
   app.get("/healthz", { config: { access: "public" } }, async () => ({ ok: true }));
@@ -326,7 +333,7 @@ export function createApi(options: ApiOptions): FastifyInstance {
     return AppInfoSchema.parse({
       mode,
       limits,
-      mcpUrl: new URL("/mcp", `http://localhost:${port}`).href,
+      mcpUrl: new URL("/mcp", publicUrl ?? `http://localhost:${port}`).href,
       stdio: stdio && { ...stdio, env: { BROWSERNET_API_URL: new URL(`http://127.0.0.1:${port}`).origin } },
       // Only the practice shop does without one, and nobody has an account there.
       hasStoreAccount: space === null || space.storeAccount !== null,

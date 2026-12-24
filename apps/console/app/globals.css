@@ -715,12 +715,21 @@ dd > .only-touch:first-child + .only-mouse {
 
 .setups summary {
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   column-gap: 1rem;
   padding: 0.875rem var(--gutter);
   list-style: none;
   cursor: pointer;
+}
+
+/* A hint that has no room beside the name goes below it, and not below the arrow. */
+.setup-name {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 1rem;
+  min-width: 0;
 }
 
 .setups summary::-webkit-details-marker {

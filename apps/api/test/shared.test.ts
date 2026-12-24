@@ -6,6 +6,7 @@ import { z } from "zod";
 import { ADDRESS, KEY, STORE, VARIANT } from "../../../packages/shop/test/fake-shop.ts";
 import { newVaultKey } from "../src/vault.ts";
 import { faulty } from "./faulty-database.ts";
+import { rawRequest } from "./helpers.ts";
 import { ANN, BEN, CAT, gate, openWorld, until } from "./shared-world.ts";
 
 type World = Awaited<ReturnType<typeof openWorld>>;
@@ -127,7 +128,7 @@ describe("two people on one BrowserNet", () => {
     const { returnTo } = z.object({ returnTo: z.string() }).parse((await world.call(ann, "POST", `/v1/connect-requests/${app.requestId}/approve`, { name: "Claude" })).body);
     expect((await world.call(ben, "POST", `/v1/connect-requests/${app.requestId}/approve`, { name: "Claude" })).status).toBe(404);
     const { body: tokens } = await app.exchange(returnTo);
-    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/^Claude can shop for you now\./));
+    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/^Claude can shop for you now\.[^\n]*disconnect it on BrowserNet's Connections page\.$/));
     expect(world.photon.textsTo(BEN).join()).not.toContain("Claude");
     expect((await world.call(ann, "GET", "/v1/agents")).body).toMatchObject([{ name: "Claude", disconnectedAt: null }]);
     expect((await world.call(ben, "GET", "/v1/agents")).body).toEqual([]);
@@ -201,7 +202,7 @@ describe("two people on one BrowserNet", () => {
 
     // What is broken must not keep anybody from leaving.
     expect((await world.call(ann, "GET", "/v1/app")).status).toBe(200);
-    expect(await world.account(ann)).toMatchObject({ phone: "the number ending in 0111", underWay: null });
+    expect(await world.account(ann)).toMatchObject({ phone: "+1 ... 0111", underWay: null });
     expect((await world.call(ann, "POST", "/v1/account/sign-out-elsewhere", {})).status).toBe(200);
     expect((await world.call(ann, "POST", "/v1/account/delete", {})).status).toBe(200);
     expect((await world.call(ann, "GET", "/v1/account")).status).toBe(401);
@@ -272,7 +273,7 @@ describe("what is in the database", () => {
     await world.running().close();
     await expect(world.restart({ key: new Secret(newVaultKey()) })).rejects.toThrow("cannot be opened with this secret key");
     await world.restart();
-    expect((await world.account(session)).phone).toBe("the number ending in 0111");
+    expect((await world.account(session)).phone).toBe("+1 ... 0111");
   });
 });
 
@@ -364,10 +365,62 @@ describe("deleting an account", () => {
     await world.getsAnswer(ANN);
     // Whatever clears up places must not take hers.
     await world.ask(CAT);
-    expect((await world.account(ann)).phone).toBe("the number ending in 0111");
+    expect((await world.account(ann)).phone).toBe("+1 ... 0111");
     await world.getsAnswer(ANN);
     expect(world.photon.seats.map(({ handle }) => handle)).toEqual([ANN]);
     expect((await world.call(ann, "POST", "/v1/account/delete", {})).status).toBe(200);
     expect(world.photon.seats).toEqual([]);
+  });
+});
+
+describe("a BrowserNet on the internet", () => {
+  const PUBLIC = "https://browsernet.example";
+
+  it("names its public address to people and agents, and lets an app in from there", async () => {
+    const world = await openWorld({ publicUrl: PUBLIC });
+    const port = Number(new URL(world.running().apiUrl).port);
+    const from = (path: string, { headers = {}, method, body }: { headers?: Record<string, string>; method?: string; body?: string } = {}) => rawRequest(port, path, { host: "browsernet.example", ...headers }, method, body);
+
+    const session = await world.signUp(ANN);
+    // Phones fill in a code only on the page that it names.
+    await world.signIn(ANN);
+    expect(world.photon.textsTo(ANN).filter((text) => /^\d{8} is your/.test(text))).toEqual([expect.stringMatching(/\n\n@browsernet\.example #\d{8}$/), expect.stringMatching(/\n\n@browsernet\.example #\d{8}$/)]);
+    expect((await world.call(session, "GET", "/v1/app")).body).toMatchObject({ mcpUrl: `${PUBLIC}/mcp`, stdio: null });
+
+    const refused = await from("/mcp", { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
+    expect([refused.status, refused.headers["www-authenticate"]]).toEqual([401, `Bearer resource_metadata="${PUBLIC}/.well-known/oauth-protected-resource/mcp", scope="purchases"`]);
+    expect(JSON.parse((await from("/.well-known/oauth-protected-resource/mcp")).body)).toMatchObject({ resource: `${PUBLIC}/mcp`, authorization_servers: [PUBLIC] });
+    const metadata = JSON.parse((await from("/.well-known/oauth-authorization-server")).body) as Record<string, unknown>;
+    expect(metadata).toMatchObject({ issuer: PUBLIC, authorization_endpoint: `${PUBLIC}/oauth/authorize`, token_endpoint: `${PUBLIC}/oauth/token` });
+
+    // As the Claude app does it, whose servers get the answer.
+    const returnTo = "https://claude.ai/api/mcp/auth_callback";
+    const json = { "content-type": "application/json" };
+    const client = z.object({ client_id: z.string() }).parse(JSON.parse((await from("/oauth/register", { method: "POST", headers: json, body: JSON.stringify({ client_name: "Claude", redirect_uris: [returnTo] }) })).body)).client_id;
+    const verifier = randomBytes(32).toString("base64url");
+    const query = (resource: string) => new URLSearchParams({ response_type: "code", client_id: client, redirect_uri: returnTo, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "s", resource });
+    const page = (await from(`/oauth/authorize?${query(`${PUBLIC}/mcp`).toString()}`)).headers.location ?? "";
+    expect(page).toMatch(/^https:\/\/browsernet\.example\/connect\/[\w-]+$/);
+    expect((await from(`/oauth/authorize?${query("http://localhost/mcp").toString()}`)).status).toBe(400);
+
+    // Other addresses that apps try first.
+    for (const path of ["/.well-known/openid-configuration", "/.well-known/oauth-authorization-server/mcp"]) expect((await from(path)).status, path).toBe(404);
+
+    const answered = z.object({ returnTo: z.string() }).parse((await world.call(session, "POST", `/v1/connect-requests/${page.split("/").at(-1)}/approve`, { name: "Claude" })).body);
+    const back = new URL(answered.returnTo);
+    expect([back.origin, back.searchParams.get("iss")]).toEqual(["https://claude.ai", PUBLIC]);
+    const form = new URLSearchParams({ grant_type: "authorization_code", client_id: client, code: back.searchParams.get("code") ?? "", redirect_uri: returnTo, code_verifier: verifier, resource: `${PUBLIC}/mcp` });
+    const tokens = z.object({ access_token: z.string() }).parse(JSON.parse((await from("/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: form.toString() })).body));
+    // A phone can open this one.
+    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/^Claude can shop for you now\.[^\n]*disconnect it on this page:\nhttps:\/\/browsernet\.example\/connections$/));
+    const list = (headers: Record<string, string>) => from("/mcp", { method: "POST", headers: { ...json, accept: "application/json, text/event-stream", authorization: `Bearer ${tokens.access_token}`, ...headers }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) });
+    const listed = await list({});
+    expect(JSON.parse(listed.body)).toMatchObject({ result: { tools: expect.arrayContaining([expect.objectContaining({ name: "request_purchase" })]) } });
+
+    // The apps' own servers may say where they come from. Other websites still have no business here.
+    expect((await list({ origin: "https://claude.ai" })).status).toBe(200);
+    for (const origin of ["https://evil.test", "https://claude.ai.evil.test", "http://claude.ai", "null"]) expect((await list({ origin })).status, origin).toBe(403);
+
+    for (const host of ["browsernet.example.evil.test", "browsernet.example:8443", "evil.test"]) expect((await from("/healthz", { headers: { host } })).status, host).toBe(421);
   });
 });

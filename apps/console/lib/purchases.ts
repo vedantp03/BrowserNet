@@ -1,7 +1,7 @@
 import { type AccountInfo, type AgentConnection, type Caution, formatMoney, isPlayMoney, isSettled, type PhoneSignIn, PURCHASE_STATES, type Purchase, type PurchaseState, sha256Canonical, type StoreAccountStatus, type TextConversation } from "@browsernet/contracts";
 import type { Audit } from "./api.ts";
 import { FAILURE_COPY, HANDOFF_COPY, STATE_COPY, stateSentence } from "./copy.ts";
-import { formatDayTime } from "./format.ts";
+import type { Times } from "./format.ts";
 import { plainText } from "./text.ts";
 
 /** A handed-off purchase is still open for the owner, although BrowserNet has stopped working on it. */
@@ -116,7 +116,7 @@ export interface CautionCopy {
   purchaseId: string | null;
 }
 
-export function cautionCopy(caution: Caution, merchantName: string, isPlay = false): CautionCopy {
+export function cautionCopy(caution: Caution, merchantName: string, dayTime: Times["dayTime"], isPlay = false): CautionCopy {
   if (caution.code === "MERCHANT_ASKS_MORE") {
     return { text: `${plainText(merchantName, 120)} may ask you something on the payment page, such as a delivery date. The total there can still change, so look at it again.`, purchaseId: null };
   }
@@ -126,7 +126,7 @@ export function cautionCopy(caution: Caution, merchantName: string, isPlay = fal
   }
   if (caution.code === "PLAY_MONEY") return { text: "This is play money. The store, the item and the price are real, but nothing is really bought when you approve.", purchaseId: null };
   if (caution.code === "SECONDHAND") return { text: `${plainText(merchantName, 120)} sells this item as used.`, purchaseId: null };
-  const when = formatDayTime(caution.at);
+  const when = dayTime(caution.at);
   switch (caution.state) {
     case "confirmed":
       if (isPlay) return { text: `You already tried this item with play money. That purchase was requested on ${when}.`, purchaseId: caution.purchaseId };

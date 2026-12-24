@@ -120,6 +120,7 @@ describe("real stores", () => {
 
     const [bought] = z.array(PurchaseSchema).parse((await call("owner", "GET", "/v1/purchases")).body);
     expect(bought).toMatchObject({ state: "confirmed", handoff: null, order: { id: expect.stringMatching(/^PLAY-MONEY-/), total: 1_821 } });
+    expect((await call("owner", "GET", `/v1/purchases/${bought?.id}/receipt`)).body).toMatchObject({ isPlayMoney: true, card: null });
     // The checkout's key would open the real payment page.
     expect(JSON.stringify([bought, await texts(), (await call("owner", "GET", `/v1/purchases/${bought?.id}/audit`)).body])).not.toContain(KEY);
     expect(shop.received.map(({ tool }) => tool)).not.toContain("complete_checkout");

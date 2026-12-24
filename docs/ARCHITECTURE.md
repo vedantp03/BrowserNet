@@ -16,7 +16,7 @@ It runs in one of three modes, which never share a database.
 
 Each of these serves the one owner whose computer it runs on.
 `npm run accounts` serves many people instead, so far with play money, and also has a database of its own.
-[Accounts](#accounts) says what is different then.
+[Accounts](#accounts) says what is different then, and [On the internet](#on-the-internet) what is added when others can reach it.
 
 ```
 agent ──MCP / HTTP──▶ apps/api ──▶ packages/core ──▶ packages/shop ─▶ Shop ─▶ real stores     (owner pays)
@@ -98,6 +98,7 @@ createPurchaseService(deps: {
 openPgliteStore(options?: { dataDir?: string }): Promise<Store>      // in memory without dataDir
 openPostgresStore(options: { connectionString: string }): Promise<Store>
 openPglite(options?: { dataDir?: string }): Promise<Database>; openPostgres(options: { connectionString: string }): Database
+openPostgresAlone(options: { connectionString: string; ... }): Promise<{ database: Database; lost: Promise<void> }>  // for one program at a time
 inArea(database: Database, area: string): Database                   // finds only the tables of one Postgres schema
 openStore(database: Database): Promise<Store>
 // OwnerPolicy = { perPurchaseCap: number; dailyCap: number; currency: string; allowedMerchants: string[];
@@ -152,7 +153,7 @@ runEval(options): Promise<EvalReport>
 ```
 
 Default ports: API 4100, console 4200, sandbox shop 4300, sandbox payment origin 4301, sandbox rogue origin 4302.
-Everything binds to `127.0.0.1`.
+Everything binds to `127.0.0.1`, except for the entrance of a BrowserNet [on the internet](#on-the-internet), on port 8080.
 
 The API and the console are addressed as `localhost`, by agents, browsers and Shop's redirect.
 Many programs try `[::1]` first for that name, so `listenOnLocalhost` holds that address too and passes connections on to `127.0.0.1`.
@@ -264,7 +265,10 @@ There are two ways to sign in:
 - With the public client ID that Shop offers for prototypes, it uses the device flow.
   The page works on any device, and the owner signs in again after an hour, because there is nothing to renew it with.
   This is for a BrowserNet without a registration, and for every link that goes to the owner's phone: a page that leads back to `localhost` cannot be finished there, and Shop refuses the device flow to a registration (`unauthorized_client`, tried in December 2026).
-  Once the console has a public address, the first way works on the phone too.
+  Once the console has a public address, the first way works on the phone too, on the Connections page.
+  Links in texts stay with the device flow, because they open without a sign-in at BrowserNet.
+  With the first way, somebody could then send their own link to somebody else and get that person's Shop account connected to theirs.
+  An owner whose connection from a text has ended is told the address of that page.
 
 The registration's secret comes from `.env` or the environment, goes only to Shop's token and revoke addresses, and is kept from the console's process.
 
@@ -482,7 +486,7 @@ Whoever has the phone can approve purchases by text anyway.
 - Things that change one phone's account happen one after the other, and nobody waits for somebody else's phone.
 - When the database's answer to a change gets lost, BrowserNet looks at what is there before it goes on.
 - The forms also work before the page's scripts have loaded.
-  Whatever a script has to ask first, such as whether to delete the account, waits for it.
+  Whatever needs a script waits for it, such as the question whether to delete the account, or the way back to an app that was connected.
 - Whoever runs BrowserNet makes invitations with `npm run invite`.
   Its token comes from the key, and can do nothing else.
 
@@ -510,6 +514,80 @@ Then the space is closed, its schema dropped with the audit log, the sessions an
 The place goes on the list of places to give back in the same transaction, so it is tried again later when Photon does not answer.
 When the database does not go along, everything stays as it was and the space opens again.
 Orders at stores stay as they are, and so do the copies that Photon and the Messages app have.
+Backups from before hold the account until they are deleted, which is after about a month.
+
+## On the internet
+
+With `BROWSERNET_PUBLIC_URL`, a BrowserNet with accounts can be reached from outside.
+Something in front of it does the HTTPS and passes everything on to one port.
+`fly.toml` and the `Dockerfile` do this for Fly.io, where `fly-client-ip` says who the visitor is.
+
+### The entrance
+
+`apps/api/src/gate.ts` is the only thing that listens on an outside address.
+The API and the console stay on `127.0.0.1`, and their own checks of host, origin and credentials all still apply.
+
+- `/mcp`, `/oauth/*` and `/.well-known/*` go to the API, and everything else to the console.
+  `/v1` has no way in, so nobody outside can make an invitation or try the owner's part of the API.
+- Only requests for the public host name are passed on.
+  `/healthz` answers under any name, because whatever watches over the server uses its own, and it only says whether both parts are up.
+- Each address has one spelling, and others are refused.
+  Otherwise `/oauth/%61uthorize` would get around the limit for `/oauth/authorize`.
+- What visitors claim about how they came, such as `x-forwarded-for`, is dropped, and so are the headers that Next's own parts send each other.
+- A request has at most 128 KB and is read in full first, so a slow visitor keeps nothing inside waiting.
+- Each visitor has limits, which are in `LIMITS`, with lower ones for signing in, for other forms and for connecting apps.
+  They are far above what a household needs, because a whole campus can share one address.
+  Visitors with IPv6 are counted by their network, because each of them has a great many addresses.
+  They only keep one visitor from using up what everybody shares.
+- All of them together have a limit for each day, `BROWSERNET_MAX_DAILY_MB`, because whoever runs BrowserNet pays for what strangers load.
+  Once it is used up, everything but `/healthz` is refused until midnight UTC, and BrowserNet says so in its log.
+- An agent whose key was good before is counted by whose it is instead, together with that person's other agents.
+  Renewing a sign-in has a limit of its own, so that nobody else at the same address can use it up.
+  The servers of Claude and ChatGPT speak for all of their users from a few addresses.
+  What protects a phone and its code is under [Signing in](#signing-in), and holds for all visitors together.
+- Browsers are told to use HTTPS only, and cookies are `Secure`.
+- `/mcp` refuses requests that come from another website's pages.
+  The origins of Claude and ChatGPT are let in, because their servers may name them.
+
+Whoever sets `BROWSERNET_VISITOR_HEADER` has to know that visitors cannot set that header themselves.
+Without it, visitors are told apart by the address that they connect from, which behind a server in front is always the same one.
+
+### One at a time
+
+BrowserNet keeps in memory what it is doing, so two of them on one database would pay twice and answer the same text twice.
+`openPostgresAlone` holds an advisory lock of Postgres on a connection of its own.
+
+- Postgres frees the lock when that connection ends, however the program ended.
+- A new BrowserNet waits for the lock for up to 90 seconds, so a new version takes over once the old one has stopped.
+- Whoever gets the lock also takes the next number in `browsernet_lock.turns`, after waiting for the transactions of the one before.
+  Every transaction starts by looking whether its number is still the current one, and is refused when it is not.
+  So a BrowserNet that has lost the lock cannot change anything any more, even if it has not noticed yet.
+- When the connection is cut, statements wait for up to 10 seconds while it takes the lock again.
+  It only goes on when nobody else had a turn in between, and stops with an error otherwise.
+- Transactions ask for `READ COMMITTED` themselves.
+  Under a stricter default they would see the turns as they were when they began.
+- It needs the direct address of the database.
+  A pooler shares connections out, and the lock with them.
+
+### Backups
+
+- Once a day `pg_dump` writes out BrowserNet's own schemas, which are encrypted with BrowserNet's key and put into storage that speaks Amazon's S3 protocol.
+  Backups hold what everybody bought, and the storage belongs to somebody else.
+- Each backup is bound to its name, so an old one cannot be passed off as a new one.
+- They are deleted after 30 days, but the newest 7 always stay.
+- Only the tools of Postgres itself are used, so a dump can also be read without BrowserNet, once it is decrypted.
+- A backup is only restored into a database that has no BrowserNet in it, and when that fails, what is there by then is removed again.
+  It takes many small transactions, because one for everything would need more locks than a server has.
+- A restored BrowserNet only reads texts that come from its start on.
+  It would otherwise do a second time what was asked for after the backup.
+- A backup holds nothing that the host has added to its databases, because only the host could restore that.
+- One that fails is reported and tried again an hour later.
+
+### Times
+
+The server's own time zone means nothing to the people who use it.
+The browser says its zone in the cookie `browsernet_zone`, and the server writes all times in that one.
+Until it knows the zone, it writes them in UTC and says so.
 
 ## UCP route
 
@@ -674,6 +752,7 @@ An agent app needs nothing but the address of `/mcp`.
    The agent's other sign-ins carry on.
 
 Return addresses must be HTTPS, a port on this computer, or the scheme of an app.
+A request at `/oauth/authorize` that is not in order ends on a plain page, and sends nobody anywhere.
 Tokens and keys are kept as hashes, in `agents.json` or in the person's space.
 Disconnecting an agent works from its next request on.
 Requests to `/mcp` that a foreign website caused are refused by their `Origin`.
@@ -682,6 +761,7 @@ Requests to `/mcp` that a foreign website caused are refused by their `Origin`.
 
 Next.js on port 4200, started by `npm start`.
 The owner token stays on the server: server components and server actions call the API, and the browser never sees it.
+When the answer to a button gets lost, the page says that it does not know what happened, and never that nothing did.
 
 Every page asks for a name and a password, through the browser's own prompt.
 The password is derived from the owner token, so there is no second secret to keep.
@@ -696,6 +776,7 @@ It passes on the session from the browser's cookie, and the API decides what tha
 `proxy.ts` sends browsers without a session to `/sign-in`, which leads back to the page that was asked for.
 Signing in and out, and deleting an account, are server actions, so another website cannot cause them.
 No page is kept in a cache, because each belongs to one person.
+On the internet, it answers for the public host name instead of `localhost`, and offers the apps that run on somebody else's servers too.
 
 - Purchases: ready to pay, needing approval, active, then finished.
 - One purchase: the quote with the store's own details, approve and decline, what is missing in the owner's account, the store's payment page, timeline, receipt or failure.

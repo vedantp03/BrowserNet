@@ -6,7 +6,7 @@ import { startStack } from "../src/stack.ts";
 
 const SETUP = { owner: "(415) 555-0100" };
 /** What is on the page while the owner still has to send the first text. */
-const WAITING = { state: "waiting", owner: "the number ending in 0100", number: LINE_NUMBER, problem: null };
+const WAITING = { state: "waiting", owner: "+1 ... 0100", number: LINE_NUMBER, problem: null };
 
 async function open() {
   const photon = await startFakePhoton();
@@ -78,7 +78,7 @@ it("keeps what was connected when a new try is wrong, and forgets where the old 
   await until(async () => expect((await app.conversation()).phone?.state).toBe("connected"));
   photon.full = { status: 409, code: "SHARED_LINE_CAP_EXCEEDED" };
   expect(await app.call("/v1/texts/phone", { owner: "someone@example.com" })).toMatchObject({ problem: expect.any(String) });
-  expect((await app.conversation()).phone).toMatchObject({ state: "connected", owner: "the number ending in 0100" });
+  expect((await app.conversation()).phone).toMatchObject({ state: "connected", owner: "+1 ... 0100" });
 
   // Nothing may go to the old number once there is a new one.
   photon.full = null;
@@ -87,7 +87,7 @@ it("keeps what was connected when a new try is wrong, and forgets where the old 
   expect(photon.seats.map(({ handle }) => handle)).toEqual(["someone@example.com"]);
   const before = photon.texts.length;
   photon.receive("YES", { from: OWNER_NUMBER });
-  await until(async () => expect((await app.conversation()).phone?.problem).toContain("the number ending in 0100"));
+  await until(async () => expect((await app.conversation()).phone?.problem).toContain("+1 ... 0100"));
   await app.call("/v1/texts", { text: "help" });
   await until(async () => expect((await app.conversation()).messages.at(-1)?.from).toBe("browsernet"));
   expect(photon.texts).toHaveLength(before);

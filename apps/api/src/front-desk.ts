@@ -17,7 +17,6 @@ const MAX_CODES_PER_HOUR = 5;
 const MAX_CODES_PER_DAY = 12;
 const MAX_OPEN = 1_000;
 const MAX_UNDELIVERED = 100;
-/** Phones whose requests are counted. */
 const MAX_COUNTED = 10_000;
 /** How long a request for a place may still take when this closes. Its answer names the place, and without it nobody could give that back. */
 const SEAT_GRACE_MS = 5_000;
@@ -78,6 +77,8 @@ export interface FrontDeskOptions {
   phoneOf: (person: Person) => Promise<OwnPhone>;
   /** Where the console is. */
   consoleUrl: string;
+  /** Phones whose requests are counted. Only tests change it. */
+  maxCounted?: number;
   clock?: () => number;
   report?: (context: string, error: unknown) => void;
 }
@@ -99,7 +100,7 @@ export interface FrontDesk {
 
 const defaultReport = (context: string, error: unknown): void => console.error(`[browsernet/sign-in] ${context}: ${error instanceof Error ? error.message : "unknown error"}`);
 
-export function openFrontDesk({ people, service, hub, phoneOf, consoleUrl, clock = Date.now, report = defaultReport }: FrontDeskOptions): FrontDesk {
+export function openFrontDesk({ people, service, hub, phoneOf, consoleUrl, maxCounted = MAX_COUNTED, clock = Date.now, report = defaultReport }: FrontDeskOptions): FrontDesk {
   const attempts = new Map<string, Attempt>();
   /** When browsers asked for codes, for each phone. What a page says hangs on nothing else, so that it does not give away who has an account. */
   const asked = new Map<string, number[]>();
@@ -155,7 +156,7 @@ export function openFrontDesk({ people, service, hub, phoneOf, consoleUrl, clock
   function mayAsk(owner: string): boolean {
     const isFine = isWithinLimits(asked, owner);
     const [oldest] = asked.keys();
-    if (oldest !== undefined && asked.size > MAX_COUNTED) asked.delete(oldest);
+    if (oldest !== undefined && asked.size > maxCounted) asked.delete(oldest);
     return isFine;
   }
   const maySend = (owner: string): boolean => isWithinLimits(sent, owner);

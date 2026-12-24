@@ -158,9 +158,10 @@ export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }
   /** Tokens are for this BrowserNet only, under any of the names it has. */
   function checkResource(resource: unknown, origin: string): void {
     if (resource === undefined) return;
-    const { port } = new URL(origin);
-    const known = ["localhost", "127.0.0.1"].flatMap((host) => ["", "/", "/mcp"].map((path) => `http://${host}${port === "" ? "" : `:${port}`}${path}`));
-    if (typeof resource !== "string" || !known.includes(resource)) throw new SignInError("invalid_target", "This BrowserNet is not the requested resource");
+    const { hostname, port } = new URL(origin);
+    const origins = LOOPBACK.has(hostname) ? ["localhost", "127.0.0.1"].map((host) => `http://${host}${port === "" ? "" : `:${port}`}`) : [origin];
+    const known = origins.flatMap((own) => [own, `${own}/`, `${own}/mcp`]);
+    if (typeof resource !== "string" || !known.includes(resource)) throw new SignInError("invalid_target", "This app wants to sign in to another address than the one of this BrowserNet. Remove BrowserNet from the app, and add it again with the address on the Connections page.");
   }
 
   function decide(id: string): Asked | null {
@@ -227,14 +228,10 @@ export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }
         throw new SignInError("invalid_request", "This app asked to return to an address that it did not register. BrowserNet has stopped the sign-in.");
       }
       const { state, resource } = z.object({ state: z.string().optional().catch(undefined), resource: z.unknown().optional() }).parse(query);
-      const refuse = (error: string): string => withParams(redirectUri, { error, state, iss: origin });
+      // Said here and not at the app's address. Anybody can register an app, so a link to BrowserNet could lead people to any page without asking them.
       const details = AuthorizeDetailsSchema.safeParse(query);
-      if (!details.success) return refuse(details.error.issues.some(({ path }) => path[0] === "response_type") ? "unsupported_response_type" : "invalid_request");
-      try {
-        checkResource(resource, origin);
-      } catch {
-        return refuse("invalid_target");
-      }
+      if (!details.success) throw new SignInError("invalid_request", "This app asked for a kind of sign-in that BrowserNet does not have. BrowserNet has stopped the sign-in.");
+      checkResource(resource, origin);
 
       dropExpired();
       if (requests.size >= MAX_OPEN) {

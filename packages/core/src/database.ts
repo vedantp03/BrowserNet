@@ -2,6 +2,7 @@ import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
+import { z } from "zod";
 
 export type Param = string | number | boolean | null;
 
@@ -29,11 +30,28 @@ export function pgliteDatabase(db: PGlite): Database {
   };
 }
 
-/** `answerTimeoutMs` is for a server that has gone without a word. One that is only slow ends the statement itself before that. */
-export function openPostgres({ connectionString, answerTimeoutMs = 20_000 }: { connectionString: string; answerTimeoutMs?: number }): Database {
+export interface PostgresOptions {
+  connectionString: string;
+  /** For a server that has gone without a word. One that is only slow ends the statement itself before that. */
+  answerTimeoutMs?: number;
+  connectTimeoutMs?: number;
+  /**
+   * What every transaction begins with. `check` gets the rows of the last of these statements, and ends the
+   * transaction when it throws. A statement on its own then gets a transaction too.
+   */
+  first?: { statements: string; check: (rows: unknown) => void };
+}
+
+/** Said each time, because a database can have a stricter one as its default. The turn in `alone.ts` is only seen in time with this one. */
+const BEGIN = "BEGIN ISOLATION LEVEL READ COMMITTED";
+
+/** Postgres answers several statements in one message with as many results, which the types of `pg` do not know. */
+const rowsOfLast = (results: unknown): unknown => (Array.isArray(results) ? z.object({ rows: z.unknown() }).parse(results.at(-1)).rows : undefined);
+
+export function openPostgres({ connectionString, answerTimeoutMs = 20_000, connectTimeoutMs = 10_000, first }: PostgresOptions): Database {
   const pool = new pg.Pool({
     connectionString,
-    connectionTimeoutMillis: 10_000,
+    connectionTimeoutMillis: connectTimeoutMs,
     statement_timeout: 15_000,
     idle_in_transaction_session_timeout: 15_000,
     query_timeout: answerTimeoutMs,
@@ -41,8 +59,8 @@ export function openPostgres({ connectionString, answerTimeoutMs = 20_000 }: { c
   });
   // An idle connection that drops emits "error" on the pool, and an unhandled one would end the process.
   pool.on("error", (error) => console.error(`[browsernet/core] idle Postgres connection failed: ${error.name}`));
-  return {
-    query: async (text, params = []) => (await pool.query<Record<string, unknown>>(text, params)).rows,
+  const database: Database = {
+    query: async (text, params = []) => (first === undefined ? (await pool.query<Record<string, unknown>>(text, params)).rows : database.transaction((sql) => sql.query(text, params))),
     transaction: async (work) => {
       const client = await pool.connect();
       let broken: Error | undefined;
@@ -59,7 +77,8 @@ export function openPostgres({ connectionString, answerTimeoutMs = 20_000 }: { c
         }
       };
       try {
-        await query("BEGIN");
+        if (first === undefined) await query(BEGIN);
+        else first.check(rowsOfLast(await query(`${BEGIN}; ${first.statements}`)));
         const result = await work({ query: async (text, params) => (await query(text, params)).rows });
         const commit = await query("COMMIT");
         // Postgres answers COMMIT of an aborted transaction with ROLLBACK instead of an error.
@@ -76,6 +95,7 @@ export function openPostgres({ connectionString, answerTimeoutMs = 20_000 }: { c
     },
     close: () => pool.end(),
   };
+  return database;
 }
 
 /** Goes into statements as it is, because a name cannot be a parameter. */

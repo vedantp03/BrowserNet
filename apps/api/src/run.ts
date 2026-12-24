@@ -2,26 +2,24 @@ import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Secret } from "@browsernet/contracts";
 import { CONSOLE_USER, consolePassword } from "@browsernet/contracts/console-key";
-import { openPglite, openPostgres } from "@browsernet/core";
+import { type LonelyDatabase, openPglite, openPostgresAlone, reasonOf } from "@browsernet/core";
+import { keepBackups, openBackups } from "./backups.ts";
 import { type ConsoleAccess, startConsole } from "./console-process.ts";
 import { type Credentials, loadOrCreateCredentials, loadOrCreateSharedKey } from "./credentials.ts";
+import { openGate } from "./gate.ts";
 import { type Live, type LiveOptions, startLive } from "./live.ts";
 import { requireFree } from "./loopback.ts";
+import type { Bucket } from "./object-store.ts";
 import { openInBrowser, writeConsoleOpener } from "./open-console.ts";
 import type { PhoneFiles } from "./phone.ts";
 import { createSecretFile, type SecretFile } from "./secret-file.ts";
 import { DEFAULT_API_PORT } from "./serve.ts";
 import { type SharedOptions, startShared } from "./shared.ts";
 import { type Stack, type StackOptions, startStack } from "./stack.ts";
+import { createVault } from "./vault.ts";
 
 const SHUTDOWN_LIMIT_MS = 20_000;
 const LINGER_MS = 1_000;
-
-/** Several addresses of one server fail together, and only the single errors say why. */
-const reasonOf = (error: unknown): string => {
-  if (error instanceof AggregateError && error.message === "") return reasonOf(error.errors[0]);
-  return error instanceof Error ? error.message : "unknown reason";
-};
 
 type Kept = "credentials" | "dataDir" | "agentsFile" | "textsFile" | "helperFile" | "helperHome" | "accountFile" | "phoneFiles" | "consoleUrl";
 
@@ -36,7 +34,27 @@ export interface RunOptions {
 }
 
 /** For many people, who sign in with their phones. */
-type SharedMode = { kind: "shared"; /** Where the accounts are kept. In the data directory when left out. */ databaseUrl?: string; /** Kept in the data directory when left out. */ key?: Secret } & Omit<SharedOptions, "key" | "database" | "consoleUrl">;
+type SharedMode = {
+  kind: "shared";
+  /** A Postgres database for the accounts. They are kept in the data directory when left out. */
+  databaseUrl?: string;
+  /** Kept in the data directory when left out. */
+  key?: Secret;
+  /** Where a backup of the Postgres database goes every day. */
+  bucket?: Bucket;
+  internet?: Internet;
+} & Omit<SharedOptions, "key" | "database" | "consoleUrl" | "publicUrl">;
+
+export interface Internet {
+  /** Where people and agents find it. Something in front has to do the HTTPS. */
+  url: string;
+  /** Where it listens for what comes from there. */
+  port: number;
+  /** The header in which what is in front says who the visitor is. */
+  visitorHeader: string | null;
+  /** What it may send in one day. Left out for no limit. */
+  maxDailyBytes?: number | null;
+}
 
 /** Next to the data of every mode, because people only have one way in. */
 export const SHARED_KEY_FILE = "shared-key.json";
@@ -77,19 +95,49 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
 
-  async function startForMany({ kind: _, key, databaseUrl, ...options }: SharedMode): Promise<void> {
+  /** Stops everything when a part that the rest depends on has ended by itself. */
+  function stopWhen(ended: Promise<void>, why: string): void {
+    void ended.then(() => {
+      if (stopping.signal.aborted) return;
+      console.error(why);
+      process.exitCode = 1;
+      void shutDown();
+    });
+  }
+
+  async function openAccounts(databaseUrl: string | undefined, name: string): Promise<LonelyDatabase["database"]> {
+    if (databaseUrl === undefined) return openPglite({ dataDir: file(name) });
+    const { database, lost } = await openPostgresAlone({ connectionString: databaseUrl, signal: stopping.signal, say: (line) => console.log(line) });
+    stopWhen(lost, "Another BrowserNet uses the database now, so this one stops.");
+    return database;
+  }
+
+  async function startForMany({ kind: _, key, databaseUrl, bucket, internet, ...options }: SharedMode): Promise<void> {
     const secret = key ?? new Secret((await loadOrCreateSharedKey(file(SHARED_KEY_FILE))).secretKey);
     const isPlay = options.playMoney === true;
-    const database = databaseUrl === undefined ? await openPglite({ dataDir: file(isPlay ? "shared-play-db" : "shared-db") }) : openPostgres({ connectionString: databaseUrl });
-    const shared = await startShared({ ...options, key: secret, database, ...(consolePort !== null && { consoleUrl: `http://localhost:${consolePort}` }) });
+    const database = await openAccounts(databaseUrl, isPlay ? "shared-play-db" : "shared-db");
+    const shared = await startShared({ ...options, key: secret, database, ...(internet !== undefined ? { publicUrl: internet.url } : consolePort !== null && { consoleUrl: `http://localhost:${consolePort}` }) });
     closers.push(() => shared.close());
+    if (bucket !== undefined && databaseUrl !== undefined) {
+      const keeper = keepBackups(openBackups({ bucket, vault: createVault(secret), databaseUrl }), {
+        say: (line) => console.log(line),
+        report: (what, error) => console.error(`[browsernet] could not ${what}, and will try again: ${reasonOf(error)}`),
+      });
+      closers.push(() => keeper.close());
+    } else if (internet !== undefined) console.error("[browsernet] nothing makes backups of these accounts");
     if (stopping.signal.aborted) return;
-    await openConsole({ apiUrl: shared.apiUrl, signIn: "phone" });
+    await openConsole({ apiUrl: shared.apiUrl, signIn: "phone", publicUrl: internet?.url ?? null });
+    if (stopping.signal.aborted) return;
+    if (internet !== undefined && consolePort !== null) {
+      const gate = await openGate({ publicUrl: internet.url, port: internet.port, visitorHeader: internet.visitorHeader, maxDailyBytes: internet.maxDailyBytes ?? null, apiPort: Number(new URL(shared.apiUrl).port), consolePort });
+      closers.push(() => gate.close());
+    }
     console.log(`BrowserNet is ready for many people. It works with real stores and their real prices, ${isPlay ? "but pays with play money: nothing is really bought" : "and each owner pays there"}.`);
-    if (consolePort !== null) console.log(`People sign in here: http://localhost:${consolePort}`);
-    console.log("Make an invitation for somebody new in another window: npm run invite");
-    console.log(`Agents connect to: ${shared.apiUrl}/mcp`);
-    if (consolePort !== null && openBrowser) openInBrowser(`http://localhost:${consolePort}`);
+    const address = internet?.url ?? (consolePort !== null && `http://localhost:${consolePort}`);
+    if (address !== false) console.log(`People sign in here: ${address}`);
+    console.log(`Make an invitation for somebody new ${internet === undefined ? "in another window" : "on this computer"}: npm run invite`);
+    console.log(`Agents connect to: ${internet?.url ?? shared.apiUrl}/mcp`);
+    if (address !== false && openBrowser) openInBrowser(address);
   }
 
   /** Runs the console, and stops everything when it ends. */
@@ -97,12 +145,7 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
     if (consolePort === null) return;
     const running = await startConsole({ port: consolePort, ...access, signal: stopping.signal, say: (line) => console.log(line) });
     closers.push(() => running.stop());
-    void running.ended.then(() => {
-      if (stopping.signal.aborted) return;
-      console.error("The console stopped, so BrowserNet stops too.");
-      process.exitCode = 1;
-      void shutDown();
-    });
+    stopWhen(running.ended, "The console stopped, so BrowserNet stops too.");
   }
 
   function open(mode: Exclude<RunOptions["mode"], SharedMode>, credentials: Credentials): Promise<Live | Stack> {
@@ -153,6 +196,8 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
     if (stopping.signal.aborted) return;
     console.error(`BrowserNet did not start: ${reasonOf(error)}`);
     process.exitCode = 1;
+    // What ends from here on is meant to.
+    stopping.abort();
     await Promise.allSettled(closers.splice(0).toReversed().map((close) => close()));
   }
 }

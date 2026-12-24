@@ -105,7 +105,7 @@ export function createMcpServer(options: { apiUrl: string; agentKey: string }): 
         cursor: PRODUCT_SEARCH_FIELDS.cursor.describe("next_cursor of the previous page"),
       }),
       outputSchema: ProductPageViewSchema,
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
     (args, { signal }) =>
       guarded(async () => {
@@ -131,7 +131,7 @@ export function createMcpServer(options: { apiUrl: string; agentKey: string }): 
         options: ProductLookupSchema.shape.options.describe('The wanted variant, with names and labels exactly as in choices, such as [{"name":"Size","label":"M"}]'),
       }),
       outputSchema: z.object({ notice: z.string(), product: ProductViewSchema }),
-      annotations: { readOnlyHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
     },
     (args, { signal }) =>
       guarded(async () => {
@@ -205,7 +205,7 @@ export function createMcpServer(options: { apiUrl: string; agentKey: string }): 
         limit: z.number().int().min(1).max(MAX_LISTED).default(10).describe(`How many to list, from 1 to ${MAX_LISTED}`),
       }),
       outputSchema: z.object({ purchases: z.array(PurchaseSummarySchema) }),
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
     (args, { signal }) =>
       guarded(async () => {
@@ -222,7 +222,7 @@ export function createMcpServer(options: { apiUrl: string; agentKey: string }): 
       description: "Shows where one of your purchases stands right now, what that means and what to do next.",
       inputSchema: z.strictObject({ purchase_id: PurchaseIdSchema }),
       outputSchema: purchaseOutput,
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
     (args, { signal }) => guarded(async () => purchaseResult(await api.get(args.purchase_id, signal))),
   );
@@ -238,7 +238,7 @@ export function createMcpServer(options: { apiUrl: string; agentKey: string }): 
         timeout_seconds: z.number().int().min(1).max(MAX_WAIT_SECONDS).default(MAX_WAIT_SECONDS).describe(`Longest time to wait, from 1 to ${MAX_WAIT_SECONDS} seconds`),
       }),
       outputSchema: z.object({ still_waiting: z.boolean(), purchase: PurchaseViewSchema }),
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
     (args, { signal }) =>
       guarded(async () => {
@@ -264,7 +264,7 @@ export function createMcpServer(options: { apiUrl: string; agentKey: string }): 
       description: "Returns the receipt of a purchase that the merchant confirmed. Before that there is no receipt.",
       inputSchema: z.strictObject({ purchase_id: PurchaseIdSchema }),
       outputSchema: z.object({ receipt: ReceiptViewSchema }),
-      annotations: { readOnlyHint: true, openWorldHint: false },
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
     (args, { signal }) =>
       guarded(

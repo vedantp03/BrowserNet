@@ -1,5 +1,6 @@
 import {
   isCancellable,
+  isPlayMoney,
   MerchantSchema,
   PurchaseRequestSchema,
   PurchaseStateSchema,
@@ -563,7 +564,8 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         lines: quote.lines,
         totals: quote.totals,
         currency: quote.currency,
-        card: purchase.card,
+        card: isPlayMoney(purchase) ? null : purchase.card,
+        isPlayMoney: isPlayMoney(purchase),
         approvedBy: approval.approvedBy,
         approvedAt: approval.approvedAt,
         confirmedAt: settledAt,

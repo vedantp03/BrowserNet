@@ -7,6 +7,7 @@ import { ConnectIdSchema } from "@/lib/api.ts";
 import { loadConnectRequest } from "@/lib/server.ts";
 import { HOST_LENGTH, isNewPlace } from "@/lib/sign-ins.ts";
 import { plainText } from "@/lib/text.ts";
+import { localTimes } from "@/lib/times.ts";
 
 export const metadata: Metadata = { title: "Connect an agent" };
 
@@ -34,7 +35,8 @@ export default async function ConnectPage({ params }: { params: Promise<{ id: st
   const { appName, returnsTo, local, earlier } = loaded.data;
   const app = plainText(appName, 60);
   const address = plainText(returnsTo, HOST_LENGTH);
-  const known = earlier.map((agent) => ({ id: agent.id, name: plainText(agent.name, 60), connectedAt: agent.connectedAt, disconnectedAt: agent.disconnectedAt, isNewPlace: isNewPlace({ returnsTo, local }, agent) }));
+  const { dayTime } = await localTimes();
+  const known = earlier.map((agent) => ({ id: agent.id, name: plainText(agent.name, 60), since: agent.disconnectedAt === null ? `Connected on ${dayTime(agent.connectedAt)}` : `Disconnected on ${dayTime(agent.disconnectedAt)}`, isNewPlace: isNewPlace({ returnsTo, local }, agent) }));
   return (
     <>
       <header className="page-head">
@@ -61,7 +63,7 @@ export default async function ConnectPage({ params }: { params: Promise<{ id: st
               <p className="lead">
                 <bdi>{address}</bdi>
               </p>
-              <p className="callout">This is a website, not an app on your computer. Only connect it if you know this address and started this there.</p>
+              <p className="callout">This is a website, not an app on this device. Only connect it if you know this address and started this there.</p>
             </>
           )}
         </Row>

@@ -1,4 +1,5 @@
 import { PhoneSignInIdSchema, Secret, SessionTokenSchema } from "@browsernet/contracts";
+import { publicUrl } from "./request-guard.ts";
 
 /** For browsers whose owner signed in with their phone. */
 export const SESSION_COOKIE = "browsernet_session";
@@ -15,7 +16,7 @@ const DAY = 24 * 60 * MINUTE;
  * "lax", because owners also arrive from their agent's app and from Shop. A browser then sends it with a page
  * that they open, and with nothing that another site sends by itself.
  */
-const COMMON = { httpOnly: true, sameSite: "lax" } as const;
+const COMMON = { httpOnly: true, sameSite: "lax", secure: publicUrl() !== null } as const;
 /** BrowserNet ends sessions itself, and never later than this. */
 export const SESSION_COOKIE_SETTINGS = { ...COMMON, path: "/", maxAge: 180 * DAY };
 export const SIGN_IN_COOKIE_SETTINGS = { ...COMMON, path: SIGN_IN_PATH, maxAge: 30 * MINUTE };

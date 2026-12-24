@@ -1,9 +1,9 @@
 import type { Order, Purchase } from "@browsernet/contracts";
 import Link from "next/link";
 import { stateSentence } from "../lib/copy.ts";
-import { formatDayTime } from "../lib/format.ts";
 import { amountOf, headline, isPlayed, itemSummary } from "../lib/purchases.ts";
 import { plainText } from "../lib/text.ts";
+import { localTimes } from "../lib/times.ts";
 import { StateMark } from "./state-mark.tsx";
 
 const SHIPMENT_REMARK = {
@@ -30,7 +30,8 @@ function remark(purchase: Purchase): string {
   return stateSentence(purchase);
 }
 
-export function PurchaseList({ purchases }: { purchases: readonly Purchase[] }) {
+export async function PurchaseList({ purchases }: { purchases: readonly Purchase[] }) {
+  const { dayTime } = await localTimes();
   return (
     <ul className="ledger">
       {purchases.map((purchase) => (
@@ -46,7 +47,7 @@ export function PurchaseList({ purchases }: { purchases: readonly Purchase[] }) 
           </div>
           <span className="ledger-amount">{amountOf(purchase) ?? "No price"}</span>
           <time className="note" dateTime={purchase.updatedAt}>
-            {formatDayTime(purchase.updatedAt)}
+            {dayTime(purchase.updatedAt)}
           </time>
         </li>
       ))}

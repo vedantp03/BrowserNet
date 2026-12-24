@@ -136,10 +136,16 @@ export function readOwner(value: string): string | null {
   return /^\+(?:1[2-9]\d{9}|[2-9]\d{6,14})$/.test(number) ? number : null;
 }
 
-/** Enough for the owner to recognize it, and not enough for somebody who looks over their shoulder. */
+/** All that have one or two digits. Every other one has three. */
+const SHORT_COUNTRY_CODE = /^\+(?:[17]|2[07]|3[0-469]|4[013-9]|5[1-8]|6[0-6]|8[1246]|9[0-58])/;
+
+/**
+ * Enough for the owner to recognize it, and not enough for somebody who looks over their shoulder. The country code is
+ * in it, because a number that was written without one may have been read as one from the US.
+ */
 export function hintAt(handle: string): string {
   const at = handle.lastIndexOf("@");
-  return at > 0 ? `${handle.slice(0, 1)}***${handle.slice(at)}` : `the number ending in ${handle.slice(-4)}`;
+  return at > 0 ? `${handle.slice(0, 1)}***${handle.slice(at)}` : `${SHORT_COUNTRY_CODE.exec(handle)?.[0] ?? handle.slice(0, 4)} ... ${handle.slice(-4)}`;
 }
 
 const defaultReport = (context: string, error: unknown): void => console.error(`[browsernet/texting] ${context}: ${error instanceof Error ? error.name : "unknown error"}`);

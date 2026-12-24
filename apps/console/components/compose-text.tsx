@@ -1,24 +1,25 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useEffect, useRef } from "react";
 import { textBrowserNet } from "../app/texts/actions.ts";
-import type { ActionResult } from "../lib/connections.ts";
+import { UNCLEAR } from "../lib/unclear.ts";
+import { submitting } from "./submitting.ts";
+import { useAnswer } from "./use-answer.ts";
 
 export function ComposeText() {
-  const [text, setText] = useState("");
-  const [result, run, pending] = useActionState(async (previous: ActionResult | null, form: FormData) => {
-    const answer = await textBrowserNet(previous, form);
-    // What was typed stays when it was not sent.
-    if (answer.kind === "done") setText("");
-    return answer;
-  }, null);
+  const [result, run, pending] = useAnswer(textBrowserNet, UNCLEAR.text);
+  const form = useRef<HTMLFormElement>(null);
+  // What was typed stays when it was not sent.
+  useEffect(() => {
+    if (result?.kind === "done") form.current?.reset();
+  }, [result]);
   return (
-    <form action={run} className="compose">
+    <form ref={form} action={run} onSubmit={submitting(run)} className="compose">
       <label htmlFor="text" className="visually-hidden">
         Your text
       </label>
       {/* Read-only rather than disabled while it is sent, so that it keeps the focus. */}
-      <input id="text" name="text" type="text" value={text} onChange={(event) => setText(event.target.value)} readOnly={pending} maxLength={500} required autoComplete="off" placeholder="Text BrowserNet" />
+      <input id="text" name="text" type="text" readOnly={pending} maxLength={500} required autoComplete="off" placeholder="Text BrowserNet" />
       <button type="submit" className="button button-primary" disabled={pending}>
         Send
       </button>

@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { CurrencySchema, minorDigits, Secret } from "@browsernet/contracts";
+import { CurrencySchema, minorDigits, OriginSchema, Secret } from "@browsernet/contracts";
 import { z } from "zod";
-import { runUntilSignal } from "./run.ts";
-import { readSettings } from "./settings.ts";
+import { type Bucket, bucketFrom } from "./object-store.ts";
+import { type Internet, runUntilSignal } from "./run.ts";
+import { DatabaseUrlSchema, readSettings } from "./settings.ts";
 import { isVaultKey } from "./vault.ts";
 
 const USAGE = "Usage: npm start [-- --no-console] [-- --no-open], or: npm run play-money, or: npm run practice, or: npm run accounts, with the same options";
@@ -48,10 +49,18 @@ const EnvironmentSchema = z.object({
     .transform((value) => new Secret(value))
     .optional(),
   /** For many people only: a Postgres database. */
-  BROWSERNET_DATABASE_URL: z.string().trim().regex(/^postgres(?:ql)?:\/\//, "must begin with postgres://").optional(),
+  BROWSERNET_DATABASE_URL: DatabaseUrlSchema.optional(),
+  /** For many people only: where they find it on the internet. Something in front has to do the HTTPS, and pass everything on to the port. */
+  BROWSERNET_PUBLIC_URL: OriginSchema.refine((url) => url.startsWith("https://"), "must begin with https://").optional(),
+  BROWSERNET_PUBLIC_PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
+  /** The header in which what is in front says who the visitor is. It must not let visitors set it themselves. */
+  BROWSERNET_MAX_DAILY_MB: z.coerce.number().int().min(100).max(1_000_000).optional(),
+  BROWSERNET_VISITOR_HEADER: z.string().trim().toLowerCase().regex(/^[a-z0-9-]+$/, "must be the name of a header").optional(),
 })
   .refine(({ SHOP_CLIENT_ID: id, SHOP_CLIENT_SECRET: secret }) => (id === undefined) === (secret === undefined), { message: "SHOP_CLIENT_ID and SHOP_CLIENT_SECRET only work together" })
-  .refine(({ PHOTON_PROJECT_ID: id, PHOTON_API_KEY: key }) => (id === undefined) === (key === undefined), { message: "PHOTON_PROJECT_ID and PHOTON_API_KEY only work together" });
+  .refine(({ PHOTON_PROJECT_ID: id, PHOTON_API_KEY: key }) => (id === undefined) === (key === undefined), { message: "PHOTON_PROJECT_ID and PHOTON_API_KEY only work together" })
+  // A server's own disk may be gone after the next start, and with the key everything that was encrypted with it.
+  .refine(({ BROWSERNET_PUBLIC_URL: url, BROWSERNET_SECRET_KEY: key, BROWSERNET_DATABASE_URL: database }) => url === undefined || (key !== undefined && database !== undefined), { message: "BROWSERNET_PUBLIC_URL also needs BROWSERNET_SECRET_KEY and BROWSERNET_DATABASE_URL" });
 
 function readArguments(): { practice: boolean; playMoney: boolean; accounts: boolean; ownConsole: boolean; openBrowser: boolean } | null {
   try {
@@ -64,21 +73,40 @@ function readArguments(): { practice: boolean; playMoney: boolean; accounts: boo
   }
 }
 
+/** Only looked at for a BrowserNet that has backups. The names are common, and may be set here for something else. */
+function readBucket(): { bucket: Bucket | null } | { problem: string } {
+  if (args?.accounts !== true || settings["BROWSERNET_DATABASE_URL"] === undefined) return { bucket: null };
+  try {
+    return { bucket: bucketFrom(settings) };
+  } catch (error) {
+    return { problem: error instanceof Error ? error.message : "The place for backups is not usable." };
+  }
+}
+
 const minorUnits = (amount: number, currency: string): number => amount * 10 ** minorDigits(currency);
 
 const args = readArguments();
-const environment = EnvironmentSchema.safeParse(await readSettings(resolve(import.meta.dirname, "../../../.env"), process.env));
+const settings = await readSettings(resolve(import.meta.dirname, "../../../.env"), process.env);
+const environment = EnvironmentSchema.safeParse(settings);
+const backups = readBucket();
 if (args === null) {
   console.error(USAGE);
   process.exitCode = 2;
 } else if (!environment.success) {
   console.error(`BrowserNet did not start. ${z.prettifyError(environment.error)}`);
   process.exitCode = 1;
+} else if ("problem" in backups) {
+  console.error(`BrowserNet did not start. ${backups.problem}`);
+  process.exitCode = 1;
 } else if (args.accounts && environment.data.PHOTON_PROJECT_ID === undefined) {
   console.error("BrowserNet did not start. People sign in with their phones, which needs PHOTON_PROJECT_ID and PHOTON_API_KEY in the .env file.");
   process.exitCode = 1;
+} else if (environment.data.BROWSERNET_PUBLIC_URL !== undefined && (!args.accounts || !args.ownConsole)) {
+  console.error("BrowserNet did not start. Only one with accounts and its console can be on the internet: npm run accounts");
+  process.exitCode = 1;
 } else {
-  const { BROWSERNET_WALLET: wallet, BROWSERNET_LINK_CLI: linkCli, BROWSERNET_COUNTRY: country, BROWSERNET_CURRENCY: currency, BROWSERNET_MAX_PURCHASE: maxPurchase, BROWSERNET_MAX_DAY: maxDay, SHOP_CLIENT_ID: clientId, SHOP_CLIENT_SECRET: clientSecret, PHOTON_PROJECT_ID: projectId, PHOTON_API_KEY: apiKey, BROWSERNET_SECRET_KEY: key, BROWSERNET_DATABASE_URL: databaseUrl } = environment.data;
+  const { BROWSERNET_WALLET: wallet, BROWSERNET_LINK_CLI: linkCli, BROWSERNET_COUNTRY: country, BROWSERNET_CURRENCY: currency, BROWSERNET_MAX_PURCHASE: maxPurchase, BROWSERNET_MAX_DAY: maxDay, SHOP_CLIENT_ID: clientId, SHOP_CLIENT_SECRET: clientSecret, PHOTON_PROJECT_ID: projectId, PHOTON_API_KEY: apiKey, BROWSERNET_SECRET_KEY: key, BROWSERNET_DATABASE_URL: databaseUrl, BROWSERNET_PUBLIC_URL: publicUrl, BROWSERNET_PUBLIC_PORT: publicPort, BROWSERNET_VISITOR_HEADER: visitorHeader = null, BROWSERNET_MAX_DAILY_MB: maxDailyMb } = environment.data;
+  const internet: Internet | undefined = publicUrl === undefined ? undefined : { url: publicUrl, port: publicPort, visitorHeader, maxDailyBytes: maxDailyMb === undefined ? null : maxDailyMb * 1_000_000 };
   const photon = projectId !== undefined && apiKey !== undefined && { photon: { projectId, apiKey } };
   const stores = { playMoney: args.playMoney, country, currency, perPurchaseCap: minorUnits(maxPurchase, currency), dailyCap: minorUnits(maxDay, currency), ...(clientId !== undefined && clientSecret !== undefined && { shopRegistration: { clientId, clientSecret } }) };
   await runUntilSignal({
@@ -88,7 +116,7 @@ if (args === null) {
     mode: args.practice
       ? { kind: "practice", wallet, ...photon, ...(linkCli !== undefined && { linkCli }) }
       : args.accounts && photon !== false
-        ? { kind: "shared", ...stores, ...photon, ...(key && { key }), ...(databaseUrl !== undefined && { databaseUrl }) }
+        ? { kind: "shared", ...stores, ...photon, ...(key && { key }), ...(databaseUrl !== undefined && { databaseUrl }), ...(backups.bucket && { bucket: backups.bucket }), ...(internet && { internet }) }
         : { kind: "live", ...stores, ...photon },
   });
 }

@@ -1,4 +1,5 @@
 import {
+  isPlayMoney,
   type AgentConnection,
   type AppInfo,
   type AuditEvent,
@@ -373,7 +374,8 @@ export function receiptFor(purchase: Purchase, events: readonly AuditEvent[]): R
     lines: quote.lines,
     totals: quote.totals,
     currency: quote.currency,
-    card: purchase.card,
+    card: isPlayMoney(purchase) ? null : purchase.card,
+    isPlayMoney: isPlayMoney(purchase),
     approvedBy: approval.approvedBy,
     approvedAt: approval.approvedAt,
     confirmedAt: events.find((event) => event.type === "state.confirmed")?.at ?? purchase.updatedAt,

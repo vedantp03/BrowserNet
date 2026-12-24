@@ -2,7 +2,9 @@ import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { NavLink } from "@/components/nav-link.tsx";
+import { TimeZone } from "@/components/time-zone.tsx";
 import { loadInfo } from "@/lib/server.ts";
+import { ownZone } from "@/lib/times.ts";
 import "./globals.css";
 
 export const metadata: Metadata = { title: { default: "BrowserNet", template: "%s · BrowserNet" } };
@@ -24,12 +26,13 @@ const MODE_COPY = {
 } as const;
 
 export default async function RootLayout({ children }: { children: ReactNode }) {
-  const info = await loadInfo();
+  const [info, zone] = await Promise.all([loadInfo(), ownZone()]);
   const mode = info.ok ? MODE_COPY[info.data.mode] : null;
   const isSignedOut = !info.ok && info.problem.kind === "signed_out";
   return (
     <html lang="en">
       <body>
+        <TimeZone shown={zone.name} />
         <a className="skip" href="#content">
           Skip to content
         </a>

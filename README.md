@@ -83,6 +83,7 @@ A connection that you make in the console lasts, if this BrowserNet has [its own
 Without a registration, that one ends after about an hour too.
 
 Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a browser, cannot reach this BrowserNet, because it is not on the internet.
+One that you [put there](#put-it-on-the-internet) shows how to connect them too.
 
 ### Settings
 
@@ -158,7 +159,8 @@ npm run accounts      # needs Photon, see above
 npm run invite        # in another window: a link for one new person
 ```
 
-This is the first part of a hosted BrowserNet, and so far only for trying it out on your own computer with play money.
+This runs on your own computer, with play money.
+[Put it on the internet](#put-it-on-the-internet) says how others can reach it.
 Each person opens their invitation, enters their phone number, sends the text that the page shows, and gets a code to sign in with.
 The text has to go out over iMessage, from the phone or address that they entered.
 An invitation works once, within 30 days.
@@ -169,7 +171,101 @@ These accounts are kept apart from the BrowserNet that `npm start` runs, and the
 | Variable | Default | |
 | --- | --- | --- |
 | `BROWSERNET_SECRET_KEY` | made at the first start, in `.data/shared-key.json` | Encrypts phone numbers, texts and sign-ins in the database. Nothing of that can be read again without it, so keep a copy. `openssl rand -base64 32` makes one |
-| `BROWSERNET_DATABASE_URL` | none | A Postgres database. Without it, one is kept in `.data/` |
+| `BROWSERNET_DATABASE_URL` | none | The direct address of a Postgres database, not that of a connection pooler. Without it, one is kept in `.data/` |
+
+## Put it on the internet
+
+This puts a BrowserNet with accounts on [Fly.io](https://fly.io), with play money.
+Fly.io wants a credit card.
+In December 2026 this cost about $8 a month in Virginia (`iad`), $3.70 for the server and $4 for the smallest database, and a little more in other places.
+Backups fit into the free 5 GB of storage.
+What pages and answers send costs $0.02 a GB, and `BROWSERNET_MAX_DAILY_MB` in `fly.toml` keeps that under $2 a month.
+Taxes come on top.
+Fly.io itself has no limit that stops anything, only an email when a month gets close to an amount that you choose.
+
+Give it a [Photon project](#texting-from-phones) of its own.
+Two BrowserNets that share one would both read and answer every text.
+
+1. Install Fly.io's program with `brew install flyctl`, and log in with `fly auth login`.
+   On the **Billing** page of the dashboard, choose the Developer plan, because the Free plan has no storage for backups.
+   Then have Fly.io write to you before a month costs more than you want: `fly billing alert set 10`.
+2. In `fly.toml`, choose a name for `app`, set `primary_region` to a place near you, and set `BROWSERNET_PUBLIC_URL` to `https://<name>.fly.dev`.
+   `fly platform regions` shows the places, and which of them have databases.
+3. Make the app, its database and the place for its backups.
+   `fly mpg list --org personal` shows the ID of the database.
+   Without `--plan dev-256`, Fly.io makes a database for $38 a month.
+   `fly mpg create` and `fly storage create` print passwords, which nobody has to write down.
+
+   ```sh
+   fly apps create <name>
+   fly mpg create --name <name>-db --region <region> --plan dev-256 --pg-major-version 17
+   fly mpg attach <database ID> --variable-name BROWSERNET_DATABASE_URL --username fly-user --database fly-db --hide-connection-string
+   fly storage create
+   ```
+
+   On the bigger database plans, `attach` gives the address of a connection pooler, which BrowserNet refuses.
+   Set `BROWSERNET_DATABASE_URL` yourself then, to the direct address on the database's **Connection** page.
+4. Write the secrets into a file called `.env.fly` in this folder, which git ignores, and hand them over.
+   Put a copy of `BROWSERNET_SECRET_KEY` into your password manager, and never make a second one.
+   Without it, neither the accounts nor their backups can be read again.
+
+   ```sh
+   [ -e .env.fly ] || echo "BROWSERNET_SECRET_KEY=$(openssl rand -base64 32)" > .env.fly
+   # add PHOTON_PROJECT_ID, PHOTON_API_KEY, SHOP_CLIENT_ID and SHOP_CLIENT_SECRET with an editor
+   fly secrets import --stage < .env.fly
+   ```
+5. In Shopify's Dev Dashboard, add `https://<name>.fly.dev/connections/shop/callback` as a redirect address.
+6. Start it, also after every change.
+   Only one BrowserNet can use the database, so there must not be a spare one.
+
+   ```sh
+   fly deploy --ha=false
+   ```
+7. Make an invitation for each person, yourself included:
+
+   ```sh
+   fly ssh console -C "browsernet invite"
+   ```
+
+On the Free plan it costs about $6 a month, because $5 of usage are free.
+Leave out `fly storage create` then, and add the bucket, the address and the keys of some other storage to `.env.fly`, under the names in the table below.
+
+For a domain of your own, run `fly certs add <domain>` and make the records that it shows.
+Then change `BROWSERNET_PUBLIC_URL`, add the new redirect address at Shopify, and deploy again.
+Agents have to be connected again after that, because their address has changed.
+
+Only invited people get in, and each visitor can only ask for so much in a minute.
+Every day BrowserNet makes an encrypted backup, and keeps those of the last 30 days.
+
+```sh
+fly ssh console -C "browsernet backup"            # makes one now
+fly ssh console -C "browsernet backup --list"
+```
+
+A backup goes into a new, empty database, which then takes the place of the old one.
+What happened after that backup is undone.
+Agents, browsers and accounts that were removed since then have access again, and texts that came before the new start get no answer.
+Do this once before you need it:
+
+```sh
+fly mpg databases create <database ID> --name restored
+fly mpg attach <database ID> --variable-name BROWSERNET_RESTORE_URL --username fly-user --database restored --hide-connection-string
+fly console --vm-cpu-kind shared --vm-cpus 1 --vm-memory 512 -C "browsernet backup --restore latest"
+fly secrets unset --stage BROWSERNET_DATABASE_URL BROWSERNET_RESTORE_URL
+fly mpg attach <database ID> --variable-name BROWSERNET_DATABASE_URL --username fly-user --database restored --hide-connection-string
+fly deploy --ha=false
+```
+
+Elsewhere, the `Dockerfile` works with any server that does the HTTPS in front of it and passes everything on to port 8080.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `BROWSERNET_PUBLIC_URL` | none | Where people open it, such as `https://example.com`. Also needs `BROWSERNET_SECRET_KEY` and `BROWSERNET_DATABASE_URL` |
+| `BROWSERNET_PUBLIC_PORT` | `8080` | Where it waits for what comes from the internet |
+| `BROWSERNET_VISITOR_HEADER` | none | The header in which the server in front says who the visitor is, such as `fly-client-ip`. It must not let visitors set that themselves |
+| `BROWSERNET_MAX_DAILY_MB` | none | How many MB it may send in one day. After that, its pages and its way for agents are closed until midnight UTC, and texts still work |
+| `BUCKET_NAME`, `AWS_ENDPOINT_URL_S3`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | none | Where backups go: any storage that works like Amazon S3 |
+| `AWS_REGION` | `auto` | The region of that storage |
 
 ## Practice without real stores
 
@@ -194,6 +290,7 @@ It is still test mode, so no money moves.
 
 ```sh
 npm run check                                  # types and all tests
+npm run check:postgres                         # accounts, lock and backups on a real Postgres, needs Docker
 npm run check:e2e -w @browsernet/console       # connects an agent and buys something, in a real browser
 npm run eval -- --runs 5 --time-scale 0.2      # every practice scenario on both routes, checked against the shop's ledger
 npm run build -w @browsernet/console && npm run check:browser -w @browsernet/console
@@ -203,21 +300,22 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 
 - You pay at real stores yourself.
   BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
-- BrowserNet runs on your own computer, and answers texts only while it runs.
-  It has [accounts for several people](#share-one-browsernet-with-others), but is not ready to be put on the internet yet.
+- BrowserNet answers texts and follows orders only while it runs.
+- The steps to [put it on the internet](#put-it-on-the-internet) come from Fly.io's documentation, and nobody has gone through them yet.
+  The server itself was tried with Docker, behind HTTPS on one computer.
 - With accounts, no agent can answer texts by itself yet, so the fixed rules do.
   Agents can request purchases as usual.
 - With accounts, whoever has the phone has the account.
   Somebody who gives up a phone number should delete their account first, because the number can go to somebody else.
   A number cannot be changed yet.
-- With accounts, times on the pages are in the time zone of the computer that BrowserNet runs on.
 - Claude Code is the only agent that can answer your texts so far.
   Other agents can still request purchases, and you can approve those by text.
 - Connecting Shop from a phone lasts about an hour, because Shop only lets a registered app stay connected through a page with a public address.
-  A hosted version will not have this limit.
+  On the internet, a connection that you make on the Connections page of your phone lasts, but one from a texted link does not.
 - When the practice shop's BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand.
   It cannot reach any site, because its proxy ends with BrowserNet.
 - Only one BrowserNet process may use a database at a time.
+  With Postgres, a second one waits for the first to stop, and gives up after 90 seconds.
 - A program that can read your files can read BrowserNet's keys in `.data/`, and then approve purchases.
   Run agents that you do not trust in a sandbox without access to that folder.
 - While BrowserNet runs, no other program can answer in its place at `localhost`.

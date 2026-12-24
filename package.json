@@ -16,11 +16,13 @@
     "practice": "tsx apps/api/src/main.ts --practice",
     "accounts": "tsx apps/api/src/main.ts --accounts --play-money",
     "invite": "tsx apps/api/src/invite.ts",
+    "backup": "tsx apps/api/src/backup.ts",
     "console": "npm run build -w @browsernet/console && npm run start -w @browsernet/console",
     "eval": "tsx packages/eval/src/main.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json && npm run typecheck -w @browsernet/console",
     "test": "vitest run",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "check:postgres": "tsx apps/api/test/check-postgres.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -28,7 +30,6 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "fast-check": "^5.0.1",
-    "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   },
@@ -42,6 +43,7 @@
     "playwright": "^1.66.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
     "zod": "^4.6.7"
   }
 }

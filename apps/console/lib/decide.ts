@@ -3,6 +3,7 @@ import { type ApiProblem, type ApiResult, OrderIdSchema, type OwnerApi, Purchase
 import type { ActionResult } from "./connections.ts";
 import { DECISION_ERROR_COPY, type Problem } from "./copy.ts";
 import { checkSameOrigin, type HeaderReader } from "./request-guard.ts";
+import { UNCLEAR } from "./unclear.ts";
 
 export type DecisionResult =
   | { kind: "done" }
@@ -34,7 +35,7 @@ function explain(problem: ApiProblem, decision: "approval" | "decline"): string 
       return SIGNED_OUT;
     case "unreachable":
     case "unexpected":
-      return `BrowserNet did not give a clear answer, so your ${decision} may or may not have been recorded. Reload the page to see. Deciding again cannot pay twice.`;
+      return UNCLEAR[decision];
   }
 }
 
@@ -79,7 +80,7 @@ async function sendAction(headers: HeaderReader, form: FormData, source: ApiSour
   if (result.ok) return { kind: "done", value: null };
   if (result.problem.kind === "service" && result.problem.code === "WRONG_STATE") return refused(tooLate);
   if (result.problem.kind === "signed_out") return refused(SIGNED_OUT);
-  return refused("BrowserNet did not give a clear answer. Reload the page to see where this purchase stands.");
+  return refused(UNCLEAR.purchase);
 }
 
 const MOVED_ON = "This purchase has already moved on. Reload the page to see where it stands.";

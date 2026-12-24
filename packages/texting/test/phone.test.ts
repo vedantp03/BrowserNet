@@ -59,7 +59,7 @@ describe("the owner's phone", () => {
   it("carries the whole purchase: search, question, YES, payment link", async () => {
     const { text, isUp, status, photon, phoneHears, purchases } = await open();
     await isUp();
-    expect(status()).toEqual({ state: "waiting", owner: "the number ending in 0100", number: LINE_NUMBER, problem: null });
+    expect(status()).toEqual({ state: "waiting", owner: "+1 ... 0100", number: LINE_NUMBER, problem: null });
     expect(await text("hi")).toEqual([expect.stringContaining("What should I look for?")]);
     expect(status()?.state).toBe("connected");
     expect((await text("wireless keyboard under $70")).at(-1)).toMatch(/^Keyboard one\n[^]*Reply YES, NO or CHEAPER/);
@@ -357,6 +357,9 @@ it("reads a number or an address in the one form that the service uses, and show
   expect(readOwner("1 415 555 0100")).toBe("+14155550100");
   expect(readOwner("+44 7700 900123")).toBe("+447700900123");
   for (const wrong of ["07700 900123", "555-0100", "", "+1", "sam"]) expect(readOwner(wrong)).toBeNull();
-  expect(hintAt("+14155550100")).toBe("the number ending in 0100");
+  expect(hintAt("+14155550100")).toBe("+1 ... 0100");
+  // Two digits, and three.
+  expect(hintAt("+447700900123")).toBe("+44 ... 0123");
+  expect(hintAt("+353201234567")).toBe("+353 ... 4567");
   expect(hintAt("sam@example.com")).toBe("s***@example.com");
 });

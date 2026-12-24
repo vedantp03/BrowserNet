@@ -156,7 +156,12 @@ export interface LinkContext {
   why: "first" | "ended" | "asked" | "trouble" | "not_yet" | "restarted";
   /** What waits for it, the newest first. */
   items: Purchase[];
+  /** The page where a connection is made that does not end after an hour. Null when there is none. */
+  lasting: string | null;
 }
+
+/** For an owner who has just seen a connection end. */
+export const lastingText = (page: string): string => `To stay connected, connect Shop on this page instead:\n${page}`;
 
 const beforeDelivery = ({ price, currency }: Listing, quantity: number): string => `${formatMoney(price, currency)} ${quantity > 1 ? "each " : ""}before delivery and taxes`;
 
@@ -220,12 +225,13 @@ const inMinutes = (minutes: number): string => (minutes === 1 ? "1 minute" : `${
 const orDrop = (items: Purchase[]): string => (items.length === 0 ? "" : `, or NO to drop ${droppable(items)}`);
 
 /** Asks the owner to connect Shop. The link is on a line of its own, and the code tells it from a stranger's. */
-export function linkText({ signIn: { url, code }, minutes, intro, why, items }: LinkContext): string {
+export function linkText({ signIn: { url, code }, minutes, intro, why, items, lasting }: LinkContext): string {
   return [
     `${intro}${intro === "" ? "" : " "}${WHY_LINK[why]}`,
     url,
     ...(code === null ? [] : [`Only allow it if Shop shows the code ${theirWords(code, 40)}.`]),
     `${items.length === 0 ? "" : `I then go on with your ${items.length === 1 ? "item" : "items"} by myself. `}The link works for ${inMinutes(minutes)}. Text LINK for a new one${orDrop(items)}.`,
+    ...(why === "ended" && lasting !== null ? [lastingText(lasting)] : []),
   ].join("\n");
 }
 
@@ -315,8 +321,8 @@ export const helpWith = (name: string): string => `Text what you want in your ow
 /** For somebody whose phone and account are new. */
 export const welcomeText = (): string => `Welcome to BrowserNet. Your phone is connected, and from now on you can do everything here. ${SAY.help}`;
 
-export const agentConnectedText = (agent: string): string =>
-  `${theirWords(agent, 60)} can shop for you now. When it picks something, I text you the full price here, and nothing is bought before your YES. If you did not connect it, disconnect it on BrowserNet's Connections page.`;
+export const agentConnectedText = (agent: string, page: string | null): string =>
+  `${theirWords(agent, 60)} can shop for you now. When it picks something, I text you the full price here, and nothing is bought before your YES. If you did not connect it, disconnect it on ${page === null ? "BrowserNet's Connections page." : `this page:\n${page}`}`;
 
 /** What follows once the owner knows that their agent did not answer. */
 const AFTER_TROUBLE = {

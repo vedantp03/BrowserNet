@@ -89,6 +89,7 @@ export const ReceiptViewSchema = z.object({
   totals: TotalsSchema.describe("The approved amounts, in minor units"),
   currency: CurrencySchema,
   card: CardViewSchema.nullable(),
+  play_money: z.boolean().describe("True means that this was a trial. The store got no order, and nobody paid anything"),
   approved_at: z.string(),
   confirmed_at: z.string(),
   audit_head: z.string(),
@@ -201,6 +202,7 @@ export function receiptView(receipt: Receipt): ReceiptView {
     totals: receipt.totals,
     currency: receipt.currency,
     card: receipt.card,
+    play_money: receipt.isPlayMoney,
     approved_at: receipt.approvedAt,
     confirmed_at: receipt.confirmedAt,
     audit_head: receipt.auditHead,
@@ -274,6 +276,7 @@ export function receiptText(view: ReceiptView): string {
     orderText(view.order),
     `Approved total: ${formatMoney(view.totals.total, view.currency)}. Approved at ${view.approved_at}, confirmed at ${view.confirmed_at}.`,
   ];
+  if (view.play_money) lines.push("This was done with play money. The store got no order, and nobody paid anything.");
   if (view.card !== null) lines.push(`Paid with ${view.card.brand} ending in ${view.card.last4}.`);
   lines.push(`Audit chain head: ${view.audit_head}`, untrustedText(view.untrusted_merchant_data));
   return lines.join("\n");

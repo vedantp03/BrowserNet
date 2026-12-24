@@ -1,15 +1,16 @@
 import { formatMoney, type Purchase } from "@browsernet/contracts";
 import { callOffPurchase, checkPurchase, claimPurchaseOrder } from "../app/purchases/[id]/actions.ts";
 import { HANDOFF_COPY } from "../lib/copy.ts";
-import { formatDayTime } from "../lib/format.ts";
 import { CALL_OFF_QUESTION } from "../lib/purchases.ts";
 import { plainText } from "../lib/text.ts";
+import { localTimes } from "../lib/times.ts";
 import { ActionButton } from "./action-button.tsx";
 import { ExternalLink } from "./external-link.tsx";
 import { Row, Sheet } from "./sheet.tsx";
 
 /** Orders in the owner's history that could belong to this purchase. Only the owner can know, so BrowserNet asks. */
-export function OrderChoice({ purchase }: { purchase: Purchase }) {
+export async function OrderChoice({ purchase }: { purchase: Purchase }) {
+  const { dayTime } = await localTimes();
   const { candidates, id } = purchase;
   if (candidates.length === 0) return null;
   const store = plainText(purchase.merchantName, 60);
@@ -31,7 +32,7 @@ export function OrderChoice({ purchase }: { purchase: Purchase }) {
                 <bdi>{plainText(items, 300)}</bdi>
               </p>
               <p className="note">
-                Placed on {formatDayTime(placedAt)}.{order.status === "cancelled" && " The store has cancelled it."}
+                Placed on {dayTime(placedAt)}.{order.status === "cancelled" && " The store has cancelled it."}
                 {!exact && " It is not exactly what you approved, so look at it closely."}
               </p>
               <div className="actions">

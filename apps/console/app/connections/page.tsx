@@ -6,19 +6,20 @@ import { KeyMaker } from "@/components/key-maker.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
 import { ProblemPage } from "@/components/problem.tsx";
 import { StoreAccountSheet } from "@/components/store-account.tsx";
-import { agentApps } from "@/lib/agent-apps.ts";
-import { formatDayTime } from "@/lib/format.ts";
+import { agentApps, isOnInternet } from "@/lib/agent-apps.ts";
 import { connectionsVersion } from "@/lib/purchases.ts";
 import { loadAgents, loadInfo, loadStoreAccount } from "@/lib/server.ts";
 import { signInPlaces } from "@/lib/sign-ins.ts";
 import { plainText } from "@/lib/text.ts";
+import { localTimes } from "@/lib/times.ts";
 import { removeAgent } from "./actions.ts";
 
 export const metadata: Metadata = { title: "Connections" };
 
 const listOf = (items: string[]) => new Intl.ListFormat("en-US").format(items);
 
-function AgentList({ agents }: { agents: AgentConnection[] }) {
+async function AgentList({ agents }: { agents: AgentConnection[] }) {
+  const { dayTime } = await localTimes();
   return (
     <ul className="ledger ledger-plain">
       {agents.map((agent) => {
@@ -33,8 +34,8 @@ function AgentList({ agents }: { agents: AgentConnection[] }) {
               </p>
               <p className="note">
                 {disconnectedAt === null
-                  ? `Connected on ${formatDayTime(connectedAt)}. ${lastUsedAt === null ? "Not used yet" : `Last used on ${formatDayTime(lastUsedAt)}`}.`
-                  : `Disconnected on ${formatDayTime(disconnectedAt)}.`}
+                  ? `Connected on ${dayTime(connectedAt)}. ${lastUsedAt === null ? "Not used yet" : `Last used on ${dayTime(lastUsedAt)}`}.`
+                  : `Disconnected on ${dayTime(disconnectedAt)}.`}
               </p>
               {(via === "key" || places.length > 0) && <p className="note">{via === "key" ? "Uses a key." : `Signed in from ${listOf(places)}.`}</p>}
             </div>
@@ -92,7 +93,9 @@ export default async function ConnectionsPage() {
             // Only one is open at a time, because they share a name.
             <details key={id} name="agent-app">
               <summary>
-                <span className="lead">{name}</span> <span className="note">{hint}</span>
+                <span className="setup-name">
+                  <span className="lead">{name}</span> <span className="note">{hint}</span>
+                </span>
               </summary>
               <ol className="steps">
                 {steps.map(({ text, copy, link }) => (
@@ -100,7 +103,7 @@ export default async function ConnectionsPage() {
                     <p>{text}</p>
                     {copy !== undefined && <CopyText text={copy} label={`${name}: ${text.replace(/:$/, "")}`} />}
                     {link !== undefined && (
-                      <a className="button" href={link.href}>
+                      <a className="button" href={link.href} {...(link.href.startsWith("https://") && { target: "_blank", rel: "noopener noreferrer" })}>
                         {link.label}
                       </a>
                     )}
@@ -111,7 +114,7 @@ export default async function ConnectionsPage() {
             </details>
           ))}
         </div>
-        <p className="note">Apps that run on somebody else’s servers, such as ChatGPT or claude.ai in a browser, cannot reach this BrowserNet, because it is not on the internet.</p>
+        {!isOnInternet(info.data.mcpUrl) && <p className="note">Apps that run on somebody else’s servers, such as ChatGPT or claude.ai in a browser, cannot reach this BrowserNet, because it is not on the internet.</p>}
       </section>
     </>
   );

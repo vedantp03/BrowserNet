@@ -4,6 +4,7 @@ import { ROUTE_COPY } from "../lib/copy.ts";
 import { cautionCopy, requestedItem } from "../lib/purchases.ts";
 import { PRODUCT_IMAGE_HOST } from "../lib/security-headers.ts";
 import { plainText, safeLink } from "../lib/text.ts";
+import { localTimes } from "../lib/times.ts";
 import { ExternalLink } from "./external-link.tsx";
 import { MerchantMarkdown } from "./merchant-markdown.tsx";
 import { Row } from "./sheet.tsx";
@@ -21,7 +22,8 @@ function ProductImage({ url }: { url: string | undefined }) {
 }
 
 /** The quote as the owner approves it: who gets paid, for what, how the total is made up, and why. */
-export function QuoteRows({ purchase, agent }: { purchase: Purchase; agent: string }) {
+export async function QuoteRows({ purchase, agent }: { purchase: Purchase; agent: string }) {
+  const { dayTime } = await localTimes();
   const { quote, listing, request, review } = purchase;
   const merchant = plainText(purchase.merchantName, 120);
   // The owner's own search, where BrowserNet stands in for an agent.
@@ -32,7 +34,7 @@ export function QuoteRows({ purchase, agent }: { purchase: Purchase; agent: stri
   const charges = review?.charges ?? (quote ? chargesOf(quote.totals) : []);
 
   // Advice for a decision. Once that is made, a list of old doubts would only confuse.
-  const cautions = purchase.state === "awaiting_approval" ? purchase.cautions.map((caution) => cautionCopy(caution, purchase.merchantName, isPlayMoney(purchase))) : [];
+  const cautions = purchase.state === "awaiting_approval" ? purchase.cautions.map((caution) => cautionCopy(caution, purchase.merchantName, dayTime, isPlayMoney(purchase))) : [];
 
   return (
     <>

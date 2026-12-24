@@ -220,6 +220,7 @@ export async function startFake(options: FakeOptions) {
         totals: quote.totals,
         currency: "USD",
         card: { brand: "visa", last4: "1984" },
+        isPlayMoney: false,
         approvedBy: "owner",
         approvedAt: approval.approvedAt,
         confirmedAt: new Date().toISOString(),

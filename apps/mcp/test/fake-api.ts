@@ -70,6 +70,7 @@ export const RECEIPT: Receipt = {
   totals: QUOTE.totals,
   currency: "USD",
   card: { brand: "visa", last4: "1984" },
+  isPlayMoney: false,
   approvedBy: "owner",
   approvedAt: AT,
   confirmedAt: AT,

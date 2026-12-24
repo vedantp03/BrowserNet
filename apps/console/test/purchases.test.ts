@@ -1,6 +1,7 @@
 import { PURCHASE_STATES, type Purchase } from "@browsernet/contracts";
 import { describe, expect, it } from "vitest";
 import { stateSentence } from "../lib/copy.ts";
+import { timesIn } from "../lib/format.ts";
 import { cautionCopy, connectionsVersion, explanation, FINISHED_STATES, groupOpen, headline, inProgress, itemSummary, listVersion, OPEN_STATES, paymentFact, splitCancelled, textsVersion, versionOf } from "../lib/purchases.ts";
 import { toTimeline } from "../lib/timeline.ts";
 import { auditFor, makeAgents, makeFixtures, STORE_ACCOUNTS, TEXTS } from "./fixtures.ts";
@@ -12,6 +13,8 @@ const find = (id: string): Purchase => {
   if (!purchase) throw new Error(id);
   return purchase;
 };
+
+const { dayTime } = timesIn({ name: "America/New_York", isGuess: false });
 
 describe("grouping", () => {
   it("puts every state in exactly one of open and finished", () => {
@@ -63,19 +66,19 @@ describe("orders after they were confirmed", () => {
     expect(headline(played)).toBe("Bought with play money for $24.44");
     expect(explanation(played)).toContain("The store has no order");
     expect(headline(find("pur_play"))).toBe("Buy this from Quiet Kiln for $24.44?");
-    expect(cautionCopy({ code: "PLAY_MONEY" }, "Shop").text).toContain("nothing is really bought");
+    expect(cautionCopy({ code: "PLAY_MONEY" }, "Shop", dayTime).text).toContain("nothing is really bought");
   });
 
   it("words what the owner should know before paying", () => {
     const similar = { code: "SIMILAR_PURCHASE", purchaseId: "pur_1", agentId: "a", at: "2026-12-20T17:00:00.000Z" } as const;
-    expect(cautionCopy({ ...similar, state: "confirmed" }, "Shop").text).toMatch(/^You already bought this item here/);
-    expect(cautionCopy({ ...similar, state: "confirmed" }, "Shop", true).text).toMatch(/^You already tried this item with play money/);
-    expect(cautionCopy({ ...similar, state: "handed_off" }, "Shop")).toMatchObject({ text: expect.stringMatching(/^You may already have paid/), purchaseId: "pur_1" });
-    expect(cautionCopy({ code: "MERCHANT_CANCELS_ORDERS", cancelled: 2, orders: 5 }, "Shop").text).toBe("Shop cancelled 2 of the last 5 orders that BrowserNet placed there, after confirming them.");
-    expect(cautionCopy({ code: "SECONDHAND" }, "Shop").text).toBe("Shop sells this item as used.");
-    expect(cautionCopy({ ...similar, state: "draft" }, "Shop").text).toMatch(/^Another purchase of this item here was already under way/);
-    expect(cautionCopy({ code: "MERCHANT_ASKS_MORE" }, "Shop").text).toMatch(/total there can still change/);
-    expect(cautionCopy({ code: "MERCHANT_CANCELS_ORDERS", cancelled: 1, orders: 1 }, "Shop").text).toBe("Shop cancelled the only order that BrowserNet placed there, after confirming it.");
+    expect(cautionCopy({ ...similar, state: "confirmed" }, "Shop", dayTime).text).toMatch(/^You already bought this item here/);
+    expect(cautionCopy({ ...similar, state: "confirmed" }, "Shop", dayTime, true).text).toMatch(/^You already tried this item with play money/);
+    expect(cautionCopy({ ...similar, state: "handed_off" }, "Shop", dayTime)).toMatchObject({ text: expect.stringMatching(/^You may already have paid/), purchaseId: "pur_1" });
+    expect(cautionCopy({ code: "MERCHANT_CANCELS_ORDERS", cancelled: 2, orders: 5 }, "Shop", dayTime).text).toBe("Shop cancelled 2 of the last 5 orders that BrowserNet placed there, after confirming them.");
+    expect(cautionCopy({ code: "SECONDHAND" }, "Shop", dayTime).text).toBe("Shop sells this item as used.");
+    expect(cautionCopy({ ...similar, state: "draft" }, "Shop", dayTime).text).toMatch(/^Another purchase of this item here was already under way/);
+    expect(cautionCopy({ code: "MERCHANT_ASKS_MORE" }, "Shop", dayTime).text).toMatch(/total there can still change/);
+    expect(cautionCopy({ code: "MERCHANT_CANCELS_ORDERS", cancelled: 1, orders: 1 }, "Shop", dayTime).text).toBe("Shop cancelled the only order that BrowserNet placed there, after confirming it.");
   });
 });
 
@@ -178,9 +181,15 @@ describe("toTimeline", () => {
   });
 
   it("does not call play money a payment or an order", () => {
-    const told = toTimeline(["payment.authorized", "state.submitted", "state.confirmed"].map((type) => event(type)), true).map(({ text }) => text).join(" ");
+    const told = toTimeline(["payment.authorized", "state.submitted", "state.confirmed"].map((type) => event(type)), { isPlay: true }).map(({ text }) => text).join(" ");
     expect(told).toContain("The store has no order.");
     expect(told).not.toMatch(/merchant confirmed|submitted the payment|released the card/);
+  });
+
+  it("says who asked for it", () => {
+    expect(one("state.draft", {}, "agent")?.text).toBe("The agent asked for this purchase.");
+    expect(toTimeline([event("state.draft", {}, "agent")], { isByText: true })[0]?.text).toBe("You asked for this by text.");
+    expect(toTimeline([event("state.draft", { from: "on_hold" }, "owner")], { isByText: true })[0]?.text).toBe("You had BrowserNet try again.");
   });
 
   it("says who called it off", () => {

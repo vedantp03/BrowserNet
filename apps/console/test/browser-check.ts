@@ -265,7 +265,7 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   api.account = STORE_ACCOUNTS.expired;
   await capture(browser, app.origin, { shopexpired: "/connections", homeexpired: "/", hold: "/purchases/pur_hold", texts: "/texts" });
   api.account = STORE_ACCOUNTS.connected;
-  const phone = { owner: "the number ending in 0100", number: "+14155550199", problem: null };
+  const phone = { owner: "+1 ... 0100", number: "+14155550199", problem: null };
   api.helpers = { ...api.helpers, chosen: "claude-code" };
   api.texts = { ...TEXTS, answeredBy: "Claude", phone: { ...phone, state: "connected" } };
   await capture(browser, app.origin, { textsphone: "/texts" });
@@ -549,7 +549,7 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await page.waitForURL("http://localhost:52000/callback?code=one-time&state=xyz");
   check("it comes back as the same agent", posts().at(-1)?.body === JSON.stringify({ agentId: "agt_old" }));
   await page.goto(`${app.origin}/connect/cr_site`);
-  check("a website is called one, and its name stays text", (await page.getByText("This is a website, not an app on your computer.").isVisible()) && (await page.locator("h1 b").count()) === 0 && !(await page.locator("h1").innerText()).includes("\u202e"));
+  check("a website is called one, and its name stays text", (await page.getByText("This is a website, not an app on this device.").isVisible()) && (await page.locator("h1 b").count()) === 0 && !(await page.locator("h1").innerText()).includes("\u202e"));
 
   await page.goto(`${app.origin}/connect/cr_posing`);
   check("the end of a long address is not cut", (await page.locator("main").innerText()).includes(".agents.example"));

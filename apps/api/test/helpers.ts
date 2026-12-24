@@ -100,7 +100,7 @@ export interface RawResponse {
 }
 
 /** Unlike fetch, this can send any Host header, and the same header more than once. */
-export function rawRequest(port: number, path: string, headers: Record<string, string> | string[], method = "GET"): Promise<RawResponse> {
+export function rawRequest(port: number, path: string, headers: Record<string, string> | string[], method = "GET", body?: string): Promise<RawResponse> {
   return new Promise((resolve, reject) => {
     const outgoing = request({ host: "127.0.0.1", port, path, method, headers, setHost: false, agent: false }, (response) => {
       const chunks: Buffer[] = [];
@@ -109,6 +109,6 @@ export function rawRequest(port: number, path: string, headers: Record<string, s
       response.on("error", reject);
     });
     outgoing.on("error", reject);
-    outgoing.end();
+    outgoing.end(body);
   });
 }

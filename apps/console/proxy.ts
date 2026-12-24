@@ -2,7 +2,7 @@ import { CONSOLE_CHALLENGE, CONSOLE_ENTRANCE, isConsoleLogin } from "@browsernet
 import { type NextRequest, NextResponse } from "next/server";
 import { entrancePage, lockedPage } from "./lib/access.ts";
 import { loadConfig } from "./lib/config.ts";
-import { checkHost, checkSameOrigin } from "./lib/request-guard.ts";
+import { checkHost, checkSameOrigin, ownOrigin, publicUrl } from "./lib/request-guard.ts";
 import { contentSecurityPolicy, STATIC_SECURITY_HEADERS } from "./lib/security-headers.ts";
 import { PATH_HEADER, readSession, SESSION_COOKIE, SIGN_IN_PATH, signInAddress } from "./lib/session.ts";
 
@@ -43,7 +43,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
     response = html(entrancePage(nonce, request.headers.get("host") ?? ""), 200);
   } else if (admission === "signed_out" && reads) {
     // A page that is open already asks for news under /live, and then has to load again as a whole.
-    response = pathname === "/live" ? new NextResponse("signed out", { status: 401 }) : NextResponse.redirect(new URL(signInAddress(SIGN_IN_PATH, `${pathname}${search}`), request.nextUrl), 303);
+    response = pathname === "/live" ? new NextResponse("signed out", { status: 401 }) : NextResponse.redirect(new URL(signInAddress(SIGN_IN_PATH, `${pathname}${search}`), ownOrigin(request.headers) ?? request.nextUrl), 303);
   } else if (guard.ok) {
     // Next reads the nonce from the request's policy and puts it on its own scripts.
     const headers = new Headers(request.headers);
@@ -53,7 +53,7 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
   } else {
     const text =
       guard.reason === "host"
-        ? "Open the BrowserNet console at http://localhost with its port. Other names are refused."
+        ? `Open the BrowserNet console at ${publicUrl() ?? "http://localhost with its port"}. Other names are refused.`
         : "This request did not come from the BrowserNet console, so it was refused.";
     response = new NextResponse(text, { status: guard.reason === "host" ? 421 : 403 });
   }

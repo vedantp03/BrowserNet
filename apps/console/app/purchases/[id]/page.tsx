@@ -1,4 +1,4 @@
-import { isPlayMoney } from "@browsernet/contracts";
+import { isPlayMoney, TEXT_AGENT } from "@browsernet/contracts";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -114,7 +114,7 @@ export default async function PurchasePage({ params }: Props) {
         </Sheet>
       </section>
 
-      <Timeline audit={audit} isPlay={isPlayMoney(purchase)} />
+      <Timeline audit={audit} of={{ isPlay: isPlayMoney(purchase), isByText: purchase.agentId === TEXT_AGENT.id }} />
     </>
   );
 }

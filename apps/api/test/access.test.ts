@@ -105,7 +105,9 @@ describe("who may call what", () => {
   it("covers every registered route in this table", async () => {
     const { app } = await openApi();
     await app.ready();
-    const expected = [...ROUTES.map((route) => `${route.method} ${route.pattern}`), ...OPEN_ROUTES, ...MCP_ROUTES];
+    // Fastify's tree leaves out what comes before the star.
+    expect([app.hasRoute({ method: "GET", url: "/.well-known/*" }), app.hasRoute({ method: "GET", url: "*" }), app.hasRoute({ method: "GET", url: "/*" })]).toEqual([true, false, false]);
+    const expected = [...ROUTES.map((route) => `${route.method} ${route.pattern}`), ...OPEN_ROUTES, "GET *", ...MCP_ROUTES];
     expect(registeredRoutes(app.printRoutes({ commonPrefix: false })).toSorted()).toEqual(expected.toSorted());
   });
 

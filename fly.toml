@@ -1,0 +1,41 @@
+# One BrowserNet on Fly.io. README.md, "Put it on the internet", goes through it step by step.
+app = "browsernet"
+primary_region = "iad"
+
+# Ctrl+C for a server. It then finishes what it is doing, which takes up to 20 seconds.
+kill_signal = "SIGTERM"
+kill_timeout = 30
+# For the moments that need more than the memory below, such as a backup.
+swap_size_mb = 512
+
+[build]
+
+[env]
+  # Has to be the address that people open. With a domain of your own, change it here.
+  BROWSERNET_PUBLIC_URL = "https://browsernet.fly.dev"
+  BROWSERNET_VISITOR_HEADER = "fly-client-ip"
+  # Traffic costs $0.02 a GB, and strangers can cause it. This keeps it under $2 a month.
+  BROWSERNET_MAX_DAILY_MB = "3000"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # Orders are followed and texts are answered while nobody has a page open.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    grace_period = "60s"
+    interval = "30s"
+    timeout = "5s"
+
+# There is only ever one of these: a second one waits for the lock on the database, and then gives up.
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+
+[[restart]]
+  policy = "always"

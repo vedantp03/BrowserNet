@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ExternalLink } from "../components/external-link.tsx";
-import { formatCountdown, formatDuration, formatRate } from "../lib/format.ts";
+import { formatCountdown, formatDuration, formatRate, timesIn, zoneFrom } from "../lib/format.ts";
 import { plainText, safeLink } from "../lib/text.ts";
 
 describe("plainText", () => {
@@ -83,5 +83,25 @@ describe("numbers in words", () => {
     expect(formatDuration(59_600)).toBe("1 min");
     expect(formatDuration(125_000)).toBe("2 min 5 s");
     expect(formatDuration(3_900_000)).toBe("1 h 5 min");
+  });
+});
+
+describe("times", () => {
+  const AT = "2026-12-24T04:05:09.000Z";
+
+  it("are the ones on the reader's own clock, with the day that goes with them", () => {
+    const [york, delhi] = [timesIn(zoneFrom("America/New_York", true)), timesIn(zoneFrom("Asia/Kolkata", true))];
+    expect([york.dayTime(AT), york.day(AT), york.clock(AT)]).toEqual(["Dec 23, 11:05 PM", "Wednesday, December 23", "11:05:09 PM"]);
+    expect([delhi.dayTime(AT), delhi.day(AT)]).toEqual(["Dec 24, 9:35 AM", "Thursday, December 24"]);
+  });
+
+  it("say which zone they are in while the server can only guess", () => {
+    expect(timesIn({ name: "UTC", isGuess: true }).dayTime(AT)).toBe("Dec 24, 4:05 AM UTC");
+    expect(zoneFrom(undefined, true).isGuess).toBe(true);
+    expect(zoneFrom(undefined, false).isGuess).toBe(false);
+  });
+
+  it("do not trust what a browser calls a time zone", () => {
+    for (const cookie of ["", "Mars/Olympus", "America/New_York; x", "x".repeat(10_000)]) expect(zoneFrom(cookie, true)).toEqual(zoneFrom(undefined, true));
   });
 });

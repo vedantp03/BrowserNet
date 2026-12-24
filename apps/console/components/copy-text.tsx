@@ -28,6 +28,10 @@ export function CopyText({ text, label }: { text: string; label: string }) {
       <button type="button" className="button button-small" onClick={copy} aria-label={`Copy: ${label}`}>
         {state === "copied" ? "Copied" : state === "failed" ? "Select it" : "Copy"}
       </button>
+      {/* The name of the button stays, so a screen reader hears it from here. */}
+      <span role="status" className="visually-hidden">
+        {state === "copied" ? "Copied" : state === "failed" ? "It could not be copied. Select the text instead." : ""}
+      </span>
     </div>
   );
 }

@@ -9,6 +9,7 @@ import { PurchaseList } from "@/components/purchase-list.tsx";
 import { QuoteRows } from "@/components/quote-rows.tsx";
 import { Row, Sheet } from "@/components/sheet.tsx";
 import { ConnectShop } from "@/components/store-account.tsx";
+import { isOnInternet } from "@/lib/agent-apps.ts";
 import { plural } from "@/lib/format.ts";
 import { groupOpen, headline, inProgress, listVersion, splitCancelled } from "@/lib/purchases.ts";
 import { agentName, FINISHED_LIMIT, loadAgents, loadInfo, loadPurchases, loadStoreAccount, loadTexts } from "@/lib/server.ts";
@@ -37,7 +38,7 @@ function HowToStart() {
 }
 
 /** For somebody who has just signed in with their phone. After these two, everything can happen by text. */
-async function FirstSteps({ hasAgent, account }: { hasAgent: boolean; account: StoreAccountStatus | null }) {
+async function FirstSteps({ hasAgent, account, isPublic }: { hasAgent: boolean; account: StoreAccountStatus | null; isPublic: boolean }) {
   const texts = await loadTexts();
   return (
     <section aria-labelledby="start-heading" className="block">
@@ -47,8 +48,8 @@ async function FirstSteps({ hasAgent, account }: { hasAgent: boolean; account: S
           <p className="lead">Connect your shopping agent{hasAgent && " - done"}</p>
           {!hasAgent && (
             <>
-              <p>Claude Code, Codex, Cursor or another one. It finds things and asks for them, and can never approve a purchase.</p>
-              <p className="only-touch">These run on a computer, so do this step there. You can sign in on both.</p>
+              <p>{isPublic ? "Claude, ChatGPT, Claude Code, Codex, Cursor or another one." : "Claude Code, Codex, Cursor or another one."} It finds things and asks for them, and can never approve a purchase.</p>
+              {!isPublic && <p className="only-touch">These run on a computer, so do this step there. You can sign in on both.</p>}
               <Link href="/connections#connect" className="button">
                 Choose your agent
               </Link>
@@ -172,7 +173,7 @@ export default async function PurchasesPage() {
           {finished.length === FINISHED_LIMIT && <p className="note">Only the latest {FINISHED_LIMIT} are listed.</p>}
         </section>
       )}
-      {empty && (hasAccounts ? <FirstSteps hasAgent={hasAgent} account={account} /> : <HowToStart />)}
+      {empty && (hasAccounts ? <FirstSteps hasAgent={hasAgent} account={account} isPublic={info.ok && isOnInternet(info.data.mcpUrl)} /> : <HowToStart />)}
     </>
   );
 }

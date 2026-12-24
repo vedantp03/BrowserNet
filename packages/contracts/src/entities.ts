@@ -294,7 +294,9 @@ export const ReceiptSchema = z.object({
   lines: z.array(LineSchema),
   totals: TotalsSchema,
   currency: CurrencySchema,
+  /** Null when no card paid, as with play money. */
   card: z.object({ brand: z.string(), last4: z.string() }).nullable(),
+  isPlayMoney: z.boolean(),
   approvedBy: z.string(),
   approvedAt: z.iso.datetime(),
   confirmedAt: z.iso.datetime(),

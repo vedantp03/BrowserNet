@@ -1,8 +1,8 @@
 import { type Failure, formatMoney, type Handoff, type Order, type Purchase, type Receipt, type Shipment } from "@browsernet/contracts";
 import { FAILURE_COPY, HANDOFF_COPY } from "../lib/copy.ts";
-import { formatDayTime } from "../lib/format.ts";
 import { isPlayed, paymentFact } from "../lib/purchases.ts";
 import { plainText } from "../lib/text.ts";
+import { localTimes } from "../lib/times.ts";
 import { ExternalLink } from "./external-link.tsx";
 import { RefreshButton } from "./refresh-button.tsx";
 import { Row, Sheet } from "./sheet.tsx";
@@ -134,7 +134,8 @@ function DeliveryRow({ order }: { order: Order }) {
   );
 }
 
-export function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt: Receipt | null }) {
+export async function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt: Receipt | null }) {
+  const { dayTime } = await localTimes();
   const { order, approval, card } = purchase;
   if (!order) return null;
   const total = formatMoney(order.total, order.currency);
@@ -164,7 +165,7 @@ export function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt:
           <bdi>{plainText(order.label ?? order.id, 120)}</bdi>
         </p>
         {isPlay ? <p className="note">BrowserNet made this number up. The store does not know it.</p> : <ExternalLink url={order.permalinkUrl}>Open the order page</ExternalLink>}
-        {!isPlay && purchase.orderCheckedAt && <p className="note">BrowserNet last checked it with the merchant on {formatDayTime(purchase.orderCheckedAt)}.</p>}
+        {!isPlay && purchase.orderCheckedAt && <p className="note">BrowserNet last checked it with the merchant on {dayTime(purchase.orderCheckedAt)}.</p>}
       </Row>
       {!isPlay && <DeliveryRow order={order} />}
       <Row label="Order total">
@@ -189,12 +190,12 @@ export function OrderSheet({ purchase, receipt }: { purchase: Purchase; receipt:
       )}
       {approval && (
         <Row label="Approved">
-          <p>By you, {formatDayTime(approval.approvedAt)}</p>
+          <p>By you, {dayTime(approval.approvedAt)}</p>
         </Row>
       )}
       {receipt ? (
         <Row label="Confirmed">
-          <p>{formatDayTime(receipt.confirmedAt)}</p>
+          <p>{dayTime(receipt.confirmedAt)}</p>
           <p className="note">
             Record seal <code>{plainText(receipt.auditHead, 16)}</code>
           </p>

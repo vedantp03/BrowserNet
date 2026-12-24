@@ -258,6 +258,15 @@ describe("get_receipt and cancel_purchase", () => {
     const result = await call("get_receipt", { purchase_id: "pur_1" });
     expect(result.data).toMatchObject({ receipt: { totals: { total: 5036 }, card: { last4: "1984" }, untrusted_merchant_data: { order_id: "ord_1" } } });
     expect(result.text).toMatch(/\$50\.36/);
+    expect(result.text).toContain("Paid with visa ending in 1984.");
+  });
+
+  it("says when nobody paid anything", async () => {
+    const { call } = await connect(() => ok({ ...RECEIPT, card: null, isPlayMoney: true }));
+    const result = await call("get_receipt", { purchase_id: "pur_1" });
+    expect(result.data).toMatchObject({ receipt: { play_money: true, card: null } });
+    expect(result.text).toContain("The store got no order, and nobody paid anything.");
+    expect(result.text).not.toContain("Paid with");
   });
 
   it("does not let a missing receipt look like a failed payment", async () => {

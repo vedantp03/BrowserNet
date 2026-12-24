@@ -1,7 +1,7 @@
 import type { StoreAccountStatus } from "@browsernet/contracts";
 import { connectShop, disconnectShop } from "../app/connections/actions.ts";
-import { formatDayTime } from "../lib/format.ts";
 import { plainText } from "../lib/text.ts";
+import { localTimes } from "../lib/times.ts";
 import { ActionButton } from "./action-button.tsx";
 import { Countdown } from "./countdown.tsx";
 import { ExternalLink } from "./external-link.tsx";
@@ -48,7 +48,8 @@ export function ConnectShop({ account, now }: { account: StoreAccountStatus; now
 }
 
 /** The owner's account at Shop, which knows where orders go. */
-export function StoreAccountSheet({ account, now }: { account: StoreAccountStatus; now: number }) {
+export async function StoreAccountSheet({ account, now }: { account: StoreAccountStatus; now: number }) {
+  const { dayTime } = await localTimes();
   if (account.state === "connected") {
     return (
       <Sheet>
@@ -64,8 +65,8 @@ export function StoreAccountSheet({ account, now }: { account: StoreAccountStatu
           <p className="note">This is the preferred address in your Shop account. Change it there.</p>
         </Row>
         <Row label="Connection">
-          {account.connectedAt !== null && <p>Connected on {formatDayTime(account.connectedAt)}.</p>}
-          {account.expiresAt !== null && <p>Shop ends it on {formatDayTime(account.expiresAt)}. You can then connect it again.</p>}
+          {account.connectedAt !== null && <p>Connected on {dayTime(account.connectedAt)}.</p>}
+          {account.expiresAt !== null && <p>Shop ends it on {dayTime(account.expiresAt)}. You can then connect it again.</p>}
           <ExternalLink url={account.manageUrl}>Manage it at Shop</ExternalLink>
           <ActionButton action={disconnectShop} busy="Disconnecting" label="Disconnect Shop" confirm="Disconnect Shop? Your agents cannot buy anything, and BrowserNet cannot follow your orders, until you connect it again.">
             Disconnect

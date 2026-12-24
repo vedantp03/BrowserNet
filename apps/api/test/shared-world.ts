@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import { type AccountInfo, AccountInfoSchema, NewInvitationSchema, PhoneCodeAnswerSchema, type PhoneSignIn, PhoneSignInAnswerSchema, PhoneSignInSchema, Secret, TextConversationSchema } from "@browsernet/contracts";
-import { type Database, openPglite } from "@browsernet/core";
+import { type Database, openPglite, openPostgres } from "@browsernet/core";
 import { expect, onTestFinished, vi } from "vitest";
 import { FakeShop } from "../../../packages/shop/test/fake-shop.ts";
 import { PHOTON_KEY, PROJECT, startFakePhoton } from "../../../packages/texting/test/fake-photon.ts";
+import { newDatabase, POSTGRES_URL } from "../../../packages/core/test/real-postgres.ts";
 import { type SharedOptions, type Shared, startShared } from "../src/shared.ts";
 import { newVaultKey } from "../src/vault.ts";
 
@@ -27,9 +28,17 @@ export interface Answer {
 
 export const codeIn = (text: string | undefined): string => /^(\d{8}) is your BrowserNet code/.exec(text ?? "")?.[1] ?? "no code";
 
+/** On a real server where one is at hand. There, several statements run at the same time. */
+async function openDatabase(): Promise<Database> {
+  if (POSTGRES_URL === undefined) return openPglite();
+  const { url, drop } = await newDatabase(POSTGRES_URL);
+  const database = openPostgres({ connectionString: url });
+  return { ...database, close: () => database.close().then(drop) };
+}
+
 /** A BrowserNet that people share, with stand-ins for Photon and Shop. The database outlives restarts. */
 export async function openWorld({ database: given, ...options }: Partial<SharedOptions> = {}) {
-  const [photon, shop, kept] = await Promise.all([startFakePhoton(), new FakeShop().start(), given ?? openPglite()]);
+  const [photon, shop, kept] = await Promise.all([startFakePhoton(), new FakeShop().start(), given ?? openDatabase()]);
   const database: Database = { ...kept, close: async () => undefined };
   const key = options.key ?? new Secret(newVaultKey());
   /** How far the clock is ahead. */

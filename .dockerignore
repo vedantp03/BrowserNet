@@ -1,0 +1,12 @@
+# Only what the server needs, so that nothing private gets into the image by accident.
+*
+!package.json
+!package-lock.json
+!tsconfig.json
+!apps
+!packages
+**/.*
+**/node_modules
+**/test
+**/*.log
+**/*.tsbuildinfo

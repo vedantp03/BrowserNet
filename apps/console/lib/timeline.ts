@@ -105,7 +105,15 @@ export function humanizeEventType(type: string): string {
   return rest.length === 0 ? title : `${title}: ${rest.map(words).join(", ")}`;
 }
 
-function describe(event: AuditEvent, approved: boolean, isPlay: boolean): string | null {
+/** What the record of a purchase does not say itself. */
+export interface TimelineOf {
+  /** Paid with play money. */
+  isPlay?: boolean;
+  /** The owner asked for it themselves, in a text. */
+  isByText?: boolean;
+}
+
+function describe(event: AuditEvent, approved: boolean, { isPlay = false, isByText = false }: TimelineOf): string | null {
   if (isPlay && Object.hasOwn(PLAY_COPY, event.type)) return PLAY_COPY[event.type] ?? null;
   if (event.type === "wallet.spend_requested") return SPEND_COPY[String(event.data.status)] ?? "The wallet answered BrowserNet's request for a card.";
   if (!event.type.startsWith("state.")) return Object.hasOwn(EVENT_COPY, event.type) ? (EVENT_COPY[event.type] ?? null) : null;
@@ -113,6 +121,7 @@ function describe(event: AuditEvent, approved: boolean, isPlay: boolean): string
   if (!state.success) return null;
   if (state.data === "confirmed" && event.actor === "owner") return "You said which order this is.";
   if (state.data === "draft" && event.data.from === "on_hold") return event.actor === "owner" ? "You had BrowserNet try again." : "Your Shop account was ready, so BrowserNet tried again.";
+  if (state.data === "draft" && isByText) return "You asked for this by text.";
   if (state.data === "abandoned" && event.actor === "owner" && approved) return "You called the purchase off.";
   return (state.data === "abandoned" && WHO_CALLED_IT_OFF[event.actor]) || STATE_EVENT_COPY[state.data];
 }
@@ -130,12 +139,12 @@ function detail({ type, data }: AuditEvent): string | null {
   return null;
 }
 
-export function toTimeline(events: readonly AuditEvent[], isPlay = false): TimelineEntry[] {
+export function toTimeline(events: readonly AuditEvent[], of: TimelineOf = {}): TimelineEntry[] {
   const approved = events.some(({ type }) => type === "state.approved");
   return [...events]
     .sort((a, b) => a.seq - b.seq)
     .map((event) => {
-      const known = describe(event, approved, isPlay);
+      const known = describe(event, approved, of);
       return {
         seq: event.seq,
         at: event.at,

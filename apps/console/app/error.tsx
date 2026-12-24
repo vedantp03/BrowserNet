@@ -5,7 +5,7 @@ export default function ErrorPage({ retry }: { error: unknown; retry: () => void
     <>
       <header className="page-head">
         <h1>This page could not be shown</h1>
-        <p className="lede">Something went wrong in the console. This page did not approve or pay anything. The console’s log has the cause.</p>
+        <p className="lede">Something went wrong in BrowserNet. If you had just pressed a button, it may or may not have worked. Try again to see where things stand.</p>
       </header>
       <button type="button" className="button button-primary" onClick={() => retry()}>
         Try again

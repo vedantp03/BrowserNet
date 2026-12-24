@@ -40,10 +40,14 @@ export interface SharedOptions extends StoresOptions {
   /** People sign in with their phones, so there is no way in without it. */
   photon: PhotonOptions;
   consoleUrl?: string;
+  /** Where all of it is found when it is on the internet, the console too. */
+  publicUrl?: string;
   port?: number;
   clock?: () => number;
   /** The first wait after a space did not open. Only tests change it. */
   retryMs?: number;
+  /** Phones whose requests for codes are counted. Only tests change it. */
+  maxCounted?: number;
   report?: (context: string, error: unknown) => void;
 }
 
@@ -93,7 +97,7 @@ async function forEach<T>(items: T[], atOnce: number, work: (item: T) => Promise
 }
 
 /** One BrowserNet for many people. Each has a space of their own, and signs in with their phone. */
-export async function startShared({ key, database, photon, consoleUrl = DEFAULT_CONSOLE_URL, port = DEFAULT_API_PORT, clock = Date.now, retryMs = RETRY_MS, report = defaultReport, ...options }: SharedOptions): Promise<Shared> {
+export async function startShared({ key, database, photon, publicUrl, consoleUrl = publicUrl ?? DEFAULT_CONSOLE_URL, port = DEFAULT_API_PORT, clock = Date.now, retryMs = RETRY_MS, report = defaultReport, ...options }: SharedOptions): Promise<Shared> {
   const closers: Closer[] = [() => database.close()];
   try {
     const vault = createVault(key);
@@ -130,6 +134,9 @@ export async function startShared({ key, database, photon, consoleUrl = DEFAULT_
           files: { agents: area.file("agents"), texts: area.file("texts"), helper: area.file("helper") },
           // Nobody's agent runs on a computer that they share with others.
           helperHome: null,
+          ...(publicUrl !== undefined && { connectionsUrl: `${publicUrl}/connections` }),
+          // Only with a registration does Shop let BrowserNet renew a connection.
+          isShopLasting: options.shopRegistration !== undefined,
           openPhone: async (texts) => {
             const files = { account: area.file("phone"), state: area.file("phone-state") };
             const { owner } = await phoneIn(files.account);
@@ -180,7 +187,7 @@ export async function startShared({ key, database, photon, consoleUrl = DEFAULT_
       onOther: (event) => desk.receive(event),
       clock,
     });
-    const desk = openFrontDesk({ people, service, hub, phoneOf: async (person) => (await homeOf(person)).space.phone, consoleUrl, clock });
+    const desk = openFrontDesk({ people, service, hub, phoneOf: async (person) => (await homeOf(person)).space.phone, consoleUrl, clock, ...(options.maxCounted !== undefined && { maxCounted: options.maxCounted }) });
     closers.push(() => hub.close());
     closers.push(async () => {
       isClosing = true;
@@ -291,6 +298,7 @@ export async function startShared({ key, database, photon, consoleUrl = DEFAULT_
         clock,
       }),
       accounts,
+      publicUrl,
       info: { mode: stores.mode, limits: stores.limits, canTextPhones: true, stdio: null },
     });
     const apiUrl = await listenForAgents(api, port, closers);

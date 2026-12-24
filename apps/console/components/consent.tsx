@@ -1,22 +1,23 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { answer } from "../app/connect/[id]/actions.ts";
-import { formatDayTime } from "../lib/format.ts";
+import { submitting } from "./submitting.ts";
+import { useAnswer } from "./use-answer.ts";
 import { useIsReady } from "./use-is-ready.ts";
 
 interface EarlierAgent {
   id: string;
   name: string;
-  connectedAt: string;
-  disconnectedAt: string | null;
+  /** When it was connected or disconnected, in words. */
+  since: string;
   /** The app asks from somewhere this agent has never signed in from. */
   isNewPlace: boolean;
 }
 
 /** `appName` and the names of earlier agents are already cleaned. */
 export function Consent({ request }: { request: { id: string; appName: string; earlier: EarlierAgent[] } }) {
-  const [result, run, pending] = useActionState(answer, null);
+  const [result, run, pending] = useAnswer(answer);
   const [choice, setChoice] = useState("new");
   const isReady = useIsReady();
   const done = useRef<HTMLDivElement>(null);
@@ -43,7 +44,7 @@ export function Consent({ request }: { request: { id: string; appName: string; e
   const { earlier } = request;
   const chosen = earlier.find(({ id }) => id === choice);
   return (
-    <form action={run} className="decision">
+    <form action={run} onSubmit={submitting(run)} className="decision">
       <input type="hidden" name="requestId" value={request.id} />
       {earlier.length > 0 && (
         <fieldset className="choices">
@@ -52,14 +53,14 @@ export function Consent({ request }: { request: { id: string; appName: string; e
             <input type="radio" name="agent" value="new" checked={choice === "new"} onChange={() => setChoice("new")} />
             <span>No, it is a new one</span>
           </label>
-          {earlier.map(({ id, name, connectedAt, disconnectedAt, isNewPlace }) => (
+          {earlier.map(({ id, name, since, isNewPlace }) => (
             <label key={id}>
               {/* Choosing this one brings up a warning, which needs the scripts. */}
               <input type="radio" name="agent" value={id} checked={choice === id} onChange={() => setChoice(id)} disabled={isNewPlace && !isReady} />
               <span>
                 Yes, it is {name}
                 <span className="note">
-                  {disconnectedAt === null ? `Connected on ${formatDayTime(connectedAt)}` : `Disconnected on ${formatDayTime(disconnectedAt)}`}. This app would see everything that agent has asked for.
+                  {since}. This app would see everything that agent has asked for.
                 </span>
               </span>
             </label>
@@ -79,11 +80,15 @@ export function Consent({ request }: { request: { id: string; appName: string; e
         </div>
       )}
       <div role="alert">{result?.kind === "refused" && <p className="callout">{result.message}</p>}</div>
+      {/* Only a script can lead back to the app, and an answer that does not get there is lost. */}
+      <noscript>
+        <p className="callout">This page needs JavaScript, because it leads you back to the app afterwards.</p>
+      </noscript>
       <div className="actions">
-        <button type="submit" name="answer" value="connect" className="button button-primary" disabled={pending}>
+        <button type="submit" name="answer" value="connect" className="button button-primary" disabled={pending || !isReady}>
           {pending ? "Connecting" : "Connect"}
         </button>
-        <button type="submit" name="answer" value="decline" className="button" disabled={pending} formNoValidate>
+        <button type="submit" name="answer" value="decline" className="button" disabled={pending || !isReady} formNoValidate>
           Do not connect
         </button>
       </div>

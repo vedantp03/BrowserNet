@@ -1,10 +1,12 @@
 "use client";
 
 import type { Payer } from "@browsernet/contracts";
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { approvePurchase, declinePurchase } from "../app/purchases/[id]/actions.ts";
 import { formatCountdown } from "../lib/format.ts";
+import { UNCLEAR } from "../lib/unclear.ts";
 import { RefreshButton } from "./refresh-button.tsx";
+import { useAnswer } from "./use-answer.ts";
 import { useRemaining } from "./use-remaining.ts";
 
 interface Props {
@@ -27,8 +29,10 @@ interface Props {
  */
 export function DecisionPanel({ purchaseId, quoteHash, amount, expiresAt, now, statusId, payer }: Props) {
   const [seen, setSeen] = useState({ quoteHash, amount });
-  const [approval, approveAction, approving] = useActionState(approvePurchase, null);
-  const [refusal, declineAction, declining] = useActionState(declinePurchase, null);
+  const [approval, approveAction, approving] = useAnswer(approvePurchase, UNCLEAR.approval);
+  const [refusal, declineAction, declining] = useAnswer(declinePurchase, UNCLEAR.decline);
+  /** The button that was pressed last. */
+  const [pressed, setPressed] = useState<"approve" | "decline" | null>(null);
   const remaining = useRemaining(expiresAt, now);
   const panel = useRef<HTMLDivElement>(null);
   const sent = useRef(false);
@@ -49,7 +53,8 @@ export function DecisionPanel({ purchaseId, quoteHash, amount, expiresAt, now, s
   const outdated = !changed && approval?.kind === "quote_changed" && approval.quoteHash === seen.quoteHash;
   const expired = remaining === 0;
   const busy = approving || declining;
-  const message = approval?.kind === "refused" ? approval.message : refusal?.kind === "refused" ? refusal.message : null;
+  const answer = pressed === "decline" ? refusal : pressed === "approve" ? approval : (approval ?? refusal);
+  const message = answer?.kind === "refused" ? answer.message : null;
 
   const acknowledge = () => {
     setSeen({ quoteHash, amount });
@@ -94,7 +99,7 @@ export function DecisionPanel({ purchaseId, quoteHash, amount, expiresAt, now, s
         )}
         {!expired && outdated && <RefreshButton primary />}
         {!expired && !changed && !outdated && (
-          <form action={approveAction}>
+          <form action={approveAction} onSubmit={() => setPressed("approve")}>
             <input type="hidden" name="purchaseId" value={purchaseId} />
             <input type="hidden" name="quoteHash" value={seen.quoteHash} />
             <button type="submit" className="button button-primary" disabled={busy}>
@@ -102,7 +107,7 @@ export function DecisionPanel({ purchaseId, quoteHash, amount, expiresAt, now, s
             </button>
           </form>
         )}
-        <form action={declineAction}>
+        <form action={declineAction} onSubmit={() => setPressed("decline")}>
           <input type="hidden" name="purchaseId" value={purchaseId} />
           <button type="submit" className="button" disabled={busy}>
             {declining ? "Declining" : "Decline"}

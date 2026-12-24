@@ -132,20 +132,21 @@ describe("signing in as an agent app", () => {
     expect((await app.authorize(clientId, { redirect_uri: "http://localhost:50123/callback" })).headers.location).toContain(`${CONSOLE_URL}/connect/`);
   });
 
-  it("tells the app about its other mistakes, without asking the owner", async () => {
+  it("stops at the app's other mistakes without asking the owner, and without leading the browser anywhere", async () => {
     const api = await openApi();
     const app = appFor(api);
     const clientId = String((await app.register()).body["client_id"]);
-    for (const [changes, error] of [
-      [{ response_type: "token" }, "unsupported_response_type"],
-      [{ code_challenge: undefined }, "invalid_request"],
-      [{ code_challenge_method: "plain" }, "invalid_request"],
-      [{ resource: "https://other.example/mcp" }, "invalid_target"],
+    for (const [changes, says] of [
+      [{ response_type: "token" }, "a kind of sign-in that BrowserNet does not have"],
+      [{ code_challenge: undefined }, "a kind of sign-in that BrowserNet does not have"],
+      [{ code_challenge_method: "plain" }, "a kind of sign-in that BrowserNet does not have"],
+      [{ resource: "https://other.example/mcp" }, "another address than the one of this BrowserNet"],
     ] as const) {
-      const { headers } = await app.authorize(clientId, changes);
-      const back = new URL(String(headers.location));
-      expect(back.origin, error).toBe("http://localhost:33418");
-      expect(Object.fromEntries(back.searchParams)).toEqual({ error, state: "st&te=1", iss: HOST });
+      const response = await app.authorize(clientId, changes);
+      expect(response.statusCode, says).toBe(400);
+      expect(response.headers.location).toBeUndefined();
+      expect(response.headers["content-type"]).toContain("text/plain");
+      expect(response.body).toContain(says);
     }
   });
 

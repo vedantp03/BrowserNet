@@ -114,7 +114,7 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     } else if (path === "/v1/texts/phone" && post) {
       const { owner } = PhoneSetupSchema.parse(JSON.parse(body));
       const problem = /\d{10}/.test(owner.replaceAll(" ", "")) ? null : NO_PHONE;
-      if (problem === null) api.texts = { ...api.texts, phone: { state: "waiting", owner: "the number ending in 0100", number: "+14155550199", problem: null } };
+      if (problem === null) api.texts = { ...api.texts, phone: { state: "waiting", owner: "+1 ... 0100", number: "+14155550199", problem: null } };
       json(response, 200, { problem });
     } else if (path === "/v1/texts/phone/disconnect" && post) {
       api.texts = { ...api.texts, phone: null };
