@@ -373,6 +373,15 @@ describe("after the submit", () => {
     expect(wallet.cancelled).toEqual([]);
   });
 
+  it("gives the spend back when the merchant later says that there is no order", async () => {
+    const handoff = { reason: "THREE_DS_REQUIRED", message: "Authenticate", continueUrl: "http://localhost:4300/3ds" } as const;
+    const { service, purchase, route, wallet } = await run({ script: { execute: submitting(() => ({ kind: "handoff", handoff })), inspect: () => ({ kind: "handoff", handoff }) } });
+    expect(purchase.state).toBe("handed_off");
+    route.script = { inspect: none(true) };
+    await reach(service, purchase.id, "failed");
+    await eventually(() => wallet.cancelled.length === 1, "the spend is cancelled");
+  });
+
   it("records an order with a different total and flags it", async () => {
     const { purchase, types } = await run({ script: { execute: submitting(() => ({ kind: "confirmed", order: orderFor({ total: 5386 }) })) } });
     expect(purchase).toMatchObject({ state: "confirmed", order: { total: 5386 }, approval: { total: 5036 } });

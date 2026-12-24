@@ -181,16 +181,22 @@ describe("one connection for everybody", () => {
     expect(reports).toEqual(["left out a text, because nobody dealt with it for a day"]);
   });
 
-  it("says so when the connection does not come back", async () => {
-    const { photon, reports, join } = await open();
+  it("says so when the connection does not come back, and since when", async () => {
+    let now = 1_000;
+    const { photon, reports, join, hub } = await open({ clock: () => now });
     const ann = join(ANN);
     await until(() => expect(ann.kinds()).toEqual([null]));
+    expect(hub().cutOffSince()).toBeNull();
     photon.key = "another";
     photon.cutOff();
+    await until(() => expect(hub().cutOffSince()).toBe(1_000));
+    now = 2_000;
     await until(() => expect(reports).toEqual(["nobody's texts get through. This goes on trying"]));
+    expect(hub().cutOffSince()).toBe(1_000);
     photon.key = PHOTON_KEY;
     photon.receive("back", { from: ANN });
     await until(() => expect(ann.texts()).toEqual(["back"]));
+    expect(hub().cutOffSince()).toBeNull();
   });
 
   it("starts a new account's stream from now", async () => {

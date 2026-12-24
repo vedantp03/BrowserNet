@@ -36,9 +36,9 @@ export const connectStore = (headers: HeaderReader, source: ApiSource) => run(he
 export const disconnectStore = (headers: HeaderReader, source: ApiSource) => run(headers, source, (api) => api.disconnectStore(), () => null);
 
 export async function sendText(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
-  const incoming = IncomingTextSchema.safeParse({ text: form.get("text") });
+  const incoming = IncomingTextSchema.safeParse({ text: form.get("text"), seen: form.get("seen") || null });
   if (!incoming.success) return refused("Write something of up to 500 characters.");
-  return run(headers, source, (api) => api.sendText(incoming.data.text), () => null);
+  return run(headers, source, (api) => api.sendText(incoming.data), () => null);
 }
 
 /** Its answer says in words for the owner why something was not done. */

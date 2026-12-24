@@ -9,7 +9,14 @@ import { createLimits, type Limit } from "./limits.ts";
 
 /** More than any form or message of an agent needs. The API takes no more either. */
 const MAX_BODY_BYTES = 128 * 1024;
+/** For the network in front, which starts a server anew that does not answer here. */
 const HEALTH_PATH = "/healthz";
+/** For something that watches from outside, and tells whoever runs BrowserNet. */
+const STATUS_PATH = "/status";
+/** It may take the database a moment, but whoever asks does not wait for ever. */
+const STATUS_MS = 8_000;
+/** Anybody can ask, so the answer is kept for a while. */
+const STATUS_AGE_MS = 10_000;
 const HEALTH_MS = 3_000;
 const CLOSE_GRACE_MS = 1_000;
 
@@ -62,6 +69,8 @@ export interface GateOptions {
   consolePort: number;
   /** The header in which the network in front says who the visitor is. Null when there is nothing in front. */
   visitorHeader: string | null;
+  /** What has to work besides the console and the way for agents, each under a name that anybody may read. */
+  parts?: Record<string, () => boolean | Promise<boolean>>;
   /** What it may send in one day, in UTC. Whoever runs it pays for that, and strangers can cause it. Null for no limit. */
   maxDailyBytes?: number | null;
   clock?: () => number;
@@ -104,12 +113,13 @@ const countOf = (raw: string[], wanted: string): number => raw.filter((name, i) 
  * and this passes on what is for them: agents to `/mcp` and the sign-in for apps, everybody else to the
  * console. The rest of the API has no way in from outside.
  */
-export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, consolePort, visitorHeader, maxDailyBytes = null, clock = Date.now, say = console.log }: GateOptions): Promise<Gate> {
+export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, consolePort, visitorHeader, parts = {}, maxDailyBytes = null, clock = Date.now, say = console.log }: GateOptions): Promise<Gate> {
   const { host: publicHost } = new URL(publicUrl);
   const limits = createLimits(LIMITS, clock);
   /** Fingerprints of their keys. */
   const knownAgents = new Set<string>();
   const sent = { day: 0, bytes: 0, isOver: false };
+  let status: { trouble: Promise<string[]>; at: number } | null = null;
   let isClosing = false;
 
   function refuse(incoming: IncomingMessage, response: ServerResponse, status: number, code: string, message: string, headers: Record<string, string> = {}): void {
@@ -135,18 +145,38 @@ export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, con
 
   const pathOf = (incoming: IncomingMessage): string => (incoming.url ?? "").split("?", 1)[0] ?? "";
 
+  const isUp = (address: string): Promise<boolean> =>
+    fetch(address, { signal: AbortSignal.timeout(HEALTH_MS), redirect: "manual" }).then(
+      async (answer) => {
+        await answer.body?.cancel();
+        return answer.status === 200;
+      },
+      () => false,
+    );
+  const neighbours = { agents: () => isUp(`http://127.0.0.1:${apiPort}/healthz`), pages: () => isUp(`http://127.0.0.1:${consolePort}/icon.svg`) };
+  const json = { "content-type": "application/json", "cache-control": "no-store" };
+
   async function health(incoming: IncomingMessage, response: ServerResponse): Promise<void> {
-    const answers = async (address: string, wanted: number): Promise<boolean> =>
-      fetch(address, { signal: AbortSignal.timeout(HEALTH_MS), redirect: "manual" }).then(
-        async (answer) => {
-          await answer.body?.cancel();
-          return answer.status === wanted;
-        },
-        () => false,
-      );
-    const [api, console] = await Promise.all([answers(`http://127.0.0.1:${apiPort}/healthz`, 200), answers(`http://127.0.0.1:${consolePort}/icon.svg`, 200)]);
-    if (api && console && !isClosing) response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end('{"ok":true}');
+    const [api, console] = await Promise.all([neighbours.agents(), neighbours.pages()]);
+    if (api && console && !isClosing) response.writeHead(200, json).end('{"ok":true}');
     else refuse(incoming, response, 503, "UNAVAILABLE", "BrowserNet is not ready");
+  }
+
+  /** The names of what does not work. */
+  async function findTrouble(): Promise<string[]> {
+    const works = async (check: () => boolean | Promise<boolean>): Promise<boolean> => {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<boolean>((resolve) => void (timer = setTimeout(resolve, STATUS_MS, false)));
+      return Promise.race([(async () => check())().catch(() => false), late]).finally(() => clearTimeout(timer));
+    };
+    const all = await Promise.all(Object.entries({ ...neighbours, ...parts }).map(async ([name, check]) => ((await works(check)) ? [] : [name])));
+    return all.flat();
+  }
+
+  async function tellStatus(response: ServerResponse): Promise<void> {
+    if (status === null || clock() - status.at >= STATUS_AGE_MS) status = { trouble: findTrouble(), at: clock() };
+    const trouble = await status.trouble;
+    response.writeHead(trouble.length === 0 ? 200 : 503, json).end(JSON.stringify(trouble.length === 0 ? { ok: true } : { ok: false, trouble }));
   }
 
   function handle(incoming: IncomingMessage, response: ServerResponse): void {
@@ -172,6 +202,8 @@ export async function openGate({ publicUrl, port, host = "0.0.0.0", apiPort, con
     // A key that was good names whose it is, and all of their agents count together. Anybody can have a great many.
     const wait = agent !== null && knownAgents.has(agent) ? limits.take("agent", personIn(key ?? "") ?? agent) : (limits.take(kind, visitor) ?? (special && limits.take(special, visitor)));
     if (wait !== null) return refuse(incoming, response, 429, "RATE_LIMITED", TOO_MUCH_AT_ONCE, { "retry-after": String(wait) });
+
+    if (path === STATUS_PATH && reads) return void tellStatus(response);
 
     const tooLong = (): void => refuse(incoming, response, 413, "INVALID_REQUEST", "That is more than BrowserNet takes", { connection: "close" });
     if (Number(headers["content-length"] ?? 0) > MAX_BODY_BYTES) return tooLong();

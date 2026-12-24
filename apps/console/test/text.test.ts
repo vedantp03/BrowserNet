@@ -9,11 +9,13 @@ describe("plainText", () => {
   it("keeps ordinary text, accents and emoji sequences", () => {
     expect(plainText("Café crème, 2 × 250 g")).toBe("Café crème, 2 × 250 g");
     expect(plainText("\u{1f469}\u200d\u{1f373} apron")).toBe("\u{1f469}\u200d\u{1f373} apron");
+    expect(plainText("Made with \u2764\ufe0f")).toBe("Made with \u2764\ufe0f");
   });
 
   it("removes characters that hide or reorder text", () => {
     expect(plainText("Total \u202e00.1$\u202c")).toBe("Total 00.1$");
     expect(plainText("a\u200bb\u0000c\u001b[31md\ufeff")).toBe("abc[31md");
+    expect(plainText(`Final sale${"\u2800".repeat(80)}Paid\u3164`)).toBe("Final sale Paid");
   });
 
   it("puts everything on one line and caps the length", () => {

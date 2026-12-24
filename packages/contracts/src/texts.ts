@@ -35,7 +35,12 @@ export const TextConversationSchema = z.object({
 });
 export type TextConversation = z.infer<typeof TextConversationSchema>;
 
-export const IncomingTextSchema = z.strictObject({ text: z.string().trim().min(1).max(500) });
+export const IncomingTextSchema = z.strictObject({
+  text: z.string().trim().min(1).max(500),
+  /** The latest message that the owner had in front of them. A YES cannot be for one that came after it. Null when there was none. */
+  seen: TextMessageSchema.shape.id.max(200).nullable(),
+});
+export type IncomingText = z.infer<typeof IncomingTextSchema>;
 
 /**
  * Shopping by text message. Whoever calls `receive` vouches that the text comes from the owner: a YES in it
@@ -44,7 +49,7 @@ export const IncomingTextSchema = z.strictObject({ text: z.string().trim().min(1
 export interface TextLine {
   conversation(): TextConversation;
   /** Takes the text and returns at once. The answer follows in the conversation. */
-  receive(text: string): Promise<TextConversation>;
+  receive(text: IncomingText): Promise<TextConversation>;
 }
 
 export const PhoneSetupSchema = z.strictObject({

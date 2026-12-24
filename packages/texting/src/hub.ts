@@ -10,6 +10,8 @@ export interface PhoneHub {
   serviceFor(owner: string): PhoneService;
   /** The last thing that came in. A line that starts from here gets everything after it. */
   latest(): number;
+  /** Since when nothing has come in, or null while the connection stands. */
+  cutOffSince(): number | null;
   /** Lets go of what still waits for somebody who has no line any more. */
   forget(owner: string): void;
   close(): Promise<void>;
@@ -63,6 +65,7 @@ export async function openPhoneHub({ service, store, hasLine, onOther, clock = D
   const open = new Map<number, number>();
   let seen = saved?.account === service.account ? saved.cursor : 0;
   let isLive = false;
+  let cutOffSince: number | null = clock();
   let problem: unknown = null;
   let last: Promise<void> = Promise.resolve();
 
@@ -111,6 +114,7 @@ export async function openPhoneHub({ service, store, hasLine, onOther, clock = D
     for (const line of lines.values()) leaveOut(line, "nobody dealt with it for a day", ({ since }) => clock() - since > MAX_WAITING_MS);
     if (!isLive) {
       isLive = true;
+      cutOffSince = null;
       problem = null;
       wakeAll();
     }
@@ -145,6 +149,7 @@ export async function openPhoneHub({ service, store, hasLine, onOther, clock = D
       }
       if (closing.signal.aborted) return;
       isLive = false;
+      cutOffSince ??= clock();
       problem = why;
       wakeAll();
       if (clock() - since > STEADY_MS) attempt = 0;
@@ -209,6 +214,7 @@ export async function openPhoneHub({ service, store, hasLine, onOther, clock = D
   const running = run();
   return {
     latest: () => seen,
+    cutOffSince: () => cutOffSince,
     forget(owner) {
       const waiting = lines.get(owner)?.waiting ?? [];
       lines.delete(owner);

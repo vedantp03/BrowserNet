@@ -174,6 +174,25 @@ describe("how much one visitor can do", () => {
     expect(api.got).toHaveLength(1);
   });
 
+  it("tells whoever watches over it what does not work, and does not ask each time", async () => {
+    let now = 0;
+    const works = { database: true, texts: true };
+    const asked = vi.fn();
+    const { console, ask } = await open({ clock: () => now, parts: { database: () => (works.database ? true : Promise.reject(new Error("do-not-print"))), texts: async () => (asked(), works.texts) } });
+    expect(await ask("/status")).toMatchObject({ status: 200, body: '{"ok":true}' });
+    Object.assign(works, { database: false, texts: false });
+    console.state.status = 500;
+    expect((await ask("/status")).status).toBe(200);
+    expect(asked).toHaveBeenCalledTimes(1);
+    now += 10_000;
+    expect(await ask("/status")).toMatchObject({ status: 503, body: '{"ok":false,"trouble":["pages","database","texts"]}' });
+    expect(await ask("/status", { method: "HEAD" })).toMatchObject({ status: 503, body: "" });
+    expect(asked).toHaveBeenCalledTimes(2);
+    // The network in front would start the server anew, which does not bring back a database.
+    console.state.status = 200;
+    expect((await ask("/healthz")).status).toBe(200);
+  });
+
   it("ends for the day when all of them together have used up what it may send", async () => {
     let now = Date.UTC(2026, 11, 24, 23, 59);
     const said: string[] = [];

@@ -16,6 +16,7 @@ import {
   PurchaseStateSchema,
   ShipmentSchema,
   type Receipt,
+  replaceUnseen,
   TotalsSchema,
 } from "@browsernet/contracts";
 import { z } from "zod";
@@ -84,7 +85,7 @@ export type PurchaseView = z.infer<typeof PurchaseViewSchema>;
 
 export const ReceiptViewSchema = z.object({
   purchase_id: z.string(),
-  merchant_name: z.string(),
+  merchant_id: z.string(),
   order: OrderViewSchema,
   totals: TotalsSchema.describe("The approved amounts, in minor units"),
   currency: CurrencySchema,
@@ -99,7 +100,7 @@ export type ReceiptView = z.infer<typeof ReceiptViewSchema>;
 
 /** Drops control, invisible and direction-changing characters, which can hide text from a person but not from a model. */
 export function cleanText(text: string, maxLength = 500): string {
-  return text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ").slice(0, maxLength);
+  return replaceUnseen(text, " ").slice(0, maxLength);
 }
 
 function webUrl(url: string | undefined): string | undefined {
@@ -197,7 +198,7 @@ export function purchaseView(purchase: Purchase): PurchaseView {
 export function receiptView(receipt: Receipt): ReceiptView {
   return {
     purchase_id: receipt.purchaseId,
-    merchant_name: receipt.merchantName,
+    merchant_id: receipt.merchantId,
     order: orderView(receipt.order),
     totals: receipt.totals,
     currency: receipt.currency,
@@ -272,7 +273,7 @@ export function summaryText(view: PurchaseSummary): string {
 
 export function receiptText(view: ReceiptView): string {
   const lines = [
-    `Receipt for purchase ${view.purchase_id} at ${view.merchant_name}.`,
+    `Receipt for purchase ${view.purchase_id} at ${view.merchant_id}.`,
     orderText(view.order),
     `Approved total: ${formatMoney(view.totals.total, view.currency)}. Approved at ${view.approved_at}, confirmed at ${view.confirmed_at}.`,
   ];

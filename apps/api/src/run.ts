@@ -6,7 +6,7 @@ import { type LonelyDatabase, openPglite, openPostgresAlone, reasonOf } from "@b
 import { keepBackups, openBackups } from "./backups.ts";
 import { type ConsoleAccess, startConsole } from "./console-process.ts";
 import { type Credentials, loadOrCreateCredentials, loadOrCreateSharedKey } from "./credentials.ts";
-import { openGate } from "./gate.ts";
+import { type GateOptions, openGate } from "./gate.ts";
 import { type Live, type LiveOptions, startLive } from "./live.ts";
 import { requireFree } from "./loopback.ts";
 import type { Bucket } from "./object-store.ts";
@@ -20,6 +20,8 @@ import { createVault } from "./vault.ts";
 
 const SHUTDOWN_LIMIT_MS = 20_000;
 const LINGER_MS = 1_000;
+/** The connection for texts breaks now and then, and comes back by itself. */
+const MAX_WITHOUT_TEXTS_MS = 5 * 60_000;
 
 type Kept = "credentials" | "dataDir" | "agentsFile" | "textsFile" | "helperFile" | "helperHome" | "accountFile" | "phoneFiles" | "consoleUrl";
 
@@ -118,18 +120,23 @@ export async function runUntilSignal({ dataDir, consolePort, openBrowser, mode }
     const database = await openAccounts(databaseUrl, isPlay ? "shared-play-db" : "shared-db");
     const shared = await startShared({ ...options, key: secret, database, ...(internet !== undefined ? { publicUrl: internet.url } : consolePort !== null && { consoleUrl: `http://localhost:${consolePort}` }) });
     closers.push(() => shared.close());
+    const parts: NonNullable<GateOptions["parts"]> = {
+      database: () => database.query("SELECT 1").then(() => true),
+      texts: () => Date.now() - (shared.textsCutOffSince() ?? Date.now()) < MAX_WITHOUT_TEXTS_MS,
+    };
     if (bucket !== undefined && databaseUrl !== undefined) {
       const keeper = keepBackups(openBackups({ bucket, vault: createVault(secret), databaseUrl }), {
         say: (line) => console.log(line),
         report: (what, error) => console.error(`[browsernet] could not ${what}, and will try again: ${reasonOf(error)}`),
       });
       closers.push(() => keeper.close());
+      parts["backups"] = () => !keeper.isLate();
     } else if (internet !== undefined) console.error("[browsernet] nothing makes backups of these accounts");
     if (stopping.signal.aborted) return;
     await openConsole({ apiUrl: shared.apiUrl, signIn: "phone", publicUrl: internet?.url ?? null });
     if (stopping.signal.aborted) return;
     if (internet !== undefined && consolePort !== null) {
-      const gate = await openGate({ publicUrl: internet.url, port: internet.port, visitorHeader: internet.visitorHeader, maxDailyBytes: internet.maxDailyBytes ?? null, apiPort: Number(new URL(shared.apiUrl).port), consolePort });
+      const gate = await openGate({ publicUrl: internet.url, port: internet.port, visitorHeader: internet.visitorHeader, parts, maxDailyBytes: internet.maxDailyBytes ?? null, apiPort: Number(new URL(shared.apiUrl).port), consolePort });
       closers.push(() => gate.close());
     }
     console.log(`BrowserNet is ready for many people. It works with real stores and their real prices, ${isPlay ? "but pays with play money: nothing is really bought" : "and each owner pays there"}.`);

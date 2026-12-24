@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { AgentNameSchema, type ConnectApproval, type ConnectRequest, type SignInOrigin } from "@browsernet/contracts";
+import { AgentNameSchema, type ConnectApproval, type ConnectRequest, replaceUnseen, type SignInOrigin } from "@browsernet/contracts";
 import { z } from "zod";
 import type { AgentRegistry, Tokens } from "./agents.ts";
 import { type AppClient, type AppClients, MAX_CLIENT_ID } from "./app-clients.ts";
@@ -120,8 +120,9 @@ const randomId = (): string => randomBytes(32).toString("base64url");
 
 /** What an app calls itself, made safe to show. It can claim any name. */
 function readAppName(claimed: string | undefined): string {
-  const visible = (claimed ?? "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim().slice(0, 60).trim();
-  return AgentNameSchema.safeParse(visible).data ?? "Unnamed app";
+  const visible = replaceUnseen(claimed ?? "", " ").replace(/\s+/g, " ").trim().slice(0, 60);
+  // Again, because the cut can go through the middle of an emoji.
+  return AgentNameSchema.safeParse(replaceUnseen(visible, "")).data ?? "Unnamed app";
 }
 
 function withParams(address: string, params: Record<string, string | undefined>): string {

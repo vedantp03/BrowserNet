@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { replaceUnseen } from "@browsernet/contracts";
 import { WalletError } from "./shared.ts";
 
 export interface CommandOptions {
@@ -82,8 +83,8 @@ export function pairText(text: string, maxLength: number): string {
 }
 
 export function plainText(text: string, maxLength: number): string {
-  return text
-    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+  return replaceUnseen(text, " ")
+    .replace(/\s+/g, " ")
     .trim()
     .slice(0, maxLength)
     .trim();

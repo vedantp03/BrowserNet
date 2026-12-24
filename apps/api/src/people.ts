@@ -85,7 +85,8 @@ export interface People {
   sharedFile(name: "phone-hub" | "mode"): SecretFile;
 
   createInvitation(): Promise<NewInvitation>;
-  isInvitation(code: string): Promise<boolean>;
+  /** The one way to write an unused invitation, however somebody typed it. Null for anything else. */
+  findInvitation(typed: string): Promise<string | null>;
   /** Uses up the invitation. Null when that is no good any more, or when the phone has got an account in the meantime. */
   add(person: NewPerson): Promise<Person | null>;
   /** Deletes everything that belongs to them, and puts their place on the list. Gives the phone that they had, or null when that cannot be read any more. */
@@ -206,10 +207,11 @@ export async function openPeople({ database, vault, clock = Date.now }: { databa
       return { code: code.replace(/.{4}(?=.)/g, "$&-"), expiresAt };
     },
 
-    async isInvitation(code) {
+    async findInvitation(typed) {
       await makeSure();
-      const found = await shared.query("SELECT hash FROM invitations WHERE hash = $1 AND used_at IS NULL AND expires_at > $2::timestamptz", [vault.fingerprint("invitation", readable(code)), iso()]);
-      return found.length > 0;
+      const code = readable(typed);
+      const found = await shared.query("SELECT hash FROM invitations WHERE hash = $1 AND used_at IS NULL AND expires_at > $2::timestamptz", [vault.fingerprint("invitation", code), iso()]);
+      return found.length > 0 ? code : null;
     },
 
     async add({ owner, invitation, seat, lineState }) {

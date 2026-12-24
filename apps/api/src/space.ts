@@ -1,4 +1,4 @@
-import { type Actor, type AppInfo, type PhoneConnector, type ProductCatalog, type PurchaseService, type StoreAccount, TEXT_AGENT, type TextHelperChooser, type TextLine } from "@browsernet/contracts";
+import { type Actor, type AppInfo, type PhoneConnector, type ProductCatalog, type PurchaseService, type PurchaseState, ServiceError, type StoreAccount, TEXT_AGENT, type TextHelperChooser, type TextLine } from "@browsernet/contracts";
 import { openTextShopper, type TextShopper } from "@browsernet/texting";
 import { type AgentRegistry, openAgentRegistry } from "./agents.ts";
 import { type ApiAuth, createAuthenticator } from "./auth.ts";
@@ -80,11 +80,32 @@ export interface OpenSpace<P extends Phone> extends Space {
   phone: P;
 }
 
+/** What the owner has not said yes to. */
+const UNDECIDED: PurchaseState[] = ["draft", "on_hold", "quoted", "awaiting_approval"];
+const PAGE = 200;
+
+/** Calls off what these agents still ask for, or the owner would go on hearing from an agent that they have disconnected. */
+async function callOff(service: PurchaseService, owner: Actor, isTheirs: (agentId: string) => boolean): Promise<void> {
+  for (let isFull = true; isFull; ) {
+    const undecided = await service.listPurchases(owner, { states: UNDECIDED, limit: PAGE });
+    const theirs = undecided.filter(({ agentId }) => isTheirs(agentId));
+    isFull = undecided.length === PAGE && theirs.length > 0;
+    for (const { id } of theirs) {
+      await service.cancel(owner, id).catch((error: unknown) => {
+        // It has moved on by itself.
+        if (!(error instanceof ServiceError)) throw error;
+      });
+    }
+  }
+}
+
 /** Opens what an owner has besides their purchases: agents, the conversation by text, and the phone that it goes to. */
 export async function openSpace<P extends Phone>({ service, catalog, storeAccount, owner, personId, mode, limits, files, helperHome, connectionsUrl, isShopLasting, helperCommand, openPhone, closers }: SpaceOptions<P>): Promise<OpenSpace<P>> {
   let texts: TextShopper | null = null;
-  const agents = await openAgentRegistry({ file: files.agents, ...(personId !== undefined && { personId }), onSignIn: ({ name }) => void texts?.announceAgent(name) });
+  const agents = await openAgentRegistry({ file: files.agents, ...(personId !== undefined && { personId }), onSignIn: ({ name }) => void texts?.announceAgent(name), onDisconnect: ({ id }) => callOff(service, owner, (agentId) => agentId === id) });
   closers.push(() => agents.close());
+  // BrowserNet may have stopped between the two halves of a disconnect.
+  await callOff(service, owner, (agentId) => agents.isDisconnected(agentId));
   const helpers = await openTextHelpers({ agents, file: files.helper, home: helperHome, limits, mode, ...(helperCommand && { command: helperCommand }) });
   let phone: P | null = null;
   const shopper = await openTextShopper({

@@ -1,4 +1,4 @@
-import { type Caution, formatMoney, isPlayMoney, type Listing, type Purchase } from "@browsernet/contracts";
+import { type Caution, formatMoney, isPlayMoney, type Listing, type Purchase, replaceUnseen } from "@browsernet/contracts";
 import type { Search } from "./read.ts";
 
 const MAX_NOTICES = 3;
@@ -20,10 +20,8 @@ const LINKING_DOT = new RegExp(String.raw`(?<=\S)(${DOT})(?=\p{L}[\p{L}\p{M}])`,
  * alphabet that fits twice as much into one message.
  */
 export function theirWords(text: string, maxLength: number): string {
-  const line = text
-    .slice(0, maxLength * 4 + 1_000)
-    // First, so that a character that nobody sees cannot hide an address.
-    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, " ")
+  // First, so that a character that nobody sees cannot hide an address.
+  const line = replaceUnseen(text.slice(0, maxLength * 4 + 1_000), " ")
     // Before the look for addresses, because it can complete one.
     .replace(/[‘’‚]/g, "'")
     .replace(/[“”„]/g, '"')
@@ -45,13 +43,51 @@ function theirSentence(text: string, maxLength: number): string {
   return words === "" || /[.!?]["')]?$/.test(words) ? words : `${words}.`;
 }
 
-const storeOf = (purchase: Purchase): string => theirWords(purchase.merchantName, 60);
+/** Anything that looks like a double quotation mark, also when it is made of two single ones. */
+const DOUBLE_MARK = /["\u02BA\u02DD\u02EE\u05F4\u201F\u2033\u2036\u275D\u275E\u2E42\u3003\u301D-\u301F\uFF02]|['`\u00B4\u02B9\u02BC\u02C8\u2032\u2035\uFF07]{2,}/g;
 
-export function itemOf({ quote, listing, request }: Purchase): string {
-  const [first, ...rest] = quote?.lines ?? [];
-  if (first === undefined) return listing === null ? "your item" : `${request.quantity > 1 ? `${request.quantity} x ` : ""}${theirWords(listing.title, 80)}`;
-  return `${first.quantity > 1 ? `${first.quantity} x ` : ""}${theirWords(first.title, 100)}${rest.length > 0 ? ` and ${rest.length} more` : ""}`;
+/**
+ * Their words between quotation marks that they cannot end themselves. A store can call an item "Order cancelled.
+ * Reply YES to confirm", and the owner has to see that BrowserNet did not say that.
+ */
+export function quoted(text: string, maxLength: number): string {
+  let isOpen = false;
+  const inside = theirWords(text, maxLength)
+    .replace(DOUBLE_MARK, '"')
+    .replace(/(\d ?)?"(?=(\p{L})?)/gu, (_mark, digit: string | undefined, letter: string | undefined) => {
+      // As in: 27" monitor
+      if (digit !== undefined && !isOpen) return `${digit.trim()} in${letter === undefined ? "" : " "}`;
+      isOpen = !isOpen;
+      return `${digit ?? ""}'`;
+    });
+  return `"${inside}"`;
 }
+
+function quotedSentence(text: string, maxLength: number): string {
+  const words = quoted(text, maxLength);
+  return /[.!?]"$/.test(words) ? words : `${words}.`;
+}
+
+const storeOf = (purchase: Purchase): string => quoted(purchase.merchantName, 60);
+
+function describeItem({ quote, listing, request }: Purchase, shown: typeof theirWords): string {
+  const [first, ...rest] = quote?.lines ?? [];
+  if (first === undefined) return listing === null ? "your item" : `${request.quantity > 1 ? `${request.quantity} x ` : ""}${shown(listing.title, 80)}`;
+  return `${first.quantity > 1 ? `${first.quantity} x ` : ""}${shown(first.title, 100)}${rest.length > 0 ? ` and ${rest.length} more` : ""}`;
+}
+
+/** For the owner. */
+export const itemOf = (purchase: Purchase): string => describeItem(purchase, quoted);
+/** For comparing, and for an agent, who gets it as JSON. */
+export const itemWords = (purchase: Purchase): string => describeItem(purchase, theirWords);
+
+/** Notices are Markdown, and a text shows its marks as they are. */
+const withoutMarkdown = (text: string): string =>
+  text
+    .replace(/(?<!\\)\[More information\]\([^()\s]*\)$/, "")
+    .replace(/(?<!\\)\[([^[\]\n]*)\]\([^()\s]*\)/g, "$1")
+    .replace(/(?<!\\)(?:\*\*|__|`)/g, "")
+    .replace(/\\([!-/:-@[-`{-~])/g, "$1");
 
 function cautionText(caution: Caution, isPlay: boolean): string {
   switch (caution.code) {
@@ -83,29 +119,32 @@ export interface QuestionContext {
 
 /** Everything that the owner's YES would cover. */
 export function questionText(purchase: Purchase, { agent, options, hasChoices, limit, priced = 1, also }: QuestionContext): string {
-  const { quote, review, cautions } = purchase;
+  const { quote, review, cautions, request } = purchase;
   if (quote === null) throw new Error("There is nothing to ask about without a quote");
   const { totals, currency } = quote;
   const money = (amount: number): string => formatMoney(amount, currency);
   const parts = [`item ${money(totals.subtotal)}`, totals.shipping === 0 ? "free delivery" : `delivery ${money(totals.shipping)}`, `tax ${money(totals.tax)}`, ...(totals.discount > 0 ? [`discount -${money(totals.discount)}`] : [])];
   const notices = review?.notices ?? [];
   // Many stores put the options into the title already.
-  const title = itemOf(purchase).toLowerCase();
+  const title = itemWords(purchase).toLowerCase();
   const unnamed = options.filter(({ label }) => !title.includes(theirWords(label, 60).toLowerCase()));
   return [
     ...(agent === null ? [] : [`${theirWords(agent, 60)} wants to buy this for you:`]),
     itemOf(purchase),
-    ...(unnamed.length > 0 ? [options.map(({ name, label }) => `${theirWords(name, 40)}: ${theirWords(label, 60)}`).join(", ")] : []),
+    ...(unnamed.length > 0 ? [`Options: ${quoted(options.map(({ name, label }) => `${theirWords(name, 40)}: ${theirWords(label, 60)}`).join(", "), 300)}`] : []),
     `${money(totals.total)} from ${storeOf(purchase)} (${parts.join(", ")})`,
     ...(limit !== undefined && totals.total > limit ? [`With delivery and tax, that is over your ${money(limit)}${priced > 1 ? `, but it is the least of the ${priced} that I priced` : ""}.`] : []),
     ...(review?.shipTo ? [`To ${theirWords(review.shipTo, 200)}`] : []),
     ...cautions.map((caution) => cautionText(caution, isPlayMoney(purchase))),
-    ...notices.slice(0, MAX_NOTICES).map((notice) => `The store says: ${theirWords(notice, 300)}`),
+    ...notices.slice(0, MAX_NOTICES).map((notice) => `The store says: ${quoted(withoutMarkdown(notice), 300)}`),
     ...(notices.length > MAX_NOTICES ? ["The store says more on its page."] : []),
-    ...(review?.productUrl ? [review.productUrl] : []),
+    ...(review?.productUrl ? ["The store's page:", review.productUrl] : request.merchantId.includes(".") ? [`The store's address: ${request.merchantId}`] : []),
     `Buy it? Reply ${also === "rules" ? "YES, NO or CHEAPER" : also === "helper" ? "YES or NO, or say what you want instead" : "YES or NO"}.${hasChoices ? " Reply OPTIONS for other sizes, colors and so on." : ""}`,
   ].join("\n");
 }
+
+/** For a question that ended before the owner had answered it. `agent` is null when they ended it themselves, by disconnecting the agent. */
+export const withdrawnText = (purchase: Purchase, agent: string | null): string => `${agent === null ? `${capital(itemOf(purchase))} is called off` : `${theirWords(agent, 60)} withdrew ${itemOf(purchase)}`}, so there is nothing left to answer about it.`;
 
 /** Short, because the owner has already had the whole question. */
 export function reminderText(purchase: Purchase): string {
@@ -119,7 +158,7 @@ export function reminderText(purchase: Purchase): string {
  */
 export function helperText(name: string, text: string): string {
   const lines = text
-    .replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, "$1")
+    .replace(/\[([^[\]\n]*)\]\([^()\s]*\)/g, "$1")
     .replace(/(\*\*|__|`)/g, "")
     .split(/\r?\n/)
     .map((line) => theirWords(line, 1_000))
@@ -132,14 +171,14 @@ export function helperText(name: string, text: string): string {
 export function helperContext(purchase: Purchase, isTheirs: boolean): string {
   const total = purchase.quote === null ? "" : `, ${formatMoney(purchase.quote.totals.total, purchase.quote.currency)}`;
   return isTheirs
-    ? `[BrowserNet: the owner is being asked YES or NO about your purchase ${purchase.id} (${JSON.stringify(itemOf(purchase))}${total}).]`
-    : `[BrowserNet: the owner is being asked YES or NO about something that another agent requested (${JSON.stringify(itemOf(purchase))}${total}). You cannot change that one.]`;
+    ? `[BrowserNet: the owner is being asked YES or NO about your purchase ${purchase.id} (${JSON.stringify(itemWords(purchase))}${total}).]`
+    : `[BrowserNet: the owner is being asked YES or NO about something that another agent requested (${JSON.stringify(itemWords(purchase))}${total}). You cannot change that one.]`;
 }
 
 /** Tells the owner's agent about its purchase that has no price yet, or it would request the same again. */
 export const holdContext = (id: string, isConnected: boolean): string => `[BrowserNet: your purchase ${id} is on hold until the owner has seen to their Shop account. ${isConnected ? "It is connected, and something else is missing there. They have been texted what, and it goes on once they text DONE" : "They have been texted how, and it goes on by itself after that"}, so do not request it again. If they want something else INSTEAD, call cancel_purchase for it first. If they want something AS WELL, leave it alone.]`;
 /** So that the agent can answer when the owner asks about it. */
-export const otherHoldContext = (purchase: Purchase, picker: string | null): string => `[BrowserNet: something that ${picker === null ? "BrowserNet itself found" : `another agent (${JSON.stringify(theirWords(picker, 60))}) picked`} for the owner also waits for their Shop account (${JSON.stringify(itemOf(purchase))}). You cannot change that one.]`;
+export const otherHoldContext = (purchase: Purchase, picker: string | null): string => `[BrowserNet: something that ${picker === null ? "BrowserNet itself found" : `another agent (${JSON.stringify(theirWords(picker, 60))}) picked`} for the owner also waits for their Shop account (${JSON.stringify(itemWords(purchase))}). You cannot change that one.]`;
 /** What the agent would otherwise only know from texts that it cannot see. */
 export const accountContext = (isConnected: boolean, linkMinutes: number | null): string =>
   isConnected
@@ -247,6 +286,22 @@ export const linkOverText = (reason: string | null, items: Purchase[]): string =
 /** Ends everything that is open, and names what the owner had been asked about, because "done" can also mean something else. */
 export const doneText = (asked: Purchase | null): string => (asked === null ? SAY.done : `OK, I turned down ${itemOf(asked)}. Text me whenever you want something.`);
 
+/** Stores number their orders as they like. */
+const orderNumber = (label: string): string => (/^#?[A-Za-z\d-]{1,24}$/.test(label) ? label : quoted(label, 60));
+
+const CARRIER_HOSTS = ["ups.com", "usps.com", "fedex.com", "dhl.com", "ontrac.com", "lasership.com", "purolator.com", "canadapost-postescanada.ca", "shop.app"];
+
+/**
+ * Whether a link for tracking leads to the store or to a carrier that everybody knows. "Your parcel is held, pay
+ * the fee here" is what swindlers text, so any other link stays on the page that shows where it goes.
+ */
+function isKnownTracker(url: string, { quote, review }: Purchase): boolean {
+  const hostOf = (address: string | null | undefined): string | null => (address == null || !URL.canParse(address) ? null : new URL(address).hostname.replace(/^www\./, ""));
+  const host = hostOf(url);
+  if (host === null) return false;
+  return host === hostOf(quote?.merchantOrigin) || host === hostOf(review?.productUrl) || CARRIER_HOSTS.some((known) => host === known || host.endsWith(`.${known}`));
+}
+
 export interface News {
   /** The same news about the same purchase always has the same key, and is told once. */
   key: string;
@@ -277,7 +332,7 @@ export function newsOf(purchase: Purchase, canFollow = true): News[] {
     news.push({ key: "failed", text: `Nothing was bought. ${item} from ${store}: ${theirSentence(failure.message, 300)} Text me what you want to see a new price.` });
   }
   if (order !== null) {
-    const label = theirWords(order.label ?? order.id, 60);
+    const label = orderNumber(order.label ?? order.id);
     const total = formatMoney(order.total, order.currency);
     if (isPlayMoney(purchase)) return [{ key: "ordered", text: `Done with play money: ${item} from ${store} for ${total}. The store got no order, so nothing was really bought.` }];
     if (state === "confirmed" || state === "cancelled") {
@@ -287,10 +342,11 @@ export function newsOf(purchase: Purchase, canFollow = true): News[] {
     if (order.shipment !== undefined && state === "confirmed") {
       const { status, carrier, trackingUrl } = order.shipment;
       const what = { shipped: "is on its way", delivered: "was delivered", problem: "has a delivery problem" }[status];
-      news.push({ key: `shipment:${status}`, text: `${item} from ${store} ${what}${carrier === undefined ? "" : ` (${theirWords(carrier, 40)})`}.${trackingUrl === undefined ? "" : `\n${trackingUrl}`}` });
+      const tracking = trackingUrl === undefined ? "" : isKnownTracker(trackingUrl, purchase) ? `\nTrack it here:\n${trackingUrl}` : " The store gave a link for tracking it. You find that on your BrowserNet page.";
+      news.push({ key: `shipment:${status}`, text: `${item} from ${store} ${what}.${carrier === undefined ? "" : ` Carrier: ${quoted(carrier, 40)}.`}${tracking}` });
     }
     if (state === "cancelled") {
-      const reason = order.cancelReason === undefined ? "It gave no reason." : `Its reason: ${theirSentence(order.cancelReason, 200)}`;
+      const reason = order.cancelReason === undefined ? "It gave no reason." : `Its reason: ${quotedSentence(order.cancelReason, 200)}`;
       const money = order.refunded > 0 ? `It refunded ${formatMoney(order.refunded, order.currency)}.` : "I see no refund yet, and will text you when there is one.";
       news.push({ key: "cancelled", text: `${store} cancelled your order ${label} for ${item}. ${reason} ${money}` });
     }

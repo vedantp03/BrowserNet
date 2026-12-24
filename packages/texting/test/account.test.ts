@@ -4,7 +4,7 @@ import { HelperError, type TextHelper } from "../src/index.ts";
 import { isClearlySearch, readAboutShop } from "../src/read.ts";
 import { FakeAccount, MERCHANT, open, order, product, World } from "./world.ts";
 
-const FOUND = "I found Keyboard one, $50.00 before delivery and taxes.";
+const FOUND = 'I found "Keyboard one", $50.00 before delivery and taxes.';
 const PICKED = FOUND.replace("I found", "Claude picked");
 const NEEDED = "I need your Shop account to know where to deliver and what it costs in full. Connect it here:";
 const LINK = (n: number, why = `${FOUND} ${NEEDED}`, hasItem = true): string =>
@@ -39,11 +39,11 @@ describe("connecting Shop by text", () => {
     expect(await text("keyboard under $70")).toEqual([LINK(1)]);
     expect(account.asked).toEqual([{ onAnyDevice: true, isNew: false }]);
     await account.approve();
-    await hears(/^Keyboard one\n\$56\.00/);
+    await hears(/^"Keyboard one"\n\$56\.00/);
     expect(heard().slice(-2)[0]).toBe(CONNECTED);
     expect(world.searches).toHaveLength(1);
     // It is still the owner's own search, so everything that they can say about it works.
-    expect(await text("no")).toEqual([expect.stringContaining("Keyboard two")]);
+    expect(await text("no")).toEqual([expect.stringContaining('"Keyboard two"')]);
     await text("yes");
     await hears(/Pay \$66\.00/);
     expect((await purchases()).map(({ request: { sku }, state }) => [sku, state])).toEqual([["two", "handed_off"], ["one", "abandoned"]]);
@@ -58,7 +58,7 @@ describe("connecting Shop by text", () => {
     const { account, text, hears } = await openWithShop();
     await text("keyboard under $52");
     await account.approve();
-    await hears(/^Keyboard one\n\$56\.00[^]*With delivery and tax, that is over your \$52\.00\./);
+    await hears(/^"Keyboard one"\n\$56\.00[^]*With delivery and tax, that is over your \$52\.00\./);
   });
 
   it("goes on with one item when Shop ends the connection while it looks for one within the limit", async () => {
@@ -72,10 +72,10 @@ describe("connecting Shop by text", () => {
       return quote(...input);
     };
     const open = async (): Promise<string[]> => (await purchases()).filter(({ state }) => ["draft", "on_hold", "quoted", "awaiting_approval"].includes(state)).map(({ request: { sku } }) => sku);
-    expect((await text("keyboard under $52")).at(-1)).toMatch(/^I found Keyboard two, /);
+    expect((await text("keyboard under $52")).at(-1)).toMatch(/^I found "Keyboard two", /);
     expect(await open()).toEqual(["two"]);
     await account.approve();
-    await hears(/^Keyboard two\n[^]*over your \$52\.00\.\n/);
+    await hears(/^"Keyboard two"\n[^]*over your \$52\.00\.\n/);
     expect(await open()).toEqual(["two"]);
   });
 
@@ -84,16 +84,16 @@ describe("connecting Shop by text", () => {
     await text("keyboard under $70");
     world.failures.set("one", { code: "MERCHANT_ERROR", message: "The store does not accept this order as it is." });
     await account.approve();
-    await hears(/^Keyboard two\n\$66\.00/);
-    expect(heard().slice(-3)).toEqual([CONNECTED, "I could not get a full price for Keyboard one. The store does not accept this order as it is. I am looking for another one.", expect.stringContaining("Keyboard two")]);
+    await hears(/^"Keyboard two"\n\$66\.00/);
+    expect(heard().slice(-3)).toEqual([CONNECTED, 'I could not get a full price for "Keyboard one". The store does not accept this order as it is. I am looking for another one.', expect.stringContaining('"Keyboard two"')]);
   });
 
   it("does the same for what the owner's agent picked, after the agent has had its say", async () => {
     const { account, text, helperHeard, turns, picks, hears, purchases } = await openWithHelper();
-    turns.push(async () => (expect((await picks("one")).state).toBe("on_hold"), "I picked Keyboard one. I need your Shop account for the price."));
-    expect(await text("something quiet")).toEqual(["Claude: I picked Keyboard one. I need your Shop account for the price.", LINK(1, `${PICKED} ${NEEDED}`)]);
+    turns.push(async () => (expect((await picks("one")).state).toBe("on_hold"), 'I picked "Keyboard one". I need your Shop account for the price.'));
+    expect(await text("something quiet")).toEqual(['Claude: I picked "Keyboard one". I need your Shop account for the price.', LINK(1, `${PICKED} ${NEEDED}`)]);
     await account.approve();
-    await hears(/^Keyboard one\n\$56\.00 [^]*YES or NO, or say what you want instead/);
+    await hears(/^"Keyboard one"\n\$56\.00 [^]*YES or NO, or say what you want instead/);
     // The agent is not needed for that.
     expect(helperHeard).toHaveLength(1);
     await text("yes");
@@ -109,7 +109,7 @@ describe("connecting Shop by text", () => {
       return (await picks("two"), "Two then.");
     });
     await text("a keyboard");
-    expect(await text(`two ${how} one`)).toEqual(["Claude: Two then.", `Claude picked Keyboard two, $60.00 before delivery and taxes. My last link for Shop works for that too. Text LINK for a new one, or NO to drop ${bought.length > 1 ? "Keyboard two" : "the item"}.`]);
+    expect(await text(`two ${how} one`)).toEqual(["Claude: Two then.", `Claude picked "Keyboard two", $60.00 before delivery and taxes. My last link for Shop works for that too. Text LINK for a new one, or NO to drop ${bought.length > 1 ? '"Keyboard two"' : "the item"}.`]);
     expect(account.links).toBe(1);
     expect(helperHeard[1]?.split("\n")).toEqual([
       "[BrowserNet: the owner's Shop account is not connected. They were texted a link to Shop's own page, with a code that Shop shows there too. It works for 15 more minutes, and they get a new one when they text LINK.]",
@@ -124,7 +124,7 @@ describe("connecting Shop by text", () => {
       await text("yes");
       await vi.waitFor(() => expect(heard().filter((line) => line.startsWith("Pay "))).toHaveLength(i));
     }
-    for (const sku of bought) await hears(new RegExp(`^Pay .* for Keyboard ${sku} `));
+    for (const sku of bought) await hears(new RegExp(`^Pay .* for "Keyboard ${sku}" `));
     expect((await purchases()).filter(({ state }) => state === "handed_off").map(({ request }) => request.sku).toSorted()).toEqual(bought.toSorted());
   });
 
@@ -135,13 +135,13 @@ describe("connecting Shop by text", () => {
     const answer = text(words);
     setTimeout(() => void account.approve(), 20);
     expect((await answer)[0]).toBe(CONNECTED);
-    await hears(/^Keyboard one\n/);
+    await hears(/^"Keyboard one"\n/);
     expect(account.links).toBe(1);
     expect((await purchases()).map(({ state }) => state)).toEqual(["awaiting_approval"]);
     if (words === "yes") return;
     // The item must not be thrown away by the same word, which ends everything at other times.
     await receive(words);
-    await hears(/^Keyboard one for \$56\.00 is still waiting for your YES or NO\.$/);
+    await hears(/^"Keyboard one" for \$56\.00 is still waiting for your YES or NO\.$/);
     expect(heard().filter((line) => line.startsWith("Shop is connected"))).toHaveLength(1);
     expect((await purchases())[0]?.state).toBe("awaiting_approval");
   });
@@ -159,7 +159,7 @@ describe("connecting Shop by text", () => {
     await vi.waitFor(() => expect(heard().at(-1)).toContain("Buy it?"));
     await receive("yes");
     await quiet();
-    expect(heard().at(-1)).toMatch(/reply YES again to buy Keyboard one/);
+    expect(heard().at(-1)).toMatch(/reply YES again to buy "Keyboard one"/);
     expect((await purchases()).every(({ approval }) => approval === null)).toBe(true);
   });
 
@@ -171,7 +171,7 @@ describe("connecting Shop by text", () => {
     expect(await text("done")).toEqual([LINK(1, "Shop is not connected yet. Do it here:")]);
     expect(await text("LINK")).toEqual([LINK(2, "Connect your Shop account here:")]);
     expect(await text("cheaper")).toEqual([expect.stringContaining("I need your Shop account for that.")]);
-    expect(await text("never mind")).toEqual(["OK, I dropped Keyboard one. Text me whenever you want something."]);
+    expect(await text("never mind")).toEqual(['OK, I dropped "Keyboard one". Text me whenever you want something.']);
     await account.approve();
     await vi.waitFor(() => expect(heard().at(-1)).toBe("Shop is connected. It ends the connection in 60 minutes, and I ask again when I need it. Text me what you want."));
     expect(await purchases()).toHaveLength(1);
@@ -187,7 +187,7 @@ describe("connecting Shop by text", () => {
     await text("keyboard");
     await account.approve();
     await hears(/^Shop is connected\. I am getting the full price now\.$/);
-    await hears(/^Keyboard one\n/);
+    await hears(/^"Keyboard one"\n/);
   });
 
   it("goes on at a DONE when the news that Shop is connected got lost, and always answers one", async () => {
@@ -196,7 +196,7 @@ describe("connecting Shop by text", () => {
     account.state = "connected";
     account.connectedAt = new Date().toISOString();
     expect((await text("done"))[0]).toBe(CONNECTED);
-    await hears(/^Keyboard one\n\$56\.00/);
+    await hears(/^"Keyboard one"\n\$56\.00/);
   });
 
   it("asks for what else is missing in the account, and tries again when told", async () => {
@@ -206,11 +206,11 @@ describe("connecting Shop by text", () => {
     const missing = "Your Shop account has no delivery address. Add one in Shop. Text DONE when I should try again, or NO to drop the item.";
     expect(await text("keyboard")).toEqual([`${FOUND} ${missing}`]);
     // Shop is connected, so nothing goes on by itself, whatever the owner says.
-    const waits = "Keyboard one ($50.00 before delivery and taxes) is waiting for your Shop account. Your Shop account has no delivery address. Add one in Shop. Text DONE when I should try again, or NO to drop the item.";
+    const waits = '"Keyboard one" ($50.00 before delivery and taxes) is waiting for your Shop account. Your Shop account has no delivery address. Add one in Shop. Text DONE when I should try again, or NO to drop the item.';
     for (const words of ["ok", "in a minute", "how do I add an address?", "why?", "it doesn't work"]) expect(await text(words)).toEqual([waits]);
     expect(await text("done")).toEqual([expect.stringContaining("getting the full price"), missing]);
     world.failures.clear();
-    expect(await text("I added it")).toEqual([expect.stringContaining("getting the full price"), expect.stringContaining("Keyboard one\n$56.00")]);
+    expect(await text("I added it")).toEqual([expect.stringContaining("getting the full price"), expect.stringContaining('"Keyboard one"\n$56.00')]);
     expect(account.links).toBe(0);
     expect(await purchases()).toHaveLength(1);
   });
@@ -230,7 +230,7 @@ describe("connecting Shop by text", () => {
     await quiet();
     expect(heard()).toHaveLength(before);
     await account.approve();
-    await hears(/^Keyboard one\n/);
+    await hears(/^"Keyboard one"\n/);
   });
 
   it("goes on after a restart when Shop was connected in between", async () => {
@@ -239,7 +239,7 @@ describe("connecting Shop by text", () => {
     account.state = "connected";
     account.connectedAt = new Date().toISOString();
     await restart();
-    await hears(/^Keyboard one\n/);
+    await hears(/^"Keyboard one"\n/);
     expect(await purchases()).toHaveLength(1);
   });
 
@@ -274,7 +274,7 @@ describe("connecting Shop by text", () => {
     // Not to somebody who connects for the first time. One link is enough then.
     expect(await text("keyboard")).toEqual([LINK(1)]);
     await account.approve();
-    await hears(/^Keyboard one\n/);
+    await hears(/^"Keyboard one"\n/);
     await text("yes");
     world.order = order();
     await hears(/^Ordered/);
@@ -305,7 +305,7 @@ describe("connecting Shop by text", () => {
     await vi.waitFor(() => expect(heard()).toEqual([LINK(1, `${PICKED} ${NEEDED}`)]));
     await quiet();
     await account.approve();
-    await hears(/^Claude wants to buy this for you:\nKeyboard one\n/);
+    await hears(/^Claude wants to buy this for you:\n"Keyboard one"\n/);
     await text("yes");
     await hears(/^Pay \$56\.00/);
     expect(await purchases()).toHaveLength(1);
@@ -317,15 +317,15 @@ describe("connecting Shop by text", () => {
     await claudeAsks("one");
     await vi.waitFor(() => expect(heard().at(-1)).toContain("Buy it?"));
     await account.disconnect();
-    expect(await text("link")).toEqual([LINK(1, "Connect your Shop account here:", false), "Keyboard one for $56.00 is still waiting for your YES or NO."]);
-    expect(await text("yes")).toEqual(["To be sure: reply YES again to buy Keyboard one for $56.00."]);
+    expect(await text("link")).toEqual([LINK(1, "Connect your Shop account here:", false), '"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
+    expect(await text("yes")).toEqual(['To be sure: reply YES again to buy "Keyboard one" for $56.00.']);
     expect((await purchases()).every(({ approval }) => approval === null)).toBe(true);
     // The same when the news that Shop is connected came just before it.
     await account.approve();
     await quiet();
-    expect(heard().slice(-2)).toEqual(["Shop is connected. It ends the connection in 60 minutes, and I ask again when I need it.", "Keyboard one for $56.00 is still waiting for your YES or NO."]);
+    expect(heard().slice(-2)).toEqual(["Shop is connected. It ends the connection in 60 minutes, and I ask again when I need it.", '"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
     // The YES from before that news does not count towards it.
-    expect(await text("yes", { hurried: true })).toEqual([expect.stringMatching(/reply YES again to buy Keyboard one/)]);
+    expect(await text("yes", { hurried: true })).toEqual([expect.stringMatching(/reply YES again to buy "Keyboard one"/)]);
     expect((await purchases()).every(({ approval }) => approval === null)).toBe(true);
     expect(await text("yes")).toEqual([expect.stringMatching(/^Pay \$56\.00/)]);
   });
@@ -339,7 +339,7 @@ describe("connecting Shop by text", () => {
     await text("link");
     await account.approve();
     await quiet();
-    expect(await text("yes", { hurried: true })).toEqual(["That came right after my last text, so to be sure: reply YES again to buy Keyboard one for $56.00."]);
+    expect(await text("yes", { hurried: true })).toEqual(['That came right after my last text, so to be sure: reply YES again to buy "Keyboard one" for $56.00.']);
     expect((await purchases()).every(({ approval }) => approval === null)).toBe(true);
   });
 
@@ -347,15 +347,15 @@ describe("connecting Shop by text", () => {
     const { world, account, text, hears, quiet, purchases } = await openWithShop();
     await text("keyboard");
     await account.approve();
-    await hears(/^Keyboard one\n/);
+    await hears(/^"Keyboard one"\n/);
     await quiet();
     world.now += 8 * 60_000;
-    expect(await text("I allowed it")).toEqual(["Keyboard one for $56.00 is still waiting for your YES or NO."]);
-    expect(await text("done")).toEqual(["Keyboard one for $56.00 is still waiting for your YES or NO."]);
-    expect(await text("link")).toEqual(["Shop is connected.", "Keyboard one for $56.00 is still waiting for your YES or NO."]);
+    expect(await text("I allowed it")).toEqual(['"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
+    expect(await text("done")).toEqual(['"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
+    expect(await text("link")).toEqual(["Shop is connected.", '"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
     expect((await purchases()).map(({ state }) => state)).toEqual(["awaiting_approval"]);
     world.now += 5 * 60_000;
-    expect(await text("done")).toEqual(["OK, I turned down Keyboard one. Text me whenever you want something."]);
+    expect(await text("done")).toEqual(['OK, I turned down "Keyboard one". Text me whenever you want something.']);
   });
 
   it("answers what the owner says about Shop, and never searches a store for it", async () => {
@@ -368,7 +368,7 @@ describe("connecting Shop by text", () => {
     expect(world.searches).toHaveLength(1);
     expect((await purchases()).map(({ state }) => state)).toEqual(["on_hold"]);
     expect(account.links).toBe(5);
-    expect(await text("nvm")).toEqual([expect.stringContaining("I dropped Keyboard one")]);
+    expect(await text("nvm")).toEqual([expect.stringContaining('I dropped "Keyboard one"')]);
     expect((await purchases()).map(({ state }) => state)).toEqual(["abandoned"]);
   });
 
@@ -380,7 +380,7 @@ describe("connecting Shop by text", () => {
     expect(await text("no")).toEqual(["Claude: Fine, with a cable then."]);
     expect(helperHeard[2]).toMatch(/\nThe owner texts: no$/);
     expect((await purchases())[0]?.state).toBe("on_hold");
-    expect(await text("drop it")).toEqual([expect.stringContaining("I dropped Keyboard one")]);
+    expect(await text("drop it")).toEqual([expect.stringContaining('I dropped "Keyboard one"')]);
     await text("is it still going on?");
     expect(helperHeard[3]).toMatch(/\n\[BrowserNet: the owner dropped your purchase pur_\w+ [^\n]*It is over\.\]\nThe owner texts: is it still going on\?$/);
     expect(helperHeard[3]).not.toContain("is on hold");
@@ -399,7 +399,7 @@ describe("connecting Shop by text", () => {
     await account.endLink("The code expired before it was approved.");
     await quiet();
     expect(heard().at(-1)).toBe("My link for Shop has run out. Text LINK for a new one, or NO to drop the item.");
-    expect(await text("no")).toEqual([expect.stringContaining("I dropped Keyboard one")]);
+    expect(await text("no")).toEqual([expect.stringContaining('I dropped "Keyboard one"')]);
     expect((await purchases()).map(({ state }) => state)).toEqual(["abandoned"]);
     // Nobody waits for this one, and nobody was ever texted the other one.
     await text("link");
@@ -437,7 +437,7 @@ describe("connecting Shop by text", () => {
 });
 
 describe("talking while something waits for Shop", () => {
-  const WAITS = "Keyboard one ($50.00 before delivery and taxes) is waiting for your Shop account. Text LINK for a new link, ";
+  const WAITS = '"Keyboard one" ($50.00 before delivery and taxes) is waiting for your Shop account. Text LINK for a new link, ';
 
   it("keeps the item and searches for nothing, whatever small talk comes", async () => {
     const { world, text, purchases } = await openWithShop();
@@ -458,7 +458,7 @@ describe("talking while something waits for Shop", () => {
     const { text, purchases } = await openWithShop();
     await text("keyboard");
     await text("why?");
-    expect(await text(words)).toEqual(["OK, I dropped Keyboard one. Text me whenever you want something."]);
+    expect(await text(words)).toEqual(['OK, I dropped "Keyboard one". Text me whenever you want something.']);
     expect((await purchases()).map(({ state }) => state)).toEqual(["abandoned"]);
   });
 
@@ -478,10 +478,10 @@ describe("talking while something waits for Shop", () => {
     expect(await text("mouse")).toEqual([`${WAITS}NO to drop the item, or SEARCH to look for "mouse" instead.`]);
     // In between, the owner can ask what they like.
     await text("is this safe?");
-    expect(await text("search")).toEqual(["OK, I dropped Keyboard one.", expect.stringMatching(/^I found Keyboard two, .* My last link for Shop works for that too\./)]);
+    expect(await text("search")).toEqual(['OK, I dropped "Keyboard one".', expect.stringMatching(/^I found "Keyboard two", .* My last link for Shop works for that too\./)]);
     expect(world.searches.at(-1)).toMatchObject({ query: "mouse" });
     // No need to ask where it can be nothing else.
-    expect(await text("a trackball instead")).toEqual(["OK, I dropped Keyboard two.", expect.stringMatching(/^I found Keyboard three/)]);
+    expect(await text("a trackball instead")).toEqual(['OK, I dropped "Keyboard two".', expect.stringMatching(/^I found "Keyboard three"/)]);
     expect(world.searches.at(-1)).toMatchObject({ query: "trackball" });
     expect((await purchases()).map(({ state }) => state)).toEqual(["on_hold", "abandoned", "abandoned"]);
   });
@@ -490,17 +490,17 @@ describe("talking while something waits for Shop", () => {
     const { world, text, purchases } = await openWithShop();
     await text("keyboard");
     world.products = [];
-    expect(await text("find me a teapot")).toEqual(['I found nothing for "teapot". Keyboard one is still waiting for your Shop account.']);
+    expect(await text("find me a teapot")).toEqual(['I found nothing for "teapot". "Keyboard one" is still waiting for your Shop account.']);
     world.catalog.search = async () => Promise.reject(new CatalogError("UNAVAILABLE", "Shop's catalog did not answer. Try again in a moment."));
-    expect(await text("a teapot under $20")).toEqual(["Shop's catalog did not answer. Try again in a moment. Keyboard one is still waiting for your Shop account."]);
+    expect(await text("a teapot under $20")).toEqual(["Shop's catalog did not answer. Try again in a moment. \"Keyboard one\" is still waiting for your Shop account."]);
     expect((await purchases()).map(({ state }) => state)).toEqual(["on_hold"]);
   });
 
   it("offers the next one, or one in another color, before there is a price", async () => {
     const { world, text } = await openWithShop();
     await text("keyboard");
-    expect(await text("next")).toEqual([expect.stringMatching(/^I found Keyboard two, /)]);
-    expect(await text("in blue")).toEqual(["OK, I dropped Keyboard two.", expect.stringMatching(/^I found Keyboard three, /)]);
+    expect(await text("next")).toEqual([expect.stringMatching(/^I found "Keyboard two", /)]);
+    expect(await text("in blue")).toEqual(['OK, I dropped "Keyboard two".', expect.stringMatching(/^I found "Keyboard three", /)]);
     expect(world.searches.at(-1)).toMatchObject({ query: "keyboard in blue" });
   });
 
@@ -509,21 +509,21 @@ describe("talking while something waits for Shop", () => {
     turns.push(async () => (await picks("one"), "One."));
     await text("a keyboard");
     await claudeAsks("two");
-    await vi.waitFor(() => expect(heard().at(-1)).toMatch(/^Claude picked Keyboard two, .* or NO to drop Keyboard two\.$/));
+    await vi.waitFor(() => expect(heard().at(-1)).toMatch(/^Claude picked "Keyboard two", .* or NO to drop "Keyboard two"\.$/));
     await quiet();
-    expect(await text("no")).toEqual(["OK, I dropped Keyboard two. Keyboard one is still open. Text NO to drop that too."]);
+    expect(await text("no")).toEqual(['OK, I dropped "Keyboard two". "Keyboard one" is still open. Text NO to drop that too.']);
     expect((await purchases()).map(({ state }) => state)).toEqual(["abandoned", "on_hold"]);
-    expect(await text("no")).toEqual(["OK, I dropped Keyboard one. Text me whenever you want something."]);
+    expect(await text("no")).toEqual(['OK, I dropped "Keyboard one". Text me whenever you want something.']);
   });
 
   it("drops the one that is named, and asks when that is not clear", async () => {
     const { text, claudeAsks, heard, quiet, purchases } = await openWithShop();
     await text("keyboard");
     await claudeAsks("two");
-    await vi.waitFor(() => expect(heard().at(-1)).toContain("Claude picked Keyboard two"));
+    await vi.waitFor(() => expect(heard().at(-1)).toContain('Claude picked "Keyboard two"'));
     await quiet();
-    expect(await text("forget the keyboard")).toEqual(["Keyboard two and Keyboard one are waiting for your Shop account. Text LINK for a new link, or NO to drop Keyboard two."]);
-    expect(await text("forget the first one")).toEqual([expect.stringContaining("I dropped Keyboard one.")]);
+    expect(await text("forget the keyboard")).toEqual(['"Keyboard two" and "Keyboard one" are waiting for your Shop account. Text LINK for a new link, or NO to drop "Keyboard two".']);
+    expect(await text("forget the first one")).toEqual([expect.stringContaining('I dropped "Keyboard one".')]);
     expect((await purchases()).map(({ state }) => state)).toEqual(["on_hold", "abandoned"]);
   });
 
@@ -531,11 +531,11 @@ describe("talking while something waits for Shop", () => {
     const { world, text, turns, picks, purchases } = await openWithHelper();
     turns.push(async () => (await picks("one"), "One."), () => Promise.reject(new HelperError("You have reached your limit.")), () => Promise.reject(new HelperError("You have reached your limit.")));
     await text("a keyboard");
-    expect(await text("how long will the delivery take")).toEqual(["Claude did not answer. You have reached your limit. Keyboard one (picked by Claude, $50.00 before delivery and taxes) is waiting for your Shop account. Text LINK for a new link, or NO to drop the item."]);
+    expect(await text("how long will the delivery take")).toEqual(['Claude did not answer. You have reached your limit. "Keyboard one" (picked by Claude, $50.00 before delivery and taxes) is waiting for your Shop account. Text LINK for a new link, or NO to drop the item.']);
     expect(world.searches).toEqual([]);
     expect((await purchases()).map(({ state }) => state)).toEqual(["on_hold"]);
     // A new wish is not about what the agent picked. Both wait after it.
-    expect(await text("find me a mouse under $90")).toEqual([expect.stringContaining("I answer this one myself"), expect.stringMatching(/^I found Keyboard one, .* or NO to drop Keyboard one\.$/)]);
+    expect(await text("find me a mouse under $90")).toEqual([expect.stringContaining("I answer this one myself"), expect.stringMatching(/^I found "Keyboard one", .* or NO to drop "Keyboard one"\.$/)]);
   });
 
   it("keeps what BrowserNet itself found when the agent answers again, and tells the agent about it", async () => {
@@ -545,7 +545,7 @@ describe("talking while something waits for Shop", () => {
     expect(await text("what is that about?")).toEqual(["Claude: Shop is a checkout that many stores use."]);
     expect(helperHeard[1]).toContain('[BrowserNet: something that BrowserNet itself found for the owner also waits for their Shop account ("Keyboard one"). You cannot change that one.]');
     await account.approve();
-    await hears(/^Keyboard one\n\$56\.00/);
+    await hears(/^"Keyboard one"\n\$56\.00/);
     expect((await purchases()).map(({ state }) => state)).toEqual(["awaiting_approval"]);
   });
 
@@ -554,9 +554,9 @@ describe("talking while something waits for Shop", () => {
     await account.approve();
     await text("keyboard");
     expect(await text("one sec")).toEqual([expect.stringMatching(/^Take your time\./)]);
-    expect(await text("sí, listo")).toEqual([expect.stringMatching(/^(?:I only understand plain answers|Keyboard one for)/)]);
+    expect(await text("sí, listo")).toEqual([expect.stringMatching(/^(?:I only understand plain answers|"Keyboard one" for)/)]);
     expect(world.searches).toHaveLength(1);
-    expect(await text("forget the keyboard")).toEqual(["OK, I turned down Keyboard one. Text me whenever you want something."]);
+    expect(await text("forget the keyboard")).toEqual(['OK, I turned down "Keyboard one". Text me whenever you want something.']);
     expect(await text("one sec")).toEqual([expect.stringMatching(/^Take your time\./)]);
     expect(world.searches).toHaveLength(1);
     expect((await purchases()).map(({ state }) => state)).toEqual(["abandoned"]);
@@ -566,7 +566,7 @@ describe("talking while something waits for Shop", () => {
     const { text, turns, picks } = await openWithHelper();
     turns.push(async () => (await picks("one"), "One."));
     await text("a keyboard");
-    expect(await text("help")).toEqual(["Keyboard one is waiting for your Shop account. LINK gets you a new link for it, DONE has me look again, and NO drops the item. STOP ends all texts from me. Text anything else in your own words, and Claude answers. Nothing is bought before your YES."]);
+    expect(await text("help")).toEqual(['"Keyboard one" is waiting for your Shop account. LINK gets you a new link for it, DONE has me look again, and NO drops the item. STOP ends all texts from me. Text anything else in your own words, and Claude answers. Nothing is bought before your YES.']);
   });
 
   it("gets along without a name for the item", async () => {
@@ -619,7 +619,7 @@ describe("talking while something waits for Shop", () => {
     await hears(/^Pay /);
     await account.end();
     world.order = order();
-    await hears(/^Ordered: Keyboard one .* I am not connected to Shop, so I cannot see if anything changes\. Text LINK to connect me again\.$/);
+    await hears(/^Ordered: "Keyboard one" .* I am not connected to Shop, so I cannot see if anything changes\. Text LINK to connect me again\.$/);
   });
 
   it("answers a second yes while it prepares the payment, and asks the next question only after that", async () => {
@@ -638,7 +638,7 @@ describe("talking while something waits for Shop", () => {
     await vi.waitFor(() => expect(heard().slice(before)).toEqual(["I am on it. Give me a moment."]));
     pay();
     await vi.waitFor(() => expect(heard()).toHaveLength(before + 3));
-    expect(heard().slice(before + 1)).toEqual([expect.stringMatching(/^Pay \$56\.00 for Keyboard one/), expect.stringMatching(/^Claude wants to buy this for you:\nKeyboard two/)]);
+    expect(heard().slice(before + 1)).toEqual([expect.stringMatching(/^Pay \$56\.00 for "Keyboard one"/), expect.stringMatching(/^Claude wants to buy this for you:\n"Keyboard two"/)]);
   });
 });
 

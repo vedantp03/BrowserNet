@@ -31,10 +31,10 @@ describe("the owner's own agent", () => {
     const [said, question] = await text("something quiet for my mom, she hates noise");
     expect(helper.heard).toEqual(["The owner texts: something quiet for my mom, she hates noise"]);
     expect(said).toBe("Claude: This one is quiet. See it or");
-    expect(question).toMatch(/^Keyboard one\n\$56\.00 from Keys & Co [^]*\nBuy it\? Reply YES or NO, or say what you want instead\.$/);
+    expect(question).toMatch(/^"Keyboard one"\n\$56\.00 from "Keys & Co" [^]*\nBuy it\? Reply YES or NO, or say what you want instead\.$/);
     expect(world.searches).toEqual([]);
     await text("yes");
-    await hears(/Pay \$56\.00 for Keyboard one/);
+    await hears(/Pay \$56\.00 for "Keyboard one"/);
     // It never hears a yes, so it cannot be the one that acts on it.
     expect(helper.heard).toHaveLength(1);
     expect((await purchases())[0]).toMatchObject({ agentId: helper.agentId, approval: { approvedBy: "owner" } });
@@ -44,7 +44,7 @@ describe("the owner's own agent", () => {
     const { text, helper, picks, hears } = await openWithHelper();
     helper.turns = [async () => (await picks("one"), "A good one."), async () => "Yes, it is wireless."];
     await text("a keyboard");
-    expect(await text("yes but is it wireless?")).toEqual(["Claude: Yes, it is wireless.", "Keyboard one for $56.00 is still waiting for your YES or NO."]);
+    expect(await text("yes but is it wireless?")).toEqual(["Claude: Yes, it is wireless.", '"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
     expect(helper.heard[1]).toMatch(/^\[BrowserNet: the owner is being asked YES or NO about your purchase pur_\w+ \("Keyboard one", \$56\.00\)\.\]\nThe owner texts: yes but is it wireless\?$/);
     await text("yes");
     await hears(/Pay \$56\.00/);
@@ -54,9 +54,23 @@ describe("the owner's own agent", () => {
     const { text, helper, picks, purchases } = await openWithHelper();
     helper.turns = [async () => (await picks("one"), "First."), async () => (await picks("two"), "Then this.")];
     await text("a keyboard");
-    expect(await text("no")).toEqual(["Claude: Then this.", expect.stringContaining("Keyboard two")]);
+    expect(await text("no")).toEqual(["Claude: Then this.", expect.stringContaining('"Keyboard two"')]);
     expect(helper.heard[1]).toMatch(/^\[BrowserNet: the owner said NO to your purchase pur_\w+ \("Keyboard one"\)/);
     expect((await purchases()).map(({ state }) => state)).toEqual(["awaiting_approval", "abandoned"]);
+  });
+
+  it("says nothing about what it takes back while it answers, and does not count a fast yes for the next one", async () => {
+    const { world, text, helper, picks, service, purchases } = await openWithHelper();
+    let first = "";
+    helper.turns = [
+      async () => (({ id: first } = await picks("one")), "First."),
+      async () => (await service.cancel({ kind: "agent", id: helper.agentId }, first), await picks("two"), "In blue then."),
+    ];
+    await text("a keyboard");
+    expect(await text("in blue please")).toEqual(["Claude: In blue then.", expect.stringMatching(/^"Keyboard two"\n/)]);
+    world.now += 1_000;
+    expect(await text("yes", { hurried: true })).toEqual([expect.stringMatching(/reply YES again to buy "Keyboard two" for \$66\.00\.$/)]);
+    expect((await purchases()).filter(({ approval }) => approval !== null)).toEqual([]);
   });
 
   it("does not take a yes for sure while it is still looking for something else", async () => {
@@ -67,7 +81,7 @@ describe("the owner's own agent", () => {
     await receive("hm, something cheaper");
     await vi.waitFor(() => expect(helper.heard).toHaveLength(2));
     await receive("yes");
-    await vi.waitFor(() => expect(heard().at(-1)).toMatch(/^To be sure: reply YES again to buy Keyboard one for \$56\.00/));
+    await vi.waitFor(() => expect(heard().at(-1)).toMatch(/^To be sure: reply YES again to buy "Keyboard one" for \$56\.00/));
     expect((await purchases())[0]?.approval).toBeNull();
     finish();
     await text("yes");
@@ -96,7 +110,7 @@ describe("the owner's own agent", () => {
     await vi.waitFor(() => expect(helper.heard).toHaveLength(2));
     await receive("never mind");
     await quiet();
-    expect(heard().at(-1)).toBe("OK, I turned down Keyboard one. Text me whenever you want something.");
+    expect(heard().at(-1)).toBe('OK, I turned down "Keyboard one". Text me whenever you want something.');
     expect((await purchases())[0]?.state).toBe("abandoned");
     expect(await text("hello again")).toEqual(["Claude: Nothing to say."]);
   });
@@ -104,10 +118,10 @@ describe("the owner's own agent", () => {
   it("hands over to the rules when it cannot answer, and says why", async () => {
     const { world, text, helper } = await openWithHelper();
     helper.turns = [() => Promise.reject(new HelperError("Claude Code is not signed in."))];
-    expect(await text("keyboard")).toEqual(["Claude did not answer. Claude Code is not signed in. I answer this one myself, and I only know simple words.", expect.stringContaining("Keyboard one")]);
+    expect(await text("keyboard")).toEqual(["Claude did not answer. Claude Code is not signed in. I answer this one myself, and I only know simple words.", expect.stringContaining('"Keyboard one"')]);
     // The rules go on with their own search until it is back.
     helper.turns = [() => Promise.reject(new HelperError("Still not."))];
-    expect((await text("under $62")).at(-1)).toContain("Keyboard two");
+    expect((await text("under $62")).at(-1)).toContain('"Keyboard two"');
     expect(world.searches.at(-1)).toMatchObject({ query: "keyboard", maxPrice: 6_200 });
     helper.turns = [async () => "I am back."];
     expect(await text("something else entirely")).toEqual(["Claude: I am back."]);
@@ -117,7 +131,7 @@ describe("the owner's own agent", () => {
     const { world, text, helper, picks, purchases } = await openWithHelper();
     helper.turns = [async () => (await picks("one"), "A good one."), () => Promise.reject(new HelperError("It is at its limit.")), () => Promise.reject(new HelperError("It is at its limit."))];
     await text("a keyboard");
-    expect(await text("anything cheaper?")).toEqual(["Claude did not answer. It is at its limit. Text me again what you want.", "Keyboard one for $56.00 is still waiting for your YES or NO."]);
+    expect(await text("anything cheaper?")).toEqual(["Claude did not answer. It is at its limit. Text me again what you want.", '"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
     expect(await text("no")).toEqual(["Claude did not answer. It is at its limit. Text me again what you want."]);
     expect(world.searches).toEqual([]);
     expect((await purchases()).map(({ state }) => state)).toEqual(["abandoned"]);
@@ -127,12 +141,12 @@ describe("the owner's own agent", () => {
     const { text, helper, picks, hears, purchases } = await openWithHelper();
     helper.turns = [async () => (await picks("one"), "First."), async () => (await picks("two"), "And this one.")];
     await text("a keyboard");
-    expect(await text("get me another one too")).toEqual(["Claude: And this one.", "Keyboard one for $56.00 is still waiting for your YES or NO."]);
+    expect(await text("get me another one too")).toEqual(["Claude: And this one.", '"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
     await text("yes");
-    await hears(/^Pay \$56\.00 for Keyboard one/);
-    await hears(/^Keyboard two\n/);
+    await hears(/^Pay \$56\.00 for "Keyboard one"/);
+    await hears(/^"Keyboard two"\n/);
     await text("yes");
-    await hears(/^Pay \$[\d.]+ for Keyboard two/);
+    await hears(/^Pay \$[\d.]+ for "Keyboard two"/);
     expect((await purchases()).every(({ approval }) => approval?.approvedBy === "owner")).toBe(true);
   });
 

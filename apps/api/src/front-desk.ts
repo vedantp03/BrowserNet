@@ -16,6 +16,8 @@ const MAX_TRIES = 6;
 const MAX_CODES_PER_HOUR = 5;
 const MAX_CODES_PER_DAY = 12;
 const MAX_OPEN = 1_000;
+/** An invitation shows whether a phone has an account, so nobody can try as many as they like. */
+const MAX_PHONES_PER_INVITATION = 5;
 const MAX_UNDELIVERED = 100;
 const MAX_COUNTED = 10_000;
 /** How long a request for a place may still take when this closes. Its answer names the place, and without it nobody could give that back. */
@@ -25,6 +27,7 @@ const FIRST_TEXT = "Hi BrowserNet, this is my phone.";
 
 const SAY = {
   badInvitation: "This invitation does not work. It may have been used already, or be older than 30 days. Ask whoever invited you for a new one.",
+  triedInvitation: "This invitation was tried with too many phones. Ask whoever invited you for a new one.",
   tooManySignIns: "Too many people are joining right now. Try again in half an hour.",
   wrongCode: "That is not the code. Check the latest text from BrowserNet.",
   otherCode: "That code is for another page that asked for one. Use the text that came for this page, or get a new code.",
@@ -102,6 +105,8 @@ const defaultReport = (context: string, error: unknown): void => console.error(`
 
 export function openFrontDesk({ people, service, hub, phoneOf, consoleUrl, maxCounted = MAX_COUNTED, clock = Date.now, report = defaultReport }: FrontDeskOptions): FrontDesk {
   const attempts = new Map<string, Attempt>();
+  /** The phones that each invitation was tried with. */
+  const triedWith = new Map<string, Set<string>>();
   /** When browsers asked for codes, for each phone. What a page says hangs on nothing else, so that it does not give away who has an account. */
   const asked = new Map<string, number[]>();
   /** When codes went out because of that. Only for phones that can get any, so nobody can make this forget one of them. */
@@ -392,13 +397,17 @@ export function openFrontDesk({ people, service, hub, phoneOf, consoleUrl, maxCo
   sweeper.unref();
 
   return {
-    async start({ phone, invitation }) {
+    async start({ phone, invitation: typed }) {
       const owner = readOwner(phone);
       if (owner === null) return { problem: NO_OWNER };
       void tidyUp();
       await people.refresh();
-      if (invitation !== undefined && invitation !== "") {
-        if (!(await people.isInvitation(invitation))) return { problem: SAY.badInvitation };
+      if (typed !== undefined && typed !== "") {
+        const invitation = await people.findInvitation(typed);
+        if (invitation === null) return { problem: SAY.badInvitation };
+        const phones = triedWith.get(invitation) ?? new Set();
+        if (!phones.has(owner) && phones.size >= MAX_PHONES_PER_INVITATION) return { problem: SAY.triedInvitation };
+        triedWith.set(invitation, phones.add(owner));
         const joined = await inTurn(owner, async () => {
           // Another window may have made the account while this one waited.
           if (people.find(owner) !== null) return null;

@@ -62,6 +62,7 @@ export const PURCHASE: Purchase = {
 
 export const RECEIPT: Receipt = {
   purchaseId: "pur_1",
+  merchantId: "sandbox-store",
   merchantName: "Sandbox Store",
   order: { id: "ord_1", permalinkUrl: "http://localhost:4300/orders/ord_1", status: "placed", total: 5036, currency: "USD", refunded: 0 },
   lines: QUOTE.lines,

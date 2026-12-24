@@ -183,6 +183,8 @@ export async function open(world = new World(), options: { store?: Store; servic
     expect(errors).toEqual([]);
   });
 
+  /** Through the console, which shows everything that there is. */
+  const receive = (message: string) => shopper.receive({ text: message, seen: shopper.conversation().messages.at(-1)?.id ?? null });
   const heard = (): string[] => shopper.conversation().messages.filter(({ from }) => from === "browsernet").map(({ text }) => text);
   const quiet = () => vi.waitFor(() => expect(shopper.conversation().working).toBe(false), { timeout: 10_000, interval: 5 });
   /** Sends a text once the owner has had time to read, and gives what comes back. */
@@ -190,7 +192,7 @@ export async function open(world = new World(), options: { store?: Store; servic
     await quiet();
     if (!hurried) world.now += 10_000;
     const before = heard().length;
-    await shopper.receive(message);
+    await receive(message);
     await quiet();
     return heard().slice(before);
   }
@@ -207,7 +209,7 @@ export async function open(world = new World(), options: { store?: Store; servic
     await service.start();
     shopper = await start();
   }
-  return { world, service, shopper: () => shopper, text, heard, hears, quiet, purchases, claudeAsks, restart, close: () => shopper.close(), receive: (message: string) => shopper.receive(message), conversation: () => shopper.conversation() };
+  return { world, service, shopper: () => shopper, text, heard, hears, quiet, purchases, claudeAsks, restart, close: () => shopper.close(), receive, conversation: () => shopper.conversation() };
 }
 
 export const order = (changes: Partial<Order> = {}): Order => ({ id: "gid://shopify/Order/1", label: "#1042", permalinkUrl: "https://keys.example/orders/1", status: "placed", total: 6_600, currency: "USD", refunded: 0, ...changes });

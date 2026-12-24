@@ -1,10 +1,9 @@
+import { replaceUnseen } from "@browsernet/contracts";
+
 /** One line of visible text. Core cleans everything again before it stores it. */
 export function plain(text: string, maxLength: number): string {
-  const line = text
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
-    .replace(/[\p{Cf}\p{Cs}]+/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const spaced = text.replace(/\p{Cs}+/gu, "").replace(/[\p{Cc}\p{Zl}\p{Zp}\u2800]+/gu, " ");
+  const line = replaceUnseen(spaced, "").replace(/\s+/g, " ").trim();
   if (line.length <= maxLength) return line;
   // A cut through the middle of an emoji would leave half of it behind.
   return `${line.slice(0, maxLength - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}…`;
@@ -33,12 +32,14 @@ export function decodeEntities(text: string): string {
   });
 }
 
-const MAX_HTML = 200_000;
+/** Many times what is kept of a description. */
+const MAX_HTML = 50_000;
 
 /** Descriptions called "plain" are HTML. */
 export function htmlToText(html: string): string {
-  // An unclosed style or script would otherwise spill its code into the text.
-  const visible = html.slice(0, MAX_HTML).replace(/<(script|style)\b[^]*?(?:<\/\1\s*>|$)/gi, " ").replace(/<!--[^]*?(?:-->|$)/g, " ").replace(/<[^>]*>/g, " ");
+  // An unclosed style or script would otherwise spill its code into the text. Any store writes these, so no
+  // pattern may look through the rest of the text again for every "<".
+  const visible = html.slice(0, MAX_HTML).replace(/<(script|style)\b[^]*?(?:<\/\1\s*>|$)/gi, " ").replace(/<!--[^]*?(?:-->|$)/g, " ").replace(/<[^<>]*>/g, " ");
   return decodeEntities(visible);
 }
 

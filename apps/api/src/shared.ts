@@ -55,6 +55,8 @@ export interface Shared {
   apiUrl: string;
   /** Makes invitations. */
   operatorToken: string;
+  /** Since when no texts have come in, or null while they do. */
+  textsCutOffSince(): number | null;
   close(): Promise<void>;
 }
 
@@ -315,7 +317,7 @@ export async function startShared({ key, database, photon, publicUrl, consoleUrl
     });
 
     let closing: Promise<void> | undefined;
-    return { apiUrl, operatorToken, close: () => (closing ??= closeAll(closers)) };
+    return { apiUrl, operatorToken, textsCutOffSince: () => hub.cutOffSince(), close: () => (closing ??= closeAll(closers)) };
   } catch (error) {
     await closeAll(closers).catch(() => undefined);
     throw error;

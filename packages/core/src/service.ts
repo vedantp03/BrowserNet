@@ -191,6 +191,11 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       default:
         if (row.spendReleaseDue) await releaseSpend(row);
         await watch(kernel, row);
+        if (!row.spendReleaseDue) {
+          // The merchant can have said meanwhile that there is no order.
+          const latest = await store.get(id);
+          if (latest?.spendReleaseDue) await releaseSpend(latest);
+        }
         return false;
     }
   }
@@ -559,6 +564,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
       }
       return {
         purchaseId: purchase.id,
+        merchantId: purchase.request.merchantId,
         merchantName: purchase.merchantName,
         order: orderShownTo(actor, order),
         lines: quote.lines,

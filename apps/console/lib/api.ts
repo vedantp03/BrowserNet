@@ -11,6 +11,8 @@ import {
   ConnectOutcomeSchema,
   type ConnectRequest,
   ConnectRequestSchema,
+  fetchWhole,
+  type IncomingText,
   type Metrics,
   MetricsSchema,
   type NewAgentKey,
@@ -44,6 +46,7 @@ import {
   type TextHelperId,
   type TextHelpers,
   TextHelpersSchema,
+  type WholeAnswer,
 } from "@browsernet/contracts";
 import { z } from "zod";
 
@@ -87,7 +90,7 @@ export interface OwnerApi {
   /** Hands over what the store's page sent back through the owner's browser. */
   finishStore(answer: SignInAnswer): Promise<ApiResult<StoreAccountStatus>>;
   texts(): Promise<ApiResult<TextConversation>>;
-  sendText(text: string): Promise<ApiResult<TextConversation>>;
+  sendText(text: IncomingText): Promise<ApiResult<TextConversation>>;
   textHelpers(): Promise<ApiResult<TextHelpers>>;
   connectPhone(setup: PhoneSetup): Promise<ApiResult<PhoneAnswer>>;
   disconnectPhone(): Promise<ApiResult<PhoneAnswer>>;
@@ -133,10 +136,10 @@ type Call = <T>(schema: z.ZodType<T>, path: string, post?: { body?: unknown; tim
 
 function createCall(apiUrl: string, token: Secret | null, { fetch: send = fetch, timeoutMs = 10_000, isSession = false }: CallOptions): Call {
   return async (schema, path, post) => {
-    let response: Response;
+    let response: WholeAnswer;
     let body: unknown;
     try {
-      response = await send(`${apiUrl}${path}`, {
+      const request = {
         method: post ? "POST" : "GET",
         headers: {
           ...(token !== null && { authorization: `Bearer ${token.reveal()}` }),
@@ -146,11 +149,11 @@ function createCall(apiUrl: string, token: Secret | null, { fetch: send = fetch,
         cache: "no-store",
         // A redirect could carry the token to another server.
         redirect: "error",
-        signal: AbortSignal.timeout(post?.timeoutMs ?? timeoutMs),
-      });
-      const text = await response.text();
+        timeoutMs: post?.timeoutMs ?? timeoutMs,
+      } as const;
+      response = await fetchWhole(`${apiUrl}${path}`, request, send);
       try {
-        body = JSON.parse(text);
+        body = JSON.parse(response.body.toString("utf8"));
       } catch {
         body = undefined;
       }
@@ -216,7 +219,7 @@ export function createOwnerApi({ apiUrl, ownerToken }: { apiUrl: string; ownerTo
     disconnectStore: () => call(StoreAccountStatusSchema, "/v1/store-account/disconnect", {}),
     finishStore: (answer) => call(StoreAccountStatusSchema, "/v1/store-account/finish", { body: answer, timeoutMs: finishTimeoutMs }),
     texts: () => call(TextConversationSchema, "/v1/texts"),
-    sendText: (text) => call(TextConversationSchema, "/v1/texts", { body: { text } }),
+    sendText: (text) => call(TextConversationSchema, "/v1/texts", { body: text }),
     connectPhone: (setup) => call(PhoneAnswerSchema, "/v1/texts/phone", { body: setup, timeoutMs: PHONE_TIMEOUT_MS }),
     disconnectPhone: () => call(PhoneAnswerSchema, "/v1/texts/phone/disconnect", { body: {}, timeoutMs: PHONE_TIMEOUT_MS }),
     // Both may first have to ask the agent's own program whether it is ready.

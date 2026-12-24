@@ -492,7 +492,7 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await field.fill("Quiet keyboard under $70");
   await page.keyboard.press("Enter");
   await page.locator(".text-owner").waitFor();
-  check("a text is sent once and the field is ready for the next", posts().at(-1)?.body === JSON.stringify({ text: "Quiet keyboard under $70" }) && (await field.inputValue()) === "" && (await field.evaluate((input) => input === document.activeElement)));
+  check("a text is sent once and the field is ready for the next", posts().at(-1)?.body === JSON.stringify({ text: "Quiet keyboard under $70", seen: null }) && (await field.inputValue()) === "" && (await field.evaluate((input) => input === document.activeElement)));
   api.texts = TEXTS;
   const payLink = page.locator(".text a").last();
   await payLink.waitFor();

@@ -66,6 +66,8 @@ export interface AgentRegistry {
   identify(credential: string): string | null;
   /** Newest first, with the disconnected ones. */
   list(): AgentConnection[];
+  /** Whether it was here and may not do anything any more. */
+  isDisconnected(id: string): boolean;
   createKey(name: string): Promise<{ agent: AgentConnection; key: string }>;
   /** Makes a key from elsewhere work, unless the owner has disconnected that agent. */
   adoptKey(id: string, name: string, key: string): Promise<void>;
@@ -96,13 +98,15 @@ export interface AgentRegistryOptions {
   personId?: string;
   /** Called when an agent has signed in, for the first time or again. */
   onSignIn?: (agent: AgentConnection) => void;
+  /** Called when an agent has lost its last way in, whoever ended that. The change is saved before, and is only reported as done after. */
+  onDisconnect?: (agent: AgentConnection) => Promise<void>;
   clock?: () => number;
 }
 
 /** Whose registry a key or token is from. It says nothing about whether that knows it. */
 export const personIn = (credential: string): string | null => /^bn_(?:agent|access|refresh)_([a-z0-9]+)_/.exec(credential)?.[1] ?? null;
 
-export async function openAgentRegistry({ file, personId, onSignIn = () => undefined, clock = Date.now }: AgentRegistryOptions): Promise<AgentRegistry> {
+export async function openAgentRegistry({ file, personId, onSignIn = () => undefined, onDisconnect = async () => undefined, clock = Date.now }: AgentRegistryOptions): Promise<AgentRegistry> {
   const newSecret = (kind: "agent" | "access" | "refresh"): string => `bn_${kind}_${personId === undefined ? "" : `${personId}_`}${randomBytes(32).toString("base64url")}`;
   const saved = await file.load();
   const parsed = StateSchema.safeParse(saved ?? (saved === null ? { agents: [] } : undefined));
@@ -142,10 +146,28 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
   tidy();
   reindex();
 
+  /** Agents whose end has not been reported. */
+  const watched = new Set<string>();
+  function watch(): void {
+    for (const { id, disconnectedAt } of state.agents) if (disconnectedAt === null) watched.add(id);
+  }
+  watch();
+
   async function commit(): Promise<void> {
     tidy();
     reindex();
+    watch();
     await file.save(state);
+    for (const agent of state.agents) {
+      if (agent.disconnectedAt === null || !watched.delete(agent.id)) continue;
+      try {
+        await onDisconnect(shown(agent));
+      } catch (error) {
+        // The next change reports it again, such as a second click on "Disconnect".
+        watched.add(agent.id);
+        throw error;
+      }
+    }
   }
 
   const shown = ({ id, name, via, connectedAt, lastUsedAt, disconnectedAt, origins }: Agent): AgentConnection => ({ id, name, via, connectedAt, lastUsedAt, disconnectedAt, signIns: origins });
@@ -196,6 +218,8 @@ export async function openAgentRegistry({ file, personId, onSignIn = () => undef
     },
 
     list: () => newestFirst(state.agents),
+
+    isDisconnected: (id) => state.agents.some((agent) => agent.id === id && agent.disconnectedAt !== null),
 
     async createKey(name) {
       const key = newSecret("agent");

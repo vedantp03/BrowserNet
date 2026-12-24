@@ -62,9 +62,9 @@ describe("the owner's phone", () => {
     expect(status()).toEqual({ state: "waiting", owner: "+1 ... 0100", number: LINE_NUMBER, problem: null });
     expect(await text("hi")).toEqual([expect.stringContaining("What should I look for?")]);
     expect(status()?.state).toBe("connected");
-    expect((await text("wireless keyboard under $70")).at(-1)).toMatch(/^Keyboard one\n[^]*Reply YES, NO or CHEAPER/);
+    expect((await text("wireless keyboard under $70")).at(-1)).toMatch(/^"Keyboard one"\n[^]*Reply YES, NO or CHEAPER/);
     await text("**YES**", { content: { type: "text", format: "markdown", text: "**YES**" } });
-    await phoneHears(/^Pay \$56\.00 for Keyboard one here:\nhttps:/);
+    await phoneHears(/^Pay \$56\.00 for "Keyboard one" here:\nhttps:/);
     expect((await purchases())[0]).toMatchObject({ approval: { approvedBy: "owner" } });
     const texts = photon.requests.filter(({ content }) => content.type === "text");
     expect(texts.every(({ spaceId, senderId }) => spaceId === "pho_spc_1" && senderId === "pho_usr_agent")).toBe(true);
@@ -167,7 +167,7 @@ describe("the owner's phone", () => {
     world.isStuck = false;
     await restart();
     await connect();
-    await phoneHears(/^Keyboard one\n/);
+    await phoneHears(/^"Keyboard one"\n/);
     expect(conversation().messages.filter(({ from }) => from === "owner")).toHaveLength(1);
   });
 
@@ -195,8 +195,8 @@ describe("the owner's phone", () => {
     // Sent while the next question was on its way.
     const before = photon.now;
     await text("no");
-    expect(heard().at(-1)).toContain("Keyboard two");
-    expect(await text("no", { at: before + 100 })).toEqual([expect.stringMatching(/^Our texts crossed\. Keyboard two for \$[\d.]+ is still waiting for your YES or NO\.$/)]);
+    expect(heard().at(-1)).toContain('"Keyboard two"');
+    expect(await text("no", { at: before + 100 })).toEqual([expect.stringMatching(/^Our texts crossed\. "Keyboard two" for \$[\d.]+ is still waiting for your YES or NO\.$/)]);
     expect((await purchases())[0]).toMatchObject({ state: "awaiting_approval", approval: null });
     // More from the same moment is no answer to that either.
     photon.receive("yes", { at: before + 200 });
@@ -214,16 +214,16 @@ describe("the owner's phone", () => {
     await isUp();
     await text("hello there");
     await claudeAsks("one");
-    await phoneHears(/^Claude wants to buy[^]*Keyboard one/);
+    await phoneHears(/^Claude wants to buy[^]*"Keyboard one"/);
     // From here on, the short question that follows the agent's words does not get through.
     photon.failures.push(...Array.from({ length: 50 }, () => ({ status: 503, code: "UPSTREAM_UNAVAILABLE", onlyFor: /still waiting/ })));
     photon.receive("is there a nicer one?");
-    await until(() => expect(photon.requests.at(-1)?.content.text).toMatch(/^Keyboard one for \$56\.00 is still waiting/));
+    await until(() => expect(photon.requests.at(-1)?.content.text).toMatch(/^"Keyboard one" for \$56\.00 is still waiting/));
     expect(photon.texts.at(-1)).toBe("Claude: There is a nicer one for $70.");
     photon.receive("yes");
     await until(() => expect(conversation()).toMatchObject({ working: false, messages: expect.arrayContaining([expect.objectContaining({ from: "owner", text: "yes" })]) }));
     expect((await purchases())[0]).toMatchObject({ state: "awaiting_approval", approval: null });
-    expect(heard().at(-1)).toMatch(/^Our texts crossed\. Keyboard one for \$56\.00/);
+    expect(heard().at(-1)).toMatch(/^Our texts crossed\. "Keyboard one" for \$56\.00/);
     photon.failures.length = 0;
     await text("yes");
     expect((await purchases())[0]?.approval).toBeNull();
@@ -240,7 +240,7 @@ describe("the owner's phone", () => {
       photon.failLast();
       await until(() => expect(status()).toMatchObject({ state: "trouble", problem: "My last text did not reach your phone. Photon says: RECIPIENT_UNREACHABLE." }));
       world.now += 60_000;
-      expect(await text("yes"), `attempt ${attempt}`).toEqual(["Our texts crossed. Keyboard one for $56.00 is still waiting for your YES or NO."]);
+      expect(await text("yes"), `attempt ${attempt}`).toEqual(['Our texts crossed. "Keyboard one" for $56.00 is still waiting for your YES or NO.']);
       // The phone has the text a moment before the answer to the request is back.
       await until(() => expect(status()?.state).toBe("connected"));
     }

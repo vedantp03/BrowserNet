@@ -30,6 +30,8 @@ export async function agentRoutes(app: FastifyInstance, { signIn, isOnInternet }
   async function handleMessage(request: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> {
     if (isForeignPage(request.headers.origin, isOnInternet)) throw new ApiError(403, "FORBIDDEN", "Web pages cannot connect here");
     if (request.body === undefined || request.body === null) throw new ApiError(400, "INVALID_REQUEST", "The message is missing");
+    // The limits count requests, and a list could carry a hundred calls. The protocol has no lists any more.
+    if (Array.isArray(request.body)) throw new ApiError(400, "INVALID_REQUEST", "Send one message at a time");
     const agentKey = bearerOf(request.headers.authorization);
     if (agentKey === null) throw new ApiError(401, "UNAUTHORIZED", "Send a valid credential as a bearer token");
 

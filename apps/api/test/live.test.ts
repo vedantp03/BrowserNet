@@ -1,7 +1,12 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AppInfoSchema, AuditEventSchema, ProductPageSchema, type Purchase, PurchaseSchema, type PurchaseState, Secret, StoreAccountStatusSchema, TextConversationSchema } from "@browsernet/contracts";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { ADDRESS, FakeShop, KEY, STORE, TOKEN, VARIANT } from "../../../packages/shop/test/fake-shop.ts";
+import { openAgentRegistry } from "../src/agents.ts";
+import { createCredentials } from "../src/credentials.ts";
 import { type LiveOptions, startLive } from "../src/index.ts";
 import { createSecretMemory } from "../src/secret-file.ts";
 
@@ -33,6 +38,22 @@ async function open({ signedIn = true, ...options }: LiveOptions & { signedIn?: 
   }
   return { shop, live, call, get, leaves, ask };
 }
+
+it("calls off at the start what an agent asked for that was disconnected before, when that was not finished", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "browsernet-live-"));
+  onTestFinished(() => rm(dataDir, { recursive: true, force: true }));
+  const kept = { dataDir, agentsFile: createSecretMemory(), credentials: createCredentials() };
+  const first = await open(kept);
+  const { id } = await first.ask();
+  await first.live.close();
+  // The first half of a disconnect, after which BrowserNet lost its power.
+  const agents = await openAgentRegistry({ file: kept.agentsFile });
+  await agents.disconnect("agent-local");
+  await agents.close();
+
+  const second = await open(kept);
+  expect(await second.get("owner", id)).toMatchObject({ state: "abandoned", approval: null });
+});
 
 describe("real stores", () => {
   it("goes from a search to an order that the owner paid, without the agent seeing the address or a link", async () => {
@@ -110,13 +131,16 @@ describe("real stores", () => {
     const { shop, call } = await open({ playMoney: true });
     expect(AppInfoSchema.parse((await call("owner", "GET", "/v1/app")).body).mode).toBe("play");
     const texts = async (): Promise<string[]> => TextConversationSchema.parse((await call("owner", "GET", "/v1/texts")).body).messages.map(({ text }) => text);
-    const text = (words: string) => call("owner", "POST", "/v1/texts", { text: words });
+    const text = async (words: string) => {
+      const { messages } = TextConversationSchema.parse((await call("owner", "GET", "/v1/texts")).body);
+      return call("owner", "POST", "/v1/texts", { text: words, seen: messages.at(-1)?.id ?? null });
+    };
     await text("wool socks under $30");
     await vi.waitFor(async () => expect((await texts()).at(-1)).toContain("Buy it?"), 10_000);
-    expect((await texts()).at(-1)).toContain("$18.21 from Merinos");
+    expect((await texts()).at(-1)).toContain('$18.21 from "Merinos"');
     expect((await texts()).at(-1)).toContain("This is play money: a YES buys nothing real.");
     await text("YES");
-    await vi.waitFor(async () => expect((await texts()).at(-1)).toBe("Done with play money: Merino Wool Socks - White from Merinos for $18.21. The store got no order, so nothing was really bought."), 10_000);
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toBe('Done with play money: "Merino Wool Socks - White" from "Merinos" for $18.21. The store got no order, so nothing was really bought.'), 10_000);
 
     const [bought] = z.array(PurchaseSchema).parse((await call("owner", "GET", "/v1/purchases")).body);
     expect(bought).toMatchObject({ state: "confirmed", handoff: null, order: { id: expect.stringMatching(/^PLAY-MONEY-/), total: 1_821 } });
@@ -129,7 +153,10 @@ describe("real stores", () => {
   it("texts a link for Shop when it is not connected, and goes on with the same item once the owner has used it", async () => {
     const { shop, call } = await open({ playMoney: true, signedIn: false, shopRegistration: { clientId: "browsernet", clientSecret: new Secret("registration-secret") } });
     const texts = async (): Promise<string[]> => TextConversationSchema.parse((await call("owner", "GET", "/v1/texts")).body).messages.map(({ text }) => text);
-    const text = (words: string) => call("owner", "POST", "/v1/texts", { text: words });
+    const text = async (words: string) => {
+      const { messages } = TextConversationSchema.parse((await call("owner", "GET", "/v1/texts")).body);
+      return call("owner", "POST", "/v1/texts", { text: words, seen: messages.at(-1)?.id ?? null });
+    };
     await text("wool socks under $30");
     await vi.waitFor(async () => expect((await texts()).at(-1)).toContain("Connect it here:\nhttps://accounts.shop.app/device?user_code=ABCD-EFGH\nOnly allow it if Shop shows the code ABCD-EFGH."), 10_000);
     // Nothing is opened at a store before it is known where to deliver.
@@ -140,9 +167,9 @@ describe("real stores", () => {
     expect((await texts()).at(-1)).toContain(`To Sam Lee, ${ADDRESS.street_address}`);
     // One that comes this fast could still be about Shop.
     await text("YES");
-    await vi.waitFor(async () => expect((await texts()).at(-1)).toContain("reply YES again to buy Merino Wool Socks"), 10_000);
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toContain('reply YES again to buy "Merino Wool Socks - White"'), 10_000);
     await text("YES");
-    await vi.waitFor(async () => expect((await texts()).at(-1)).toMatch(/^Done with play money: Merino Wool Socks/), 10_000);
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toMatch(/^Done with play money: "Merino Wool Socks/), 10_000);
     const all = JSON.stringify([await texts(), (await call("owner", "GET", "/v1/purchases")).body]);
     for (const secret of ["device-secret", TOKEN, "registration-secret"]) expect(all).not.toContain(secret);
   });
@@ -173,7 +200,7 @@ describe("real stores", () => {
     expect((await call("owner", "GET", `/v1/purchases/${id}`)).body).toMatchObject({ state: "on_hold", hold: { message: expect.stringContaining("Shop account is not connected") }, merchantName: "Merinos", listing: { title: "Merino Wool Socks", price: 999, currency: "USD" }, failure: null });
     // The owner hears of it by text as well, whichever agent it was.
     const texts = async (): Promise<string[]> => TextConversationSchema.parse((await call("owner", "GET", "/v1/texts")).body).messages.map(({ text }) => text);
-    await vi.waitFor(async () => expect((await texts()).at(-1)).toMatch(/ picked Merino Wool Socks, \$9\.99 before delivery and taxes\. I need your Shop account [^]*user_code=ABCD-EFGH/), 5_000);
+    await vi.waitFor(async () => expect((await texts()).at(-1)).toMatch(/ picked "Merino Wool Socks", \$9\.99 before delivery and taxes\. I need your Shop account [^]*user_code=ABCD-EFGH/), 5_000);
     expect((await call("agent", "POST", `/v1/purchases/${id}/retry`)).status).toBe(403);
 
     const status = async () => StoreAccountStatusSchema.parse((await call("owner", "GET", "/v1/store-account")).body);

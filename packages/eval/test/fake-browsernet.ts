@@ -214,6 +214,7 @@ export async function startFake(options: FakeOptions) {
       if (!order || !quote || !approval) return refuse(409, "WRONG_STATE");
       const receipt = {
         purchaseId: purchase.id,
+        merchantId: "sandbox",
         merchantName: "Sandbox",
         order,
         lines: quote.lines,

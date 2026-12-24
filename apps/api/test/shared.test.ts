@@ -81,13 +81,40 @@ describe("two people on one BrowserNet", () => {
 
     // Only Ann's own YES counts.
     world.photon.receive("YES", { from: ANN });
-    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/^Done with play money: Merino Wool Socks/));
+    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/^Done with play money: "Merino Wool Socks/));
     expect((await get(world, ann, hers.id)).approval?.approvedBy).not.toBe("owner");
 
     const tokens = world.shop.received.filter(({ tool }) => tool === "create_checkout").map(({ token }) => token);
     expect(tokens).toEqual(["registered-token-1"]);
     expect(await askFor(world, benKey)).toMatchObject({ state: "awaiting_approval" });
     expect(world.shop.received.filter(({ tool }) => tool === "create_checkout").at(-1)?.token).toBe("registered-token-2");
+  });
+
+  it("each get their own answers, however many requests come at the same time", async () => {
+    const world = await openWorld();
+    const both = await Promise.all(
+      [ANN, BEN].map(async (phone, i) => {
+        const session = await world.signUp(phone);
+        const key = await agentKey(world, session, `Agent of ${phone}`);
+        await world.connectShop(session);
+        const { id } = PurchaseSchema.parse((await world.call(key, "POST", "/v1/purchases", { ...REQUEST, reason: `Only for ${phone}`, quantity: i + 1, maxTotal: 9_000 })).body);
+        return { phone, session, key, id };
+      }),
+    );
+    const ask = async (i: number) => {
+      const [me, other] = Math.floor(i / 6) % 2 === 0 ? both : both.toReversed();
+      if (me === undefined || other === undefined) throw new Error("nobody");
+      const paths = ["/v1/purchases", "/v1/agents", "/v1/texts", `/v1/purchases/${me.id}`, `/v1/purchases/${me.id}/audit`, `/v1/purchases/${other.id}`];
+      const path = paths[i % paths.length] ?? "";
+      const { status, body } = await world.call(path === "/v1/purchases" && i % 4 === 0 ? me.key : me.session, "GET", path);
+      const text = JSON.stringify(body);
+      return { path: path.replace(me.id, "mine").replace(other.id, "theirs"), status, isMixed: [other.phone, other.id].some((secret) => text.includes(secret)) };
+    };
+    const seen: Awaited<ReturnType<typeof ask>>[] = [];
+    // More at once than a pool has connections, and fewer than the system lets in at the same moment.
+    for (let wave = 0; wave < 6; wave += 1) seen.push(...(await Promise.all(Array.from({ length: 60 }, (_, i) => ask(wave * 60 + i)))));
+    expect(seen).toHaveLength(360);
+    expect(seen.filter(({ path, status, isMixed }) => isMixed || status !== (path.endsWith("theirs") ? 404 : 200))).toEqual([]);
   });
 
   it.each([
@@ -106,14 +133,14 @@ describe("two people on one BrowserNet", () => {
     };
     await world.signUp(ANN);
     photon.receive("wool socks under $30", { from: ANN });
-    await until(() => expect(photon.textsTo(ANN).at(-1)).toMatch(/^I found Merino Wool Socks, [^]*I then go on with your item by myself/));
+    await until(() => expect(photon.textsTo(ANN).at(-1)).toMatch(/^I found "Merino Wool Socks", [^]*I then go on with your item by myself/));
     const before = photon.textsTo(ANN).length;
     shop.device = "approved";
     await until(() => expect(photon.textsTo(ANN).at(-1)).toContain("Buy it?"));
     expect(photon.textsTo(ANN).slice(before)).toEqual([
       expect.stringMatching(/^Shop is connected\./),
-      ...(isLasting ? ["I could not get a full price for Merino Wool Socks. The store does not accept this order as it is. I am looking for another one."] : []),
-      expect.stringMatching(/^Merino Wool Socks/),
+      ...(isLasting ? ['I could not get a full price for "Merino Wool Socks". The store does not accept this order as it is. I am looking for another one.'] : []),
+      expect.stringMatching(/^"Merino Wool Socks/),
     ]);
     expect(shop.checkouts.size).toBe(isLasting ? 2 : 1);
   });

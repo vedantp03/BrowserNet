@@ -246,7 +246,7 @@ async function live(browser: Browser, app: App, shop: FakeShop): Promise<void> {
     // The agent is faster than the owner, who has not connected Shop yet.
     const id = await ask(tools, "wool socks", "on_hold");
     await page.goto(`${app.consoleUrl}/texts`);
-    await page.getByText(/^BrowserNet: Live Agent picked Merino Wool Socks, \$9\.99 before delivery and taxes\. I need your Shop account/).waitFor({ timeout: 20_000 });
+    await page.getByText(/^BrowserNet: Live Agent picked "Merino Wool Socks", \$9\.99 before delivery and taxes\. I need your Shop account/).waitFor({ timeout: 20_000 });
     check("live: the owner gets a link for Shop by text", ((await page.locator(".text a").last().getAttribute("href")) ?? "").startsWith("https://accounts.shop.app/"));
     await page.goto(`${app.consoleUrl}/purchases/${id}`);
     await page.getByRole("heading", { name: "Waiting for your Shop account" }).waitFor();
@@ -566,7 +566,7 @@ async function people(browser: Browser, app: App, shop: FakeShop, photon: FakePh
     photon.receive("YES", { from: BEN });
     await until(photon, BEN, /There is nothing to answer right now/);
     photon.receive("YES", { from: ANN });
-    await until(photon, ANN, /^Done with play money: Merino Wool Socks/);
+    await until(photon, ANN, /^Done with play money: "Merino Wool Socks/);
     await settle(tools, id, ["confirmed"]);
     check(`${label}: a YES counts for whoever sent it`, true);
 
@@ -686,6 +686,8 @@ async function outside(browser: Browser, app: App): Promise<void> {
   check("internet: only the console and the way for agents are there from outside", (await Promise.all(answers.map((answer) => answer.text()))).every((text, i) => !text.includes('"error"') && [303, 403].includes(answers[i]?.status ?? 0)), answers.map(({ status }) => status).join());
   check("internet: a page elsewhere cannot send anything", (await ask(`${url}/sign-in`, { method: "POST", headers: { origin: "https://evil.test" }, body: "x" })).status === 403);
   check("internet: whoever watches over it hears that it is up", (await ask(`${url}/healthz`)).status === 200);
+  const status = await ask(`${url}/status`);
+  check("internet: and that everything else works too", status.status === 200, await status.text());
   check("internet: Next's service for pictures is off", (await ask(`${url}/_next/image?url=%2Ficon.svg&w=64&q=75`)).status === 404);
   const { page } = await newPage(browser, app);
   const answer = await page.goto(`${url}/account`);

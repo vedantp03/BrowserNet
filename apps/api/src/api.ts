@@ -94,6 +94,14 @@ function spaceOf(request: FastifyRequest): Space {
   return space;
 }
 
+const noCredential = (): ApiError => new ApiError(401, "UNAUTHORIZED", "Send a valid credential as a bearer token");
+
+/** Whether the owner has disconnected the agent while its request was being answered. */
+function isDisconnected(request: FastifyRequest): boolean {
+  const { actor } = callerOf(request);
+  return actor.kind === "agent" && spaceOf(request).agents.isDisconnected(actor.id);
+}
+
 function purchaseId(request: FastifyRequest): string {
   return parseInput(PurchaseParamsSchema, request.params, "params").id;
 }
@@ -173,13 +181,12 @@ export function createApi(options: ApiOptions): FastifyInstance {
     const access = request.routeOptions.config.access ?? "both";
     if (access === "public") return;
     const authorization = hasRepeatedHeader(request, "authorization") ? undefined : request.headers.authorization;
-    const refused = new ApiError(401, "UNAUTHORIZED", "Send a valid credential as a bearer token");
     if (access === "operator") {
-      if (accounts?.isOperator(authorization) !== true) throw refused;
+      if (accounts?.isOperator(authorization) !== true) throw noCredential();
       return;
     }
     const caller = await identify(authorization);
-    if (caller === null) throw refused;
+    if (caller === null) throw noCredential();
     if (access !== "both" && access !== caller.actor.kind) {
       throw new ApiError(403, "FORBIDDEN", access === "owner" ? "Only the owner can do this" : "Only an agent can do this");
     }
@@ -231,6 +238,10 @@ export function createApi(options: ApiOptions): FastifyInstance {
     const key = parseInput(IdempotencyKeySchema, request.headers["idempotency-key"], "headers.idempotency-key");
     const body = parseInput(PurchaseRequestSchema, request.body, "body");
     const purchase = await spaceOf(request).service.requestPurchase(actorOf(request), body, key);
+    if (isDisconnected(request)) {
+      await spaceOf(request).service.cancel(actorOf(request), purchase.id);
+      throw noCredential();
+    }
     return reply.code(202).send(PurchaseSchema.parse(purchase));
   });
 
@@ -250,7 +261,9 @@ export function createApi(options: ApiOptions): FastifyInstance {
     return whileConnected(reply, async (signal) => {
       // The service takes no abort signal, so an abandoned wait ends inside it at its own timeout.
       const whileIn = query.while ?? [(await untilAborted(spaceOf(request).service.getPurchase(actor, id), signal)).state];
-      return PurchaseSchema.parse(await untilAborted(spaceOf(request).service.waitForChange(actor, id, whileIn, waitMs), signal));
+      const purchase = await untilAborted(spaceOf(request).service.waitForChange(actor, id, whileIn, waitMs), signal);
+      if (isDisconnected(request)) throw noCredential();
+      return PurchaseSchema.parse(purchase);
     });
   });
 
@@ -375,7 +388,7 @@ export function createApi(options: ApiOptions): FastifyInstance {
   /** As if the owner had sent it from their phone, so it can approve a purchase and is for the owner alone. */
   app.post("/v1/texts", { config: { access: "owner" } }, async (request, reply) => {
     parseInput(NoQuerySchema, request.query, "query");
-    const { text } = parseInput(IncomingTextSchema, request.body, "body");
+    const text = parseInput(IncomingTextSchema, request.body, "body");
     return reply.code(202).send(TextConversationSchema.parse(await spaceOf(request).texts.receive(text)));
   });
 

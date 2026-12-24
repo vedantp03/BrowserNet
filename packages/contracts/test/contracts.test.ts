@@ -2,6 +2,7 @@ import { inspect } from "node:util";
 import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  AgentNameSchema,
   canTransition,
   createCredentialHandle,
   formatMoney,
@@ -11,6 +12,7 @@ import {
   PURCHASE_STATES,
   PurchaseRequestSchema,
   quoteHash,
+  replaceUnseen,
   SCENARIOS,
   Secret,
   TRANSITIONS,
@@ -111,6 +113,21 @@ describe("entities", () => {
     const base = { merchantId: "sandbox", sku: "BN-OK", quantity: 1, maxTotal: 9000, reason: "gift" };
     expect(PurchaseRequestSchema.safeParse(base).success).toBe(true);
     expect(PurchaseRequestSchema.safeParse({ ...base, checkoutUrl: "https://evil.example" }).success).toBe(false);
+  });
+
+  it("names an agent with one line that people can see", () => {
+    for (const name of ["Claude", "  Claude Code  ", "Mein Agent für Schuhe", "買い物", "R2-D2 🛒", "My cook \u{1f469}\u200d\u{1f373}", "\u2764\ufe0f"]) expect(AgentNameSchema.safeParse(name).success, name).toBe(true);
+    for (const name of ["", "   ", "\u2800", "\u3164\u3164", "\uffa0", "a\u034fb", "a\ufe0f", "a\nb", "a\u202eb", "\u{e0100}", "a".repeat(61)]) expect(AgentNameSchema.safeParse(name).success, JSON.stringify(name)).toBe(false);
+  });
+
+  it("takes out what nobody sees, and leaves emoji whole", () => {
+    const emoji = ["\u2764\ufe0f", "\u{1f469}\u200d\u{1f373}", "\u{1f937}\u{1f3fd}\u200d\u2640\ufe0f", "\u{1f3f3}\ufe0f\u200d\u{1f308}", "1\ufe0f\u20e3", "\u{1f468}\u200d\u{1f469}\u200d\u{1f467}", "\u{1f1fa}\u{1f1f8}", "\u{1f600}\u{1f600}"];
+    for (const by of ["", " "] as const) for (const one of emoji) expect(replaceUnseen(`a${one}b`, by)).toBe(`a${one}b`);
+    // None of them hides anything, not even right after an emoji or between two that need no joiner.
+    for (const hidden of ["\u200d", "\ufe0f\ufe0f", "\u200b\u200d", "\u{e0041}", "\u202e", "\n"]) expect(replaceUnseen(`4${hidden}0`, "")).toBe("40");
+    expect(replaceUnseen(`\u{1f600}\ufe0f${"\ufe0f".repeat(9)}\u200d.`, "")).toBe("\u{1f600}\ufe0f.");
+    expect(replaceUnseen("a\u2800\u3164\u200bb", " ")).toBe("a b");
+    for (const part of ["\u{1f600}\u200d", "\u200d", "1\ufe0f", "\u{1f600}\u{1f3fd}\ufe0f"]) replaceUnseen(part.repeat(200_000), "");
   });
 
   it("has unique scenario SKUs", () => {

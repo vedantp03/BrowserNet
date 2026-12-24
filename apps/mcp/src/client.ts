@@ -1,4 +1,5 @@
 import {
+  fetchWhole,
   type Product,
   type ProductLookup,
   type ProductPage,
@@ -78,7 +79,7 @@ export function createApiClient(options: { apiUrl: string; agentKey: string }): 
     let ok: boolean;
     let text: string;
     try {
-      const response = await fetch(new URL(path, base), {
+      const response = await fetchWhole(new URL(path, base), {
         method: init.method,
         headers: {
           accept: "application/json",
@@ -88,10 +89,11 @@ export function createApiClient(options: { apiUrl: string; agentKey: string }): 
         },
         body: init.body === undefined ? null : JSON.stringify(init.body),
         redirect: "error",
-        signal: AbortSignal.any([init.signal, AbortSignal.timeout(init.timeoutMs ?? REQUEST_TIMEOUT_MS)]),
+        signal: init.signal,
+        timeoutMs: init.timeoutMs ?? REQUEST_TIMEOUT_MS,
       });
       ({ status, ok } = response);
-      text = await response.text();
+      text = response.body.toString("utf8");
     } catch {
       throw new ApiUnavailable("BrowserNet did not answer");
     }

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
-import { type AgentConnection, type AppInfo, ConnectApprovalSchema, type ConnectRequest, type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode, type StoreAccountStatus, PhoneSetupSchema, type TextConversation, TextHelperChoiceSchema, type TextHelpers } from "@browsernet/contracts";
+import { type AgentConnection, type AppInfo, ConnectApprovalSchema, type ConnectRequest, IncomingTextSchema, type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode, type StoreAccountStatus, PhoneSetupSchema, type TextConversation, TextHelperChoiceSchema, type TextHelpers } from "@browsernet/contracts";
 import { consolePassword } from "@browsernet/contracts/console-key";
 import { APP_INFO, auditFor, EMPTY_METRICS, type Fixtures, hostilePurchase, makeAgents, makeConnectRequests, makeFixtures, METRICS, receiptFor, STORE_ACCOUNTS } from "./fixtures.ts";
 
@@ -107,7 +107,7 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     else if (post && path === "/v1/store-account/finish") json(response, 200, (api.account = STORE_ACCOUNTS.connected));
     else if (path === "/v1/texts") {
       if (post) {
-        const { text } = JSON.parse(body) as { text: string };
+        const { text } = IncomingTextSchema.parse(JSON.parse(body));
         api.texts = { ...api.texts, messages: [...api.texts.messages, { id: `txt_${api.texts.messages.length}`, at: new Date().toISOString(), from: "owner", text }], working: true };
       }
       json(response, post ? 202 : 200, api.texts);

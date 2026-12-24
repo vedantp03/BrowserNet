@@ -11,7 +11,7 @@ import {
 } from "@browsernet/contracts";
 import { z } from "zod";
 import { MessagesSchema, ShopError, type ShopClient } from "./client.ts";
-import { isStoreDomain } from "./store-domain.ts";
+import { isStoreDomain, siteHost } from "./store-domain.ts";
 import { decodeEntities, htmlToText, plain, webUrl } from "./text.ts";
 
 /** Skips what cannot be read, because one odd entry must not hide the others. */
@@ -70,6 +70,12 @@ export function conditionOf({ condition }: Variant): Offer["condition"] {
   return condition?.includes("secondhand") ? "secondhand" : condition?.includes("new") ? "new" : null;
 }
 
+/** The item on the store's own site. Null when the address leads anywhere else, because people take it for the store's. */
+export function itemPage({ url, seller }: Variant): string | null {
+  const host = siteHost(url);
+  return host !== null && (host === seller.domain || host === siteHost(seller.url)) ? webUrl(url, true) : null;
+}
+
 /** Null for an offer that BrowserNet could not buy: from a store of another kind, or in a currency that the owner's limits are not in. */
 function toOffer(variant: Variant, product: ProductDocument, currency: string): Offer | null {
   const { seller } = variant;
@@ -84,7 +90,7 @@ function toOffer(variant: Variant, product: ProductDocument, currency: string): 
     // A subscription cannot be bought once, and that is all BrowserNet does.
     available: variant.availability?.available === true && variant.requires?.selling_plan !== true,
     condition: conditionOf(variant),
-    url: webUrl(variant.url, true),
+    url: itemPage(variant),
     imageUrl: image(variant.media) ?? image(product.media),
   };
 }

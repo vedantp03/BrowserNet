@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { replaceUnseen } from "./unseen.ts";
 
 /** Shown to the owner beside every purchase the agent asks for. */
 export const AgentNameSchema = z
@@ -6,7 +7,7 @@ export const AgentNameSchema = z
   .trim()
   .min(1)
   .max(60)
-  .regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u, "must be one line of visible text");
+  .refine((name) => replaceUnseen(name, "") === name, "must be one line of visible text");
 
 /** Where a sign-in went. The host of a website, or the address or scheme of a program on this computer. */
 export const SignInOriginSchema = z.object({

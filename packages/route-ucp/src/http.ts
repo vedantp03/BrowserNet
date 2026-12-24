@@ -89,7 +89,7 @@ export function createHttpClient(options: { fetch: typeof fetch; agentProfile: s
       await discard(response);
       return isRefusal ? { kind: "answer", status: response.status, body: undefined } : { kind: "lost", reason: "content_type" };
     }
-    const bytes = await readLimited(response);
+    const bytes = await readLimited(response, signal);
     if (bytes === null) return isRefusal ? { kind: "answer", status: response.status, body: undefined } : { kind: "lost", reason: "too_large" };
     try {
       const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -125,13 +125,17 @@ async function discard(response: Response): Promise<void> {
   await response.body?.cancel().catch(() => undefined);
 }
 
-async function readLimited(response: Response): Promise<Uint8Array | null> {
+/** Node's `fetch` can forget its signal once the headers are there, so the reading watches it too. */
+async function readLimited(response: Response, signal: AbortSignal): Promise<Uint8Array | null> {
   if (Number(response.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
     await discard(response);
     return null;
   }
   if (response.body === null) return new Uint8Array();
   const reader = response.body.getReader();
+  const stop = (): void => void reader.cancel().catch(() => undefined);
+  signal.addEventListener("abort", stop, { once: true });
+  if (signal.aborted) stop();
   const chunks: Uint8Array[] = [];
   let size = 0;
   for (;;) {
@@ -144,6 +148,7 @@ async function readLimited(response: Response): Promise<Uint8Array | null> {
     }
     chunks.push(value);
   }
+  signal.throwIfAborted();
   return Buffer.concat(chunks);
 }
 

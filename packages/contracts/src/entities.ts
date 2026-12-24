@@ -289,6 +289,7 @@ export const isPlayMoney = ({ cautions }: Pick<Purchase, "cautions">): boolean =
 
 export const ReceiptSchema = z.object({
   purchaseId: z.string(),
+  merchantId: z.string(),
   merchantName: z.string(),
   order: OrderSchema,
   lines: z.array(LineSchema),

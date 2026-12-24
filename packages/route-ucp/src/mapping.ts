@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   CurrencySchema,
   LineSchema,
+  replaceUnseen,
   TotalsSchema,
   totalsAddUp,
   type Buyer,
@@ -30,7 +31,7 @@ export class ProtocolProblem extends Error {
 
 /** Drops control characters, bidirectional overrides and zero-width characters, then limits the length. */
 export function cleanText(text: string, maxLength: number): string {
-  const visible = text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]+/gu, " ").replace(/\s+/g, " ").trim();
+  const visible = replaceUnseen(text.replace(/\p{Cs}+/gu, " "), " ").replace(/\s+/g, " ").trim();
   let kept = "";
   for (const character of visible) {
     if (kept.length + character.length > maxLength) break;

@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { BROWSERNET_USER_AGENT, type Secret, type StoreAccount, type StoreAccountEvent, type StoreAccountStatus, untilAborted } from "@browsernet/contracts";
+import { BROWSERNET_USER_AGENT, fetchWhole, type Secret, type StoreAccount, type StoreAccountEvent, type StoreAccountStatus, untilAborted } from "@browsernet/contracts";
 import { z } from "zod";
 import { AddressSchema, describeAddress, type Destination } from "./checkout.ts";
 import { ShopError, wait, type ShopClient } from "./client.ts";
@@ -14,6 +14,7 @@ const PUBLIC_CLIENT_ID = "5c733ab2-1903-400a-891e-7ba20c09e2a3";
 const AUTH_URL = "https://accounts.shop.app";
 const RESOURCE = "https://mcp.shop.com";
 const TIMEOUT_MS = 20_000;
+const MAX_ANSWER_BYTES = 1024 * 1024;
 /** How long an answer about the account may be shown again. Quotes always ask anew. */
 const PROFILE_FRESH_MS = 60_000;
 /** A page that shows the status waits this long for Shop, and does not ask again right after a failure. */
@@ -178,17 +179,19 @@ export function createShopAccount({ client, secrets, registration, fetch: send =
   /** Answers are only ever described by their status and OAuth error code, because the rest is secret. */
   async function post(path: string, form: Record<string, string>, signal: AbortSignal, clientId = PUBLIC_CLIENT_ID): Promise<{ status: number; body: unknown }> {
     try {
-      const response = await send(new URL(path, authUrl), {
+      const request = {
         method: "POST",
         redirect: "error",
         headers: { accept: "application/json", "user-agent": BROWSERNET_USER_AGENT },
         body: new URLSearchParams({ client_id: clientId, ...(clientId === registration?.clientId && { client_secret: registration.clientSecret.reveal() }), ...form }),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
-      });
-      const text = await response.text();
+        signal,
+        timeoutMs: TIMEOUT_MS,
+        maxBytes: MAX_ANSWER_BYTES,
+      } as const;
+      const response = await fetchWhole(new URL(path, authUrl), request, send);
       let body: unknown = null;
       try {
-        body = JSON.parse(text);
+        body = JSON.parse(response.body.toString("utf8"));
       } catch {
         // An answer without JSON is judged by its status alone.
       }

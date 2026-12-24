@@ -68,7 +68,11 @@ A reviewer should try to break each one.
    A text that came as SMS or RCS is not acted on, because its sender can be faked.
    An agent that answers the owner's texts never gets to hear a YES, and what it says cannot contain a link.
 9. **Merchant text is data.**
-   Titles, messages and errors from merchants are length-limited and stripped of control characters before they are stored, and are escaped when shown.
+   Titles, messages and errors from merchants are length-limited and stripped of characters that nobody sees before they are stored, and are escaped when shown.
+   `replaceUnseen` in `packages/contracts` is the one list of those characters, and it keeps emoji whole.
+   Wherever a store's words stand beside BrowserNet's, one can tell them apart: in quotation marks in a text, and as untrusted data in an answer to an agent.
+   Any store can put a text of any length and shape into the catalog that everybody searches, so no pattern may take longer than in proportion to the text it reads.
+   A link in a text to the owner leads to the store's own site, to a known carrier or to Shop.
 10. **Only the owner can pay at a real store.**
     BrowserNet has no card for one and never calls Shop's `complete_checkout`.
     The link that opens the checkout, the delivery address, the parcel's link, the owner's other orders and the store's own notes go to the owner and never to an agent.
@@ -200,6 +204,7 @@ Audit events are append-only and hash-chained; `audit()` recomputes the chain, a
    A refund updates `order.refunded`; a cancelled order moves the state to `cancelled`, with the merchant's reason if it gave one.
    A look that finds nothing new only moves `orderCheckedAt`, without an audit event.
    A confirmed order is never described as sent unless the merchant said so.
+   When it turns out that there is no order after all, the spend that was reserved for it is given back at once.
 8. `start()` recovers unfinished work: `draft` quotes again, `on_hold` goes on waiting, `approved` carries on, `paying` becomes `failed` with `CHECKOUT_INTERRUPTED` and its spend is cancelled, `submitted` and `handed_off` reconcile.
    Never re-execute a `paying` or `submitted` purchase.
    `stop()` waits for work in flight or aborts it cleanly.
@@ -289,6 +294,8 @@ The registration's secret comes from `.env` or the environment, goes only to Sho
   The audit log keeps the store's codes, at most five, and nothing that does not look like a code.
 - A checkout's ID and its `continue_url` hold the key that opens it.
   They stay in the route state and the owner's handoff, and never reach the audit log, an error or an agent.
+- A store writes the address of an item's page itself, and Shop passes on any.
+  It is only used when it is on the store's own domain, and otherwise there is none.
 - `checkout_summary` is the platform's own text for the buyer.
   The console shows it unchanged.
 - Only a checkout that is `completed` and names an order counts as bought.
@@ -296,6 +303,8 @@ The registration's secret comes from `.env` or the environment, goes only to Sho
   Orders from before `payableSince` and from other stores are left out, and an order from a store that only has the same name never fits exactly.
 - Reads may be repeated.
   A write is sent once, because its answer may be lost after it took effect.
+- Answers are read with `fetchWhole` from `packages/contracts`, which holds the time limit until the last byte.
+  Node's own `fetch` can lose its limit once the headers have arrived, and would then wait for a slow body forever.
 
 ### Play money
 
@@ -420,9 +429,14 @@ The owner is asked for their Shop account when a purchase is `on_hold`, whoever 
 
 - The question holds everything that the YES covers: item, options, total and its parts, address, cautions and the store's notices.
   A YES approves the quote hash of that question and nothing else.
+  The words of the store stand in quotation marks, which they cannot end themselves, and its link is named as the store's.
   A YES within 5 seconds of a question that replaced another one has to be repeated, because it was probably meant for the earlier one.
+  When the earlier one ended without an answer, because its agent withdrew it or its time ran out, that holds however much later the next one comes.
+  Otherwise an agent could ask for something cheap, take it back, and have the YES to it land on something dear.
+  A text from the console says which message was the last that the page showed, and answers nothing that came after it.
   After a YES, the next question waits until the owner has the link to pay or knows why there is none.
 - What the owner's other agents ask for is asked about in the same way, one at a time, when no search is under way.
+- When an agent withdraws what the owner is being asked about, the owner is told.
 - News is derived from the purchases and not from events, and each piece has a key that is kept, so a restart neither loses nor repeats any.
 - After STOP nothing is sent until START.
 - The conversation holds the owner's address and payment links, so it is kept in a 0600 file.
@@ -477,6 +491,7 @@ Whoever has the phone can approve purchases by text anyway.
    It ends after 30 days without use, or 180 days in any case.
 
 - The page looks the same for a number without an account as for one with an account, unless somebody has an unused invitation.
+  Each of those can only be tried with five phones.
 - A code that is texted to BrowserNet does nothing, and the sender is told where it belongs.
 - Nothing is made before the code is right: account, schema and used invitation are one transaction.
 - A place at Photon either belongs to an account or is in the table `seats`, the list of places to give back, also after a restart.
@@ -533,6 +548,10 @@ The API and the console stay on `127.0.0.1`, and their own checks of host, origi
   `/healthz` answers under any name, because whatever watches over the server uses its own, and it only says whether both parts are up.
 - Each address has one spelling, and others are refused.
   Otherwise `/oauth/%61uthorize` would get around the limit for `/oauth/authorize`.
+- `/status` is for something outside that watches BrowserNet.
+  It also covers the database, the connection for texts, which may be gone for up to five minutes, and the age of the last backup.
+  It only gives the names of the parts that do not work, and asks them at most every ten seconds.
+  `/healthz` leaves these out, because starting the server anew would not bring them back.
 - What visitors claim about how they came, such as `x-forwarded-for`, is dropped, and so are the headers that Next's own parts send each other.
 - A request has at most 128 KB and is read in full first, so a slow visitor keeps nothing inside waiting.
 - Each visitor has limits, which are in `LIMITS`, with lower ones for signing in, for other forms and for connecting apps.
@@ -719,7 +738,7 @@ Compare tokens in constant time.
 | `GET /v1/app` | owner | mode, limits and where agents connect |
 | `GET /v1/store-account`, `POST .../connect`, `.../disconnect` | owner | the Shop sign-in |
 | `POST /v1/store-account/finish` | owner | `{ state, code }` or `{ state, error }`, what Shop sent back through the owner's browser |
-| `GET /v1/texts`, `POST /v1/texts` | owner | the conversation by text, `{ text }` adds to it and returns 202 |
+| `GET /v1/texts`, `POST /v1/texts` | owner | the conversation by text, `{ text, seen }` adds to it and returns 202. `seen` is the ID of the last message that was shown, or null |
 | `GET /v1/texts/helpers`, `POST /v1/texts/helpers` | owner | which agent answers, `{ id }` with null for the fixed rules |
 | `POST /v1/texts/phone`, `POST /v1/texts/phone/disconnect` | owner | `{ owner }`, the number or email that they text from |
 | `GET /v1/agents`, `POST /v1/agents`, `POST /v1/agents/:id/disconnect` | owner | a new key is in the answer once and is only kept as a hash |
@@ -728,7 +747,7 @@ Compare tokens in constant time.
 | `POST /v1/phone-sign-ins`, `GET .../:id`, `POST .../:id/new-code`, `.../:id/code` | anyone | the ID is random and only known to the browser that asked. The right code gives a session |
 | `GET /v1/account` | session | sessions, and how many purchases are under way |
 | `POST /v1/account/sign-out`, `/sign-out-elsewhere`, `/delete` | session | |
-| `POST /mcp` | agent | the MCP server over Streamable HTTP, without sessions |
+| `POST /mcp` | agent | the MCP server over Streamable HTTP, without sessions. One message for each request, so that the limits count each call |
 | `/.well-known/oauth-*`, `/oauth/register`, `/authorize`, `/token`, `/revoke` | anyone | sign-in for agent apps |
 
 MCP tools: `search_products`, `get_product`, `request_purchase`, `list_purchases`, `get_purchase`, `wait_for_purchase`, `get_receipt`, `cancel_purchase`.
@@ -754,7 +773,9 @@ An agent app needs nothing but the address of `/mcp`.
 Return addresses must be HTTPS, a port on this computer, or the scheme of an app.
 A request at `/oauth/authorize` that is not in order ends on a plain page, and sends nobody anywhere.
 Tokens and keys are kept as hashes, in `agents.json` or in the person's space.
-Disconnecting an agent works from its next request on.
+Disconnecting an agent works at once.
+What it asked for and nobody has approved is called off, a request that is still waiting for an answer gets 401, and what the owner has approved goes on.
+The end is saved before the purchases are called off, so when BrowserNet stops in between, the next start does the rest.
 Requests to `/mcp` that a foreign website caused are refused by their `Origin`.
 
 ## Console

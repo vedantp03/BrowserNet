@@ -369,6 +369,7 @@ export function receiptFor(purchase: Purchase, events: readonly AuditEvent[]): R
   if (!order || !quote || !approval) return null;
   return {
     purchaseId: purchase.id,
+    merchantId: purchase.request.merchantId,
     merchantName: purchase.merchantName,
     order,
     lines: quote.lines,

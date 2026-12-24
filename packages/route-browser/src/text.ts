@@ -1,4 +1,4 @@
-import { parseDisplayedMoney } from "@browsernet/contracts";
+import { parseDisplayedMoney, replaceUnseen } from "@browsernet/contracts";
 
 const DIGIT_RUN = /\d(?:[ .-]?\d){12,}/g;
 
@@ -37,7 +37,7 @@ export function mentionsCardNumber(text: string): boolean {
  * as well. A checksum would not do here: the sandbox's own test card fails it.
  */
 export function cleanText(text: string, maxLength: number): string {
-  const plain = text.replace(/[\p{C}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
+  const plain = replaceUnseen(text.replace(/[\p{Cs}\p{Co}\p{Cn}]+/gu, " "), " ").replace(/\s+/g, " ").trim();
   const safe = plain.replace(DIGIT_RUN, "[redacted]");
   let kept = "";
   for (const character of safe) {

@@ -8,9 +8,9 @@ describe("shopping by text", () => {
     const [first] = await text("wireless keyboard under $70");
     expect(world.searches).toEqual([{ query: "wireless keyboard", maxPrice: 7_000, limit: 10 }]);
     expect(first).toBe(
-      ["Keyboard one", "$56.00 from Keys & Co (item $50.00, delivery $5.00, tax $1.00)", "To Sam Lee, 1 Example Way", "The store says: Final sale. See", "https://keys.example/one", "Buy it? Reply YES, NO or CHEAPER."].join("\n"),
+      ['"Keyboard one"', '$56.00 from "Keys & Co" (item $50.00, delivery $5.00, tax $1.00)', "To Sam Lee, 1 Example Way", 'The store says: "Final sale. See"', "The store's page:", "https://keys.example/one", "Buy it? Reply YES, NO or CHEAPER."].join("\n"),
     );
-    expect(await text("NO")).toEqual([expect.stringContaining("Keyboard two\n$66.00")]);
+    expect(await text("NO")).toEqual([expect.stringContaining('"Keyboard two"\n$66.00')]);
     expect((await purchases()).filter(({ approval }) => approval !== null)).toEqual([]);
 
     await text("yes");
@@ -20,11 +20,11 @@ describe("shopping by text", () => {
     expect(bought).toMatchObject({ state: "handed_off", request: { sku: "two" }, approval: { total: 6_600, approvedBy: "owner" } });
 
     world.order = order();
-    await hears(/^Ordered: Keyboard two from Keys & Co for \$66\.00, order #1042\. I will/);
+    await hears(/^Ordered: "Keyboard two" from "Keys & Co" for \$66\.00, order #1042\. I will/);
     world.order = order({ shipment: { status: "shipped", carrier: "UPS", trackingUrl: "https://ups.example/1" } });
-    await hears(/is on its way \(UPS\)\.\nhttps:\/\/ups\.example\/1/);
+    await hears(/is on its way\. Carrier: "UPS"\. The store gave a link for tracking it\. You find that on your BrowserNet page\.$/);
     world.order = order({ status: "cancelled", cancelReason: "Out of stock", refunded: 0 });
-    await hears(/cancelled your order #1042 for Keyboard two\. Its reason: Out of stock\. I see no refund yet/);
+    await hears(/cancelled your order #1042 for "Keyboard two"\. Its reason: "Out of stock"\. I see no refund yet/);
     // Everything is told exactly once, however often the store is asked.
     expect(heard().filter((line) => line.startsWith("Ordered"))).toHaveLength(1);
   });
@@ -33,7 +33,7 @@ describe("shopping by text", () => {
     const { world, text, purchases } = await open();
     world.products = [product("one", 5_000), product("almost", 4_800), product("less", 3_000)];
     await text("coffee mug");
-    expect(await text("cheaper please")).toEqual([expect.stringContaining("Keyboard less\n$36.00")]);
+    expect(await text("cheaper please")).toEqual([expect.stringContaining('"Keyboard less"\n$36.00')]);
     expect(world.searches.at(-1)).toEqual({ query: "coffee mug", maxPrice: 4_000, limit: 10 });
     expect((await purchases()).map(({ request: { sku }, state }) => [sku, state])).toEqual(expect.arrayContaining([["one", "abandoned"], ["less", "awaiting_approval"]]));
     // More about it does not undo the wish for a lower price.
@@ -56,16 +56,16 @@ describe("shopping by text", () => {
     expect(await text("cheaper")).toEqual([expect.stringContaining("I found nothing cheaper")]);
     expect(await text("when does it arrive?")).toEqual([expect.stringContaining("I cannot answer questions")]);
     await text("yes");
-    await hears(/Pay \$56\.00 for Keyboard one/);
+    await hears(/Pay \$56\.00 for "Keyboard one"/);
   });
 
   it("takes new limits and more words for the same search, and shows nothing twice", async () => {
     const { world, text } = await open();
     await text("keyboard under $70");
-    expect(await text("under $62")).toEqual([expect.stringContaining("Keyboard two")]);
+    expect(await text("under $62")).toEqual([expect.stringContaining('"Keyboard two"')]);
     expect(world.searches.at(-1)).toEqual({ query: "keyboard", maxPrice: 6_200, limit: 10 });
     world.products.push(product("four", 6_100));
-    expect(await text("a quieter one")).toEqual([expect.stringContaining("Keyboard four")]);
+    expect(await text("a quieter one")).toEqual([expect.stringContaining('"Keyboard four"')]);
     expect(world.searches.at(-1)).toEqual({ query: "quieter keyboard", maxPrice: 6_200, limit: 10 });
   });
 
@@ -79,26 +79,26 @@ describe("shopping by text", () => {
     const { world, service, text, purchases, heard } = await open();
     world.products = [product("one", 1_995), product("two", 1_900), product("fits", 1_300), product("other", 1_200)];
     const offers = await text("mug under $20");
-    expect(offers).toEqual([expect.stringMatching(/^Keyboard fits\n\$19\.00/)]);
+    expect(offers).toEqual([expect.stringMatching(/^"Keyboard fits"\n\$19\.00/)]);
     expect(offers[0]).not.toContain("over your");
     expect((await purchases()).map(({ request: { sku }, state }) => [sku, state])).toEqual([["fits", "awaiting_approval"], ["two", "abandoned"], ["one", "abandoned"]]);
     // The owner never heard of those, so they have not turned them down either.
     for (const { id } of (await purchases()).slice(1)) expect((await service.audit(OWNER, id)).events.at(-1)).toMatchObject({ type: "state.abandoned", actor: "agent" });
-    expect(await text("no")).toEqual([expect.stringMatching(/^Keyboard other\n/)]);
-    expect(heard().join("\n")).not.toMatch(/Keyboard (?:one|two)/);
+    expect(await text("no")).toEqual([expect.stringMatching(/^"Keyboard other"\n/)]);
+    expect(heard().join("\n")).not.toMatch(/"Keyboard (?:one|two)"/);
   });
 
   it("offers the least of a few when none stays within the limit, and says so", async () => {
     const { world, text, purchases } = await open();
     world.products = [product("one", 1_995), product("two", 1_700), product("three", 1_900), product("four", 1_300)];
     const [offered] = await text("mug under $20");
-    expect(offered).toMatch(/^Keyboard two\n\$23\.00/);
+    expect(offered).toMatch(/^"Keyboard two"\n\$23\.00/);
     expect(offered).toContain("With delivery and tax, that is over your $20.00, but it is the least of the 3 that I priced.");
     expect((await purchases()).filter(({ state }) => state === "awaiting_approval")).toHaveLength(1);
     // Each store was asked once.
     expect(await purchases()).toHaveLength(3);
     // After a no, it looks further.
-    expect(await text("no")).toEqual([expect.stringMatching(/^Keyboard four\n\$19\.00/)]);
+    expect(await text("no")).toEqual([expect.stringMatching(/^"Keyboard four"\n\$19\.00/)]);
   });
 
   it("offers the only one that there is, without asking its store twice", async () => {
@@ -113,7 +113,7 @@ describe("shopping by text", () => {
     const { world, text } = await open();
     world.products = [product("one", 1_995), product("bad", 1_900)];
     world.failures.set("bad", { code: "OUT_OF_STOCK", message: "Gone." });
-    expect(await text("mug under $20")).toEqual([expect.stringMatching(/^Keyboard one\n\$25\.95/)]);
+    expect(await text("mug under $20")).toEqual([expect.stringMatching(/^"Keyboard one"\n\$25\.95/)]);
   });
 
   it("asks about the least of what it has when no more prices can be had", async () => {
@@ -123,7 +123,7 @@ describe("shopping by text", () => {
     let asked = 0;
     service.requestPurchase = (...input) => ((asked += 1) > 2 ? Promise.reject(new ServiceError("TOO_MANY_REQUESTS", "Too many.")) : request(...input));
     const [offered] = await text("mug under $20");
-    expect(offered).toMatch(/^Keyboard one\n[^]*over your \$20\.00, but it is the least of the 2 that I priced\./);
+    expect(offered).toMatch(/^"Keyboard one"\n[^]*over your \$20\.00, but it is the least of the 2 that I priced\./);
   });
 
   it.each([
@@ -134,10 +134,10 @@ describe("shopping by text", () => {
     world.products = [product("one", 1_500), product("two", 1_900)];
     let pages = 0;
     const { text } = await open(world, { catalog: { ...world.catalog, search: async (input, signal) => ((pages += 1) > 1 ? fail() : { ...(await world.catalog.search(input, signal)), nextCursor: "more" }) } });
-    expect(await text("mug under $20")).toEqual([expect.stringMatching(/^Keyboard one\n[^]*the least of the 2/)]);
+    expect(await text("mug under $20")).toEqual([expect.stringMatching(/^"Keyboard one"\n[^]*the least of the 2/)]);
     world.failures.set("two", { code: "OUT_OF_STOCK", message: "Gone." });
     pages = 0;
-    expect(await text("cup under $20")).toEqual([expect.stringMatching(/^Keyboard one\n[^]*over your \$20\.00\.\n/)]);
+    expect(await text("cup under $20")).toEqual([expect.stringMatching(/^"Keyboard one"\n[^]*over your \$20\.00\.\n/)]);
   });
 
   it("says so when the catalog does not answer in time", async () => {
@@ -162,7 +162,7 @@ describe("shopping by text", () => {
     void text("mug under $20");
     await vi.waitFor(() => expect(pages).toBe(2), 10_000);
     await restart();
-    await hears(/^Keyboard one\n[^]*over your \$20\.00, but it is the least of the 2/);
+    await hears(/^"Keyboard one"\n[^]*over your \$20\.00, but it is the least of the 2/);
     expect((await purchases()).filter(({ state }) => state === "awaiting_approval")).toHaveLength(1);
   });
 
@@ -176,7 +176,7 @@ describe("shopping by text", () => {
     await receive("no");
     await receive("under $19");
     release();
-    await hears(/^Keyboard two\n/);
+    await hears(/^"Keyboard two"\n/);
   });
 
   it("prices and offers a product once, however often the catalog names it", async () => {
@@ -184,7 +184,7 @@ describe("shopping by text", () => {
     world.products = [product("one", 1_500), product("two", 1_900)];
     let pages = 0;
     const { text, purchases } = await open(world, { catalog: { ...world.catalog, search: async (input, signal) => ({ ...(await world.catalog.search(input, signal)), nextCursor: (pages += 1) < 5 ? "more" : null }) } });
-    expect(await text("mug under $20")).toEqual([expect.stringMatching(/^Keyboard one\n[^]*the least of the 2/)]);
+    expect(await text("mug under $20")).toEqual([expect.stringMatching(/^"Keyboard one"\n[^]*the least of the 2/)]);
     expect(await text("no")).toEqual([expect.stringContaining("nothing more for")]);
     expect(await purchases()).toHaveLength(2);
   });
@@ -199,7 +199,7 @@ describe("shopping by text", () => {
     await receive("any luck?");
     await receive("hello?");
     release();
-    await hears(/^Keyboard one\n/);
+    await hears(/^"Keyboard one"\n/);
     await quiet();
     expect(heard().slice(0, 2)).toEqual(["I am still getting a price. Text DONE to stop.", "I am still getting a price. Text DONE to stop."]);
     expect(world.searches).toHaveLength(1);
@@ -211,13 +211,13 @@ describe("shopping by text", () => {
     world.products = [product("mug", 1_300, { choices: [{ name: "Size", values: [{ label: "S", available: true }, { label: "L", available: true }] }], offers: [offer("s", 1_300, { options: small }), offer("l", 1_900, { options: large })] }), product("other", 1_200)];
     await text("mug under $20");
     await text("options");
-    expect((await text("L"))[0]).toMatch(/^Keyboard l\n[^]*over your \$20\.00/);
+    expect((await text("L"))[0]).toMatch(/^"Keyboard l"\n[^]*over your \$20\.00/);
   });
 
   it("says that it cannot buy from another store, and looks where it can", async () => {
     const { world, text } = await open();
     const NOT_THERE = "I cannot buy from Amazon, only from the stores that I know";
-    expect(await text("One last thing, can you find me a mug for less than 70. Preferably amazon")).toEqual([`${NOT_THERE}, so I am looking there.`, expect.stringMatching(/^Keyboard one\n/)]);
+    expect(await text("One last thing, can you find me a mug for less than 70. Preferably amazon")).toEqual([`${NOT_THERE}, so I am looking there.`, expect.stringMatching(/^"Keyboard one"\n/)]);
     expect(world.searches).toEqual([{ query: "mug", maxPrice: 7_000, limit: 10 }]);
     expect(await text("can you buy it from amazon?")).toEqual([expect.stringMatching(`^${NOT_THERE}\\.`)]);
     expect(await text("yes on amazon")).toEqual([expect.stringContaining("YES")]);
@@ -238,7 +238,7 @@ describe("shopping by text", () => {
   it("passes over items without a price, but not without end", async () => {
     const { world, text } = await open();
     world.failures.set("one", { code: "OUT_OF_STOCK", message: "Gone." });
-    expect(await text("keyboard")).toEqual([expect.stringContaining("Keyboard two")]);
+    expect(await text("keyboard")).toEqual([expect.stringContaining('"Keyboard two"')]);
     await text("done");
     world.products = Array.from({ length: 9 }, (_, i) => product(`bad-${i}`, 5_000));
     for (const { id } of world.products) world.failures.set(id, { code: "MERCHANT_ERROR", message: "No." });
@@ -273,11 +273,11 @@ describe("shopping by text", () => {
       }),
     ];
     const [question] = await text("shoes");
-    expect(question).toContain("Color: Black, Size: 10");
+    expect(question).toContain('\nOptions: "Color: Black, Size: 10"\n');
     expect(question).toContain("Reply OPTIONS");
-    expect(await text("options")).toEqual(["Color: Black, Red\nSize: 10, 11 (sold out)\nReply with what you want, such as: Black"]);
-    expect(await text("size 11")).toEqual([expect.stringContaining("Color Black, Size 11 is not available")]);
-    expect((await text("red"))[0]).toContain("Color: Red, Size: 10");
+    expect(await text("options")).toEqual(['The store offers:\n"Color: Black, Red"\n"Size: 10, 11 (sold out)"\nReply with what you want, such as: "Black"']);
+    expect(await text("size 11")).toEqual([expect.stringContaining('"Color Black, Size 11" is not available')]);
+    expect((await text('"red"'))[0]).toContain("Color: Red, Size: 10");
     await text("yes");
     expect((await purchases()).filter(({ approval }) => approval !== null).map(({ request }) => request.sku)).toEqual(["r10"]);
   });
@@ -287,7 +287,7 @@ describe("shopping by text", () => {
     await text("keyboard");
     world.liveTotalOff = 900;
     await text("yes");
-    await hears(/^Nothing was bought\. Keyboard one/);
+    await hears(/^Nothing was bought\. "Keyboard one"/);
     expect(heard().join()).not.toContain(PAY);
   });
 });
@@ -307,12 +307,12 @@ describe("what a yes covers", () => {
   it("does not pass from one question to the next when it is sent twice", async () => {
     const { text, claudeAsks, purchases, heard, hears } = await open();
     const waiting = await claudeAsks("cable");
-    await hears(/^Claude wants to buy this for you:\nKeyboard cable/);
+    await hears(/^Claude wants to buy this for you:\n"Keyboard cable"/);
     await text("keyboard");
     await text("yes");
     // The search is over, so the agent's request comes back at once, and the second tap lands on it.
     expect(heard().filter((line) => line.startsWith("Claude wants"))).toHaveLength(2);
-    expect(await text("yes", { hurried: true })).toEqual([expect.stringContaining("reply YES again to buy Keyboard cable for $46.00")]);
+    expect(await text("yes", { hurried: true })).toEqual([expect.stringContaining('reply YES again to buy "Keyboard cable" for $46.00')]);
     expect((await purchases()).find(({ id }) => id === waiting.id)?.approval).toBeNull();
     await text("yes", { hurried: true });
     expect((await purchases()).find(({ id }) => id === waiting.id)?.approval).not.toBeNull();
@@ -364,9 +364,9 @@ describe("agents that ask", () => {
   it("asks about them one at a time, and turns down only the one that got the no", async () => {
     const { claudeAsks, hears, heard, text, service } = await open();
     const [first, second] = [await claudeAsks("cable"), await claudeAsks("stand")];
-    await hears(/Keyboard cable/);
-    expect(heard().join()).not.toContain("Keyboard stand");
-    expect(await text("no")).toEqual(["OK, I turned it down.", expect.stringContaining("Keyboard stand")]);
+    await hears(/"Keyboard cable"/);
+    expect(heard().join()).not.toContain('"Keyboard stand"');
+    expect(await text("no")).toEqual(["OK, I turned it down.", expect.stringContaining('"Keyboard stand"')]);
     expect((await service.getPurchase(OWNER, first.id)).state).toBe("abandoned");
     expect((await service.getPurchase(OWNER, second.id)).state).toBe("awaiting_approval");
   });
@@ -384,13 +384,53 @@ describe("agents that ask", () => {
   it("notices a decision that was made in the console", async () => {
     const { claudeAsks, hears, service, text, heard } = await open();
     const asked = await claudeAsks("cable");
-    await hears(/Keyboard cable/);
+    await hears(/"Keyboard cable"/);
     await service.decline(OWNER, asked.id);
     expect(await text("yes")).toEqual([expect.stringContaining("nothing to answer")]);
     const other = await claudeAsks("stand");
     await service.approve(OWNER, other.id, other.quoteHash ?? "");
-    await hears(/^Pay \$46\.00 for Keyboard stand/);
+    await hears(/^Pay \$46\.00 for "Keyboard stand"/);
     expect(heard().join()).not.toContain("Nothing was bought");
+  });
+
+  it.each(["withdrawn", "over"])("does not let a yes to something that is %s approve the next one, however much later that comes", async (how) => {
+    const world = new World();
+    if (how === "over") world.quoteMs = 1_000;
+    const { claudeAsks, hears, service, text } = await open(world);
+    const first = await claudeAsks("cable");
+    await hears(/^Claude wants to buy this for you:\n"Keyboard cable"/);
+    world.now += 10_000;
+    if (how === "withdrawn") await service.cancel(CLAUDE, first.id);
+    await hears(how === "withdrawn" ? /^Claude withdrew "Keyboard cable", so there is nothing left to answer about it\.$/ : /^Time ran out on that offer/);
+    world.quoteMs = 3_600_000;
+    world.now += 3_600_000;
+    const next = await claudeAsks("stand");
+    await hears(/^Claude wants to buy this for you:\n"Keyboard stand"/);
+    world.now += 2_000;
+    expect(await text("yes", { hurried: true })).toEqual(['That came right after my last text, so to be sure: reply YES again to buy "Keyboard stand" for $46.00.']);
+    expect((await service.getPurchase(OWNER, next.id)).state).toBe("awaiting_approval");
+    await text("yes");
+    await hears(/^Pay \$46\.00 for "Keyboard stand"/);
+  });
+
+  it("only takes a yes from the console for a question that the page showed", async () => {
+    const { world, claudeAsks, hears, quiet, service, shopper, conversation, heard } = await open();
+    await claudeAsks("cable");
+    await hears(/"Keyboard cable"/);
+    await quiet();
+    const seen = conversation().messages.at(-1)?.id ?? null;
+    const [first] = await service.listPurchases(OWNER);
+    await service.decline(OWNER, first?.id ?? "");
+    const next = await claudeAsks("stand");
+    await hears(/"Keyboard stand"/);
+    world.now += 60_000;
+    for (const shown of [seen, null, "a message that is long gone"]) {
+      const before = heard().length;
+      await shopper().receive({ text: "yes", seen: shown });
+      await vi.waitFor(() => expect(heard().slice(before)).toEqual(['Our texts crossed. "Keyboard stand" for $46.00 is still waiting for your YES or NO.']));
+      world.now += 60_000;
+    }
+    expect((await service.getPurchase(OWNER, next.id)).state).toBe("awaiting_approval");
   });
 });
 
@@ -405,7 +445,7 @@ describe("the conversation", () => {
     world.order = order({ total: 5_600 });
     await vi.waitFor(async () => expect((await purchases())[0]?.state).toBe("confirmed"), 10_000);
     await restart();
-    await hears(/^Ordered: Keyboard one/);
+    await hears(/^Ordered: "Keyboard one"/);
     await restart();
     await text("help");
     expect(heard().filter((line) => line.startsWith("Ordered"))).toHaveLength(1);
@@ -422,7 +462,7 @@ describe("the conversation", () => {
     await quiet();
     expect(heard()).toEqual([]);
     world.order = order({ total: 4_600 });
-    await vi.waitFor(() => expect(heard()).toEqual([expect.stringMatching(/^Ordered: Keyboard cable/)]), 10_000);
+    await vi.waitFor(() => expect(heard()).toEqual([expect.stringMatching(/^Ordered: "Keyboard cable"/)]), 10_000);
   });
 
   it("goes quiet after STOP, and catches up after START", async () => {
@@ -433,9 +473,9 @@ describe("the conversation", () => {
     await service.waitForChange(OWNER, asked.id, ["awaiting_approval", "approved", "paying"], 10_000);
     expect(await text("keyboard")).toEqual([expect.stringContaining("Text START")]);
     expect(world.searches).toEqual([]);
-    expect(heard().join()).not.toContain("Keyboard cable");
+    expect(heard().join()).not.toContain('"Keyboard cable"');
     await text("START");
-    await hears(/^Pay \$46\.00 for Keyboard cable/);
+    await hears(/^Pay \$46\.00 for "Keyboard cable"/);
   });
 
   it("lets go of the open offer when a new search starts or the owner is done", async () => {
@@ -443,7 +483,7 @@ describe("the conversation", () => {
     await text("keyboard");
     await text("quiet keyboard");
     expect((await purchases()).map(({ state }) => state).toSorted()).toEqual(["abandoned", "awaiting_approval"]);
-    expect(await text("done")).toEqual(["OK, I turned down Keyboard one. Text me whenever you want something."]);
+    expect(await text("done")).toEqual(['OK, I turned down "Keyboard one". Text me whenever you want something.']);
     expect((await purchases()).every(({ state }) => state === "abandoned")).toBe(true);
   });
 

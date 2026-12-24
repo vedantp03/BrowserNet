@@ -1,4 +1,4 @@
-import { BROWSERNET_USER_AGENT } from "@browsernet/contracts";
+import { BROWSERNET_USER_AGENT, fetchWhole, type WholeAnswer } from "@browsernet/contracts";
 import { z } from "zod";
 
 export const SHOP_URL = "https://mcp.shop.com/";
@@ -96,10 +96,12 @@ export function createShopClient(options: { fetch?: typeof fetch; url?: string; 
     let body: unknown;
     let retryAfter: number | undefined;
     try {
-      const response = await send(url, {
+      const request = {
         method: "POST",
         redirect: "error",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
+        signal,
+        timeoutMs: TIMEOUT_MS,
+        maxBytes: MAX_BODY_BYTES,
         headers: {
           accept: "application/json, text/event-stream",
           "content-type": "application/json",
@@ -123,11 +125,12 @@ export function createShopClient(options: { fetch?: typeof fetch; url?: string; 
             },
           },
         }),
-      });
+      } as const;
+      const response = await fetchWhole(url, request, send);
       status = response.status;
       const seconds = response.headers.get("retry-after");
       retryAfter = seconds !== null && /^\d{1,6}$/.test(seconds) ? Number(seconds) : undefined;
-      body = await readJson(response);
+      body = readJson(response);
     } catch {
       // The error can quote the request, and with it a token, a checkout key or an address.
       signal.throwIfAborted();
@@ -193,9 +196,9 @@ export async function wait(ms: number, signal: AbortSignal): Promise<void> {
 }
 
 /** Null for a body that is empty or not JSON, as for a refused token. */
-async function readJson(response: Response): Promise<unknown> {
-  const text = await readText(response);
-  const isStream = (response.headers.get("content-type") ?? "").startsWith("text/event-stream");
+function readJson({ headers, body }: WholeAnswer): unknown {
+  const text = body.toString("utf8");
+  const isStream = (headers.get("content-type") ?? "").startsWith("text/event-stream");
   // A stream carries the answer as its last message.
   const json = isStream ? (text.split(/\r?\n\r?\n/).filter((event) => /^data:/m.test(event)).at(-1) ?? "").replace(/^(?!data:).*$/gm, "").replace(/^data: ?/gm, "") : text;
   try {
@@ -203,16 +206,4 @@ async function readJson(response: Response): Promise<unknown> {
   } catch {
     return null;
   }
-}
-
-async function readText(response: Response): Promise<string> {
-  if (response.body === null) return "";
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of response.body) {
-    size += chunk.byteLength;
-    if (size > MAX_BODY_BYTES) throw new Error("the answer is too large");
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks).toString("utf8");
 }

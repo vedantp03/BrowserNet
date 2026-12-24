@@ -15,6 +15,9 @@ const EVERY_MS = DAY_MS - HOUR_MS / 2;
 const KEEP_MS = 30 * DAY_MS;
 /** Kept however old they are, for when BrowserNet was off or could not save any for a long time. */
 const KEEP_AT_LEAST = 7;
+/** How old the newest one gets before whoever runs BrowserNet has to look, and how long there may be none after a start. */
+const LATE_MS = 30 * HOUR_MS;
+const LATE_FIRST_MS = 3 * HOUR_MS;
 /** A start is busy enough without one, and a BrowserNet that keeps ending should not make one each time. */
 const FIRST_LOOK_MS = 60_000;
 const TOOL_MS = 15 * 60_000;
@@ -147,20 +150,25 @@ export function openBackups({ bucket, vault, databaseUrl, clock = Date.now }: Ba
 }
 
 export interface BackupKeeper {
+  /** Whether it has been too long since the last backup. */
+  isLate(): boolean;
   close(): Promise<void>;
 }
 
 /** Makes a backup every day while BrowserNet runs. One that fails is tried again an hour later. `report` gets what did not work. */
 export function keepBackups(backups: Backups, { clock = Date.now, firstMs = FIRST_LOOK_MS, everyMs = HOUR_MS, say, report }: { clock?: () => number; firstMs?: number; everyMs?: number; say: (line: string) => void; report: (what: string, error: unknown) => void }): BackupKeeper {
   const closing = new AbortController();
+  const startedAt = clock();
+  let newestAt: number | null = null;
   let working: Promise<void> = Promise.resolve();
   let timer: NodeJS.Timeout;
 
   async function look(): Promise<void> {
     const now = clock();
     // One from the future was made while the clock was wrong, and says nothing about today.
-    if ((await backups.list(closing.signal)).some(({ at }) => at <= now && now - at < EVERY_MS)) return;
-    await backups.make(closing.signal);
+    newestAt = (await backups.list(closing.signal)).find(({ at }) => at <= now)?.at ?? null;
+    if (newestAt !== null && now - newestAt < EVERY_MS) return;
+    ({ at: newestAt } = await backups.make(closing.signal));
     say("A backup was made.");
     await backups.tidyUp(closing.signal).catch((error: unknown) => void (closing.signal.aborted || report("delete old backups", error)));
   }
@@ -174,6 +182,7 @@ export function keepBackups(backups: Backups, { clock = Date.now, firstMs = FIRS
   }
   plan(firstMs);
   return {
+    isLate: () => (newestAt === null ? clock() - startedAt > LATE_FIRST_MS : clock() - newestAt > LATE_MS),
     async close() {
       closing.abort();
       clearTimeout(timer);

@@ -35,17 +35,17 @@ it("uses an invitation once, however it is typed", async () => {
   const { people, time } = await openAll();
   const { code } = await people.createInvitation();
   expect(code).toMatch(/^[0-9a-hjkmnp-tv-z]{4}(-[0-9a-hjkmnp-tv-z]{4}){3}$/);
-  for (const typed of [code, code.toUpperCase(), code.replaceAll("-", " "), ` ${code.replaceAll("-", "")} `, code.replaceAll("0", "O").replaceAll("1", "l")]) expect(await people.isInvitation(typed), typed).toBe(true);
-  for (const typed of ["", code.slice(0, -1), `${code}a`]) expect(await people.isInvitation(typed), typed).toBe(false);
+  for (const typed of [code, code.toUpperCase(), code.replaceAll("-", " "), ` ${code.replaceAll("-", "")} `, code.replaceAll("0", "O").replaceAll("1", "l")]) expect(await people.findInvitation(typed), typed).toBe(code.replaceAll("-", ""));
+  for (const typed of ["", code.slice(0, -1), `${code}a`]) expect(await people.findInvitation(typed), typed).toBeNull();
 
   const added = await Promise.all([ANN, BEN].map((owner) => people.add({ owner, invitation: code, seat: { id: null, number: null }, lineState: {} })));
   expect(added.filter((person) => person !== null)).toHaveLength(1);
   expect(people.everybody()).toHaveLength(1);
-  expect(await people.isInvitation(code)).toBe(false);
+  expect(await people.findInvitation(code)).toBeNull();
 
   const late = await people.createInvitation();
   time.now += 30 * DAY_MS + 1;
-  expect(await people.isInvitation(late.code)).toBe(false);
+  expect(await people.findInvitation(late.code)).toBeNull();
 });
 
 it("leaves nothing behind when somebody cannot join", async () => {
@@ -56,7 +56,7 @@ it("leaves nothing behind when somebody cannot join", async () => {
   expect(await people.add({ owner: ANN, invitation: code, seat: SEAT, lineState: {} })).toBeNull();
   expect(await people.add({ owner: BEN, invitation: "0000-0000-0000-0000", seat: SEAT, lineState: {} })).toBeNull();
   expect(await areas()).toHaveLength(1);
-  expect(await people.isInvitation(code)).toBe(true);
+  expect(await people.findInvitation(code)).not.toBeNull();
 });
 
 it("ends a session after 30 days without use, and after 180 days in any case", async () => {
@@ -147,7 +147,7 @@ it("changes nothing when a change fails", async () => {
   const { code } = await people.createInvitation();
   await expect(people.add({ owner: BEN, invitation: code, seat: SEAT, lineState: {} })).rejects.toThrow("Connection terminated");
   expect(people.find(BEN)).toBeNull();
-  expect(await people.isInvitation(code)).toBe(true);
+  expect(await people.findInvitation(code)).not.toBeNull();
 });
 
 it("only lets a place go that is on the list", async () => {

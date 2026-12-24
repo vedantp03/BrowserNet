@@ -3,7 +3,7 @@ import { type Actor, CatalogError, formatMoney, isPlayMoney, type PhoneStatus, t
 import { HelperError, type TextHelper } from "./helper.ts";
 import { isImpatient, isClearlySearch, isPlainTrait, isQuestion, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
 import { type Candidate, NEW_STATE, type SearchState, type State, StateSchema } from "./state.ts";
-import { accountContext, agentConnectedText, connectedText, doneText, droppedText, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, lastingText, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, pickedText, pricingContext, questionText, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, waitingText, welcomeText } from "./wording.ts";
+import { accountContext, agentConnectedText, connectedText, doneText, droppedText, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, lastingText, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, pickedText, pricingContext, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, waitingText, welcomeText, withdrawnText } from "./wording.ts";
 
 export interface TextShopperOptions {
   service: PurchaseService;
@@ -169,7 +169,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
   }
 
   function endQuestion(): void {
-    if (state.question !== null) state.lastEndedAt = clock();
+    if (state.question !== null) Object.assign(state, { lastEndedAt: clock(), isAnswerDue: false });
     state.question = null;
   }
 
@@ -448,10 +448,11 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
   }
 
   async function yes(shownFor: ShownFor): Promise<void> {
-    const { question, lastEndedAt } = state;
+    const { question, lastEndedAt, isAnswerDue } = state;
     if (question === null) return say((await isOnIt()) ? SAY.onIt : state.search === null ? SAY.nothingAsked : SAY.stillLooking);
     const purchase = await service.getPurchase(owner, question.purchaseId);
-    const isTooFast = lastEndedAt !== null && (shownFor(question, "askedIn") ?? 0) < TOO_FAST_MS && question.askedAt - lastEndedAt < JUST_ENDED_MS;
+    const canBeForAnother = isAnswerDue || (lastEndedAt !== null && question.askedAt - lastEndedAt < JUST_ENDED_MS);
+    const isTooFast = canBeForAnother && (shownFor(question, "askedIn") ?? 0) < TOO_FAST_MS;
     // While the agent is looking for something else, a YES could be for that. With a link out, it could be for Shop.
     if (!question.repeated && (isTooFast || turn !== null || isLinkOut()) && purchase.quote !== null) {
       question.repeated = true;
@@ -501,8 +502,8 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     try {
       const several = await loadChoices(search, current.candidate);
       if (several.length === 0) return say(SAY.noOptions);
-      const lines = several.map(({ name, values }) => `${theirWords(name, 40)}: ${theirWords(values.map(({ label, available }) => (available === false ? `${label} (sold out)` : label)).join(", "), 400)}`);
-      say(`${lines.join("\n")}\nReply with what you want, such as: ${theirWords(several[0]?.values[0]?.label ?? "", 60)}`);
+      const lines = several.map(({ name, values }) => quoted(`${theirWords(name, 40)}: ${values.map(({ label, available }) => (available === false ? `${label} (sold out)` : label)).join(", ")}`, 440));
+      say(`The store offers:\n${lines.join("\n")}\nReply with what you want, such as: ${quoted(several[0]?.values[0]?.label ?? "", 60)}`);
     } catch (error) {
       const known = explain(error);
       if (known === null) throw error;
@@ -512,7 +513,8 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
 
   /** The options named in a text such as "black, size 11". Null when any part of it is something else. Loosely, a part of a name will do. */
   function readChoice(text: string, { choices }: SearchState, isLoose = false): Candidate["options"] | null {
-    const lower = (value: string): string => value.toLowerCase().replace(/\s+/g, " ").trim();
+    // The options stand between quotation marks in our text, so the owner may repeat those.
+    const lower = (value: string): string => value.toLowerCase().replace(/["\u201C\u201D]/g, "").replace(/\s+/g, " ").trim();
     const wanted: Candidate["options"] = [];
     const find = (part: string): boolean => {
       for (const { name, labels } of choices) {
@@ -541,7 +543,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     const all = [...others, ...wanted];
     try {
       const next = toCandidate(await catalog.lookup({ productId: current.candidate.productId, options: all }, catalogSignal()), all, current.candidate.merchantId);
-      const names = all.map(({ name, label }) => `${theirWords(name, 40)} ${theirWords(label, 60)}`).join(", ");
+      const names = quoted(all.map(({ name, label }) => `${theirWords(name, 40)} ${theirWords(label, 60)}`).join(", "), 300);
       if (next === null) return say(`${names} is not available. Reply with something else, or YES or NO for the one I showed you.`);
       endQuestion();
       await drop(current.purchaseId);
@@ -747,7 +749,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     }
     if (said === "drop" || said === "drop_named") {
       if (question !== null || turn !== null || held.length === 0) return false;
-      const named = said === "drop" || held.length === 1 ? [0] : namedIn(text, held.map(itemOf));
+      const named = said === "drop" || held.length === 1 ? [0] : namedIn(text, held.map(itemWords));
       const item = named.length === 1 ? held[named[0] ?? 0] : undefined;
       if (item === undefined) {
         await sayWaiting(account, held);
@@ -923,6 +925,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
   }
 
   async function answer(text: string, shownFor: ShownFor): Promise<void> {
+    if (state.question === null) state.isAnswerDue = false;
     if (state.wanted !== null && !state.muted && /^search[.!]?$/i.test(text.trim())) return startSearch(state.wanted);
     if (await answerAboutShop(text)) return;
     const agentOfOwner = helper();
@@ -949,7 +952,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       endQuestion();
       state.connectedAt = null;
       await drop(purchase.id);
-      return hand("browsernet", `the owner said NO to your purchase ${purchase.id} (${JSON.stringify(itemOf(purchase))}), so it is called off. Offer them the next best thing, or ask what they want instead.`);
+      return hand("browsernet", `the owner said NO to your purchase ${purchase.id} (${JSON.stringify(itemWords(purchase))}), so it is called off. Offer them the next best thing, or ask what they want instead.`);
     }
     // While a question is open, "ok" could be meant as a yes, so the agent has to look at it.
     if (word === "thanks" && question === null && turn === null) return say(SAY.thanks);
@@ -1081,6 +1084,18 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     say(wasHeld(purchase) ? SAY.waitedTooLong : theirWords(failure.message, 300));
   }
 
+  /** For a question that ended without the owner's answer. That could otherwise meet the next question. */
+  async function noteWithdrawn(purchase: Purchase): Promise<void> {
+    const { events } = await service.audit(owner, purchase.id);
+    const { actor, data } = events.findLast(({ type }) => type === "state.abandoned") ?? {};
+    // A NO in the console is an answer.
+    if (data?.["action"] === "declined") return;
+    state.isAnswerDue = true;
+    // What their own agent does while it answers them is part of its answer.
+    if (state.muted || (turn !== null && purchase.agentId === helper()?.agentId)) return;
+    say(withdrawnText(purchase, actor === "agent" ? agentName(purchase.agentId) : null));
+  }
+
   /** Brings the question and the search in line with the purchases they are about, and asks what is next. */
   async function progress(): Promise<void> {
     const { question } = state;
@@ -1090,10 +1105,13 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
         isQuoting = false;
         return;
       }
-      // It was decided in the console, or it ran out.
+      // It was decided in the console, it ran out, or it was called off.
       endQuestion();
       if (state.search?.current?.purchaseId === purchase.id) state.search = null;
-      if (purchase.failure?.code === "QUOTE_EXPIRED") say(SAY.expired);
+      if (purchase.failure?.code === "QUOTE_EXPIRED") {
+        state.isAnswerDue = true;
+        say(SAY.expired);
+      } else if (purchase.state === "abandoned") await noteWithdrawn(purchase);
     }
     isSearchOnHold = false;
     // BrowserNet was stopped while it looked for something within the limit.
@@ -1211,9 +1229,9 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     conversation,
     welcome: () => announce(welcomeText()),
     announceAgent: (name) => announce(agentConnectedText(name, connectionsUrl)),
-    async receive(text) {
+    async receive({ text, seen: latest }) {
       const sentAt = clock();
-      const seen = new Set(state.messages.map(({ id }) => id));
+      const seen = new Set(state.messages.slice(0, state.messages.findIndex(({ id }) => id === latest) + 1).map(({ id }) => id));
       // Shown at once, before its turn comes.
       add("owner", text.replace(CARD_NUMBER, "[removed]"));
       const shownFor: ShownFor = (question, which) => {

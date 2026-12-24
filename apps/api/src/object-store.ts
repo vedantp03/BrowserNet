@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { OriginSchema, Secret } from "@browsernet/contracts";
+import { fetchWhole, OriginSchema, Secret, type WholeAnswer } from "@browsernet/contracts";
 import { z } from "zod";
 
 /** A bucket at any service that speaks Amazon's S3 protocol. */
@@ -63,39 +63,38 @@ export function signedHeaders({ method, url, headers, bodyHash, region, keyId, s
 const unescapeXml = (text: string): string => text.replace(/&(amp|lt|gt|quot|apos|#\d+);/g, (whole, name: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" })[name] ?? (name.startsWith("#") ? String.fromCodePoint(Number(name.slice(1))) : whole));
 
 export function openBucket({ endpoint, region, bucket, keyId, secretKey, clock = Date.now }: BucketOptions): Bucket {
-  async function ask(method: "GET" | "PUT" | "DELETE", name: string, { query = {}, body, signal }: { query?: Record<string, string>; body?: Buffer; signal?: AbortSignal | undefined } = {}): Promise<Response> {
+  async function ask(method: "GET" | "PUT" | "DELETE", name: string, { query = {}, body, signal }: { query?: Record<string, string>; body?: Buffer; signal?: AbortSignal | undefined } = {}): Promise<WholeAnswer> {
     const url = new URL(`${endpoint}/${encode(bucket)}/${name.split("/").map(encode).join("/")}`);
     // Not through `searchParams`, which writes a space as "+". The signature is about "%20".
     url.search = Object.entries(query).map((pair) => pair.map(encode).join("=")).join("&");
     const headers = signedHeaders({ method, url, headers: {}, bodyHash: sha256(body ?? ""), region, keyId, secretKey, at: new Date(clock()) });
-    return fetch(url, { method, headers, redirect: "error", signal: AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), ...(signal ? [signal] : [])]), ...(body && { body: new Uint8Array(body) }) });
+    return fetchWhole(url, { method, headers, redirect: "error", signal, timeoutMs: TIMEOUT_MS, ...(body && { body: new Uint8Array(body) }) });
   }
 
   /** The service's own code for what is wrong, such as AccessDenied. Its whole answer can repeat the request. */
-  async function failure(what: string, response: Response): Promise<Error> {
-    const code = /<Code>([A-Za-z0-9.]{1,60})<\/Code>/.exec(await response.text().catch(() => ""))?.[1];
+  function failure(what: string, response: WholeAnswer): Error {
+    const code = /<Code>([A-Za-z0-9.]{1,60})<\/Code>/.exec(response.body.toString("utf8"))?.[1];
     return new Error(`The storage could not ${what}: ${response.status}${code === undefined ? "" : ` ${code}`}`);
   }
 
   return {
     async put(name, body, signal) {
       const response = await ask("PUT", name, { body, signal });
-      if (!response.ok) throw await failure("save", response);
-      await response.body?.cancel();
+      if (!response.ok) throw failure("save", response);
     },
     async get(name, signal) {
       const response = await ask("GET", name, { signal });
       if (response.status === 404) return null;
-      if (!response.ok) throw await failure("load", response);
-      return Buffer.from(await response.arrayBuffer());
+      if (!response.ok) throw failure("load", response);
+      return response.body;
     },
     async list(prefix, signal) {
       const names: string[] = [];
       const seen = new Set<string>();
       for (let next: string | undefined; ; ) {
         const response = await ask("GET", "", { query: { "list-type": "2", prefix, ...(next !== undefined && { "continuation-token": next }) }, signal });
-        if (!response.ok) throw await failure("list", response);
-        const xml = await response.text();
+        if (!response.ok) throw failure("list", response);
+        const xml = response.body.toString("utf8");
         // A wrong address can also answer, with some page.
         if (!xml.includes("<ListBucketResult")) throw new Error("The storage could not list: what answers there is no such storage");
         names.push(...[...xml.matchAll(/<Key>([^<]*)<\/Key>/g)].map(([, name = ""]) => unescapeXml(name)));
@@ -108,8 +107,7 @@ export function openBucket({ endpoint, region, bucket, keyId, secretKey, clock =
     },
     async remove(name, signal) {
       const response = await ask("DELETE", name, { signal });
-      if (!response.ok && response.status !== 404) throw await failure("delete", response);
-      await response.body?.cancel();
+      if (!response.ok && response.status !== 404) throw failure("delete", response);
     },
   };
 }

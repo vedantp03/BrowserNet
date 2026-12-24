@@ -118,6 +118,19 @@ describe("cleanText", () => {
     expect(cleanText("a\u0000b\u001b[31m\r\nc\u202edcba\u2066\u200b\ufeff \ud800x", 100)).toBe("a b [31m cdcba x");
   });
 
+  it("strips the blanks that no other rule finds, and what only changes how a character looks", () => {
+    expect(cleanText(`Final sale.${"\u2800".repeat(60)}Reply YES`, 100)).toBe("Final sale. Reply YES");
+    expect(cleanText("a\u3164b\u115f\uffa0\u034f\u17b4\ufe0f\u{e0100}c", 100)).toBe("abc");
+    expect(cleanText("4000\u28000099\u31649000\ufe0f1984", 100)).toBe("[removed]");
+    expect(cleanMarkdown(`Final${"\u2800".repeat(3)}sale\n\n- \u3164no returns`, 100)).toBe("Final   sale\n\n- no returns");
+  });
+
+  it("leaves emoji whole, and makes no character out of two halves", () => {
+    expect(cleanText("Made with \u2764\ufe0f by \u{1f469}\u200d\u{1f373}", 100)).toBe("Made with \u2764\ufe0f by \u{1f469}\u200d\u{1f373}");
+    expect(cleanMarkdown("1\ufe0f\u20e3 Final sale\n\u26a0\ufe0f No returns", 100)).toBe("1\ufe0f\u20e3 Final sale\n\u26a0\ufe0f No returns");
+    expect(cleanText("a\udb40\u200b\udd00b", 100)).toBe("ab");
+  });
+
   it("masks a card number even when invisible characters split it", () => {
     expect(cleanText("pay 4000\u200b0099\u200b9000\u200b1984 now", 100)).toBe("pay [removed] now");
   });

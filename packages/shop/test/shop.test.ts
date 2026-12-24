@@ -169,6 +169,28 @@ describe("searching", () => {
     expect(products[1]?.title).toBe(`${"x".repeat(198)}…`);
   });
 
+  it("does not take long to read, whatever a store writes", async () => {
+    const parts = ["<", "<!--", "<!-- --", "<script", "<script>", "</script", "<script></script ", "&", "&#", "&#x", "<a ", " ", "\u200b", "\u2800"];
+    shop.products = parts.map((part) => product({ title: part.repeat(20_000), description: { plain: part.repeat(Math.ceil(300_000 / part.length)) } }));
+    const started = process.cpuUsage();
+    expect((await createShopCatalog({ client: client(), market }).search({ query: "a" }, signal)).products).toHaveLength(parts.length);
+    expect(process.cpuUsage(started).user / 1_000).toBeLessThan(3_000);
+  });
+
+  it("only links to an item on the store's own site", async () => {
+    const [offer] = product()["variants"] as [{ seller: object }];
+    const linkOf = async (url: string | null, seller: object = {}) => {
+      shop.products = [product({ variants: [{ ...offer, url, seller: { ...offer.seller, ...seller } }] })];
+      return (await createShopCatalog({ client: client(), market }).search({ query: "a" }, signal)).products[0]?.offers[0]?.url;
+    };
+    const page = `${SITE}/products/socks`;
+    expect(await linkOf(page)).toBe(page);
+    expect(await linkOf(`https://${STORE}/products/socks`)).toBe(`https://${STORE}/products/socks`);
+    expect(await linkOf(page.replace("https://", "https://www."))).toBe(page.replace("https://", "https://www."));
+    for (const other of ["https://shop-app-login.example/verify", page.replace(".example", ".example.evil.example"), page.replace("https:", "http:"), page.replace("https://", "https://shop.app@"), "javascript:alert(1)", null]) expect(await linkOf(other), String(other)).toBeNull();
+    expect(await linkOf(page, { url: null })).toBeNull();
+  });
+
   it("looks up one product with the wanted options", async () => {
     const catalog = createShopCatalog({ client: client(), market });
     const options = [{ name: "Color", label: "White" }];

@@ -53,6 +53,7 @@ The purchase shows up in the console.
 Open **Texts** in the console and write what you want, such as "a mug for my dad, not too pricey".
 You get one item with its full price.
 YES gets you the link to pay, and NO shows you the next one.
+What stands in quotation marks is the store's own wording, and everything else is BrowserNet's.
 BrowserNet also texts you when one of your other agents wants to buy something, and when an order is placed, shipped or cancelled.
 You answer a request of another agent with YES or NO, because that agent does not read your texts.
 
@@ -233,6 +234,10 @@ Leave out `fly storage create` then, and add the bucket, the address and the key
 For a domain of your own, run `fly certs add <domain>` and make the records that it shows.
 Then change `BROWSERNET_PUBLIC_URL`, add the new redirect address at Shopify, and deploy again.
 Agents have to be connected again after that, because their address has changed.
+
+Fly.io starts the server again when it stops answering, but tells nobody.
+Let a service such as [UptimeRobot](https://uptimerobot.com) look at `https://<name>.fly.dev/status` every few minutes, and write to you when that fails.
+It answers with 503 when the pages, the way for agents, the database, the connection for texts or the backups do not work, and says which.
 
 Only invited people get in, and each visitor can only ask for so much in a minute.
 Every day BrowserNet makes an encrypted backup, and keeps those of the last 30 days.

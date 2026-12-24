@@ -53,6 +53,27 @@ describe("a new account", () => {
     expect(world.photon.seats.map(({ handle }) => handle)).toEqual([ANN]);
   });
 
+  it("takes one place at a time for each invitation, however that is written", async () => {
+    const world = await openWorld();
+    const invitation = await world.invite();
+    await world.ask(ANN, invitation);
+    await world.ask(BEN, invitation.toUpperCase());
+    await until(() => expect(world.photon.seats.map(({ handle }) => handle)).toEqual([BEN]));
+  });
+
+  it("does not let one invitation find out who has an account", async () => {
+    const world = await openWorld();
+    await world.signUp(ANN);
+    const invitation = await world.invite();
+    for (let i = 0; i < 4; i += 1) await world.ask(`+1415555020${i}`, invitation);
+    // Typing one's own number again does not count.
+    for (let i = 0; i < 3; i += 1) await world.ask(BEN, invitation);
+    for (const phone of [ANN, "+14155550209"]) await expect(world.ask(phone, invitation.toUpperCase())).rejects.toThrow("tried with too many phones");
+    // It still works for the ones before.
+    await world.ask(BEN, invitation);
+    await until(() => expect(world.photon.seats.map(({ handle }) => handle)).toEqual([ANN, BEN]));
+  });
+
   it("goes to the first of two phones that use the same invitation, and only one of them takes a place", async () => {
     const world = await openWorld();
     const invitation = await world.invite();

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Caution, CheckoutHalt, type Failure, type InspectResult, type Listing, type Order, type OrderCandidate, type QuoteResult, type RouteAdapter, type RouteContext } from "@browsernet/contracts";
 import { z } from "zod";
-import { conditionOf, ProductAnswerSchema } from "./catalog.ts";
+import { conditionOf, itemPage, ProductAnswerSchema } from "./catalog.ts";
 import { addressKey, amountPaid, asksMore, CheckoutSchema, deliversElsewhere, isUnexplained, nextUpdate, observe, obstacle, paymentPage, problemCodes, reviewOf, UnreadableCheckout, type Checkout, type Destination } from "./checkout.ts";
 import { ShopError, type ShopClient, wait } from "./client.ts";
 import { isFromStore, OrderSearchSchema, placedSince, toOrder, type OrderRecord } from "./orders.ts";
@@ -130,7 +130,7 @@ export function createShopRoute({ client, account, country, clock = Date.now, se
     return {
       name: plain(variant.seller.name, 80) || merchant.id,
       site: siteHost(variant.seller.url),
-      productUrl: webUrl(variant.url, true),
+      productUrl: itemPage(variant),
       secondhand: conditionOf(variant) === "secondhand",
       listing: title === "" ? null : { title, price, currency },
     };

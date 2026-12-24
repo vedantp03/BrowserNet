@@ -33,7 +33,7 @@ export default async function TextsPage() {
         </p>
       )}
       <TextThread conversation={texts.data} />
-      <ComposeText />
+      <ComposeText seen={texts.data.messages.at(-1)?.id ?? null} />
       <p className="note">{!isOnPhone ? `This page stands in for your phone${canTextPhones ? " until you connect it below" : ""}.` : "The same conversation is on your phone. You can write in either place."}</p>
       <Sheet>
         <PhoneRow phone={phone} canConnect={canTextPhones} isAccount={hasAccounts} />

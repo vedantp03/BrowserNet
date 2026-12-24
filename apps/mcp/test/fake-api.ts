@@ -64,6 +64,7 @@ export function purchase(overrides: Partial<Purchase> = {}): Purchase {
 
 export const RECEIPT: Receipt = {
   purchaseId: "pur_1",
+  merchantId: "sandbox-store",
   merchantName: "Sandbox Store",
   order: ORDER,
   lines: QUOTE.lines,

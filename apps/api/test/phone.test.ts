@@ -88,7 +88,7 @@ it("keeps what was connected when a new try is wrong, and forgets where the old 
   const before = photon.texts.length;
   photon.receive("YES", { from: OWNER_NUMBER });
   await until(async () => expect((await app.conversation()).phone?.problem).toContain("+1 ... 0100"));
-  await app.call("/v1/texts", { text: "help" });
+  await app.call("/v1/texts", { text: "help", seen: null });
   await until(async () => expect((await app.conversation()).messages.at(-1)?.from).toBe("browsernet"));
   expect(photon.texts).toHaveLength(before);
 });

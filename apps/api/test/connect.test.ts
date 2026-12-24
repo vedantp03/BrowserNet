@@ -378,6 +378,37 @@ describe("the list of agents on disk", () => {
     await second.close();
   });
 
+  it("reports the end of an agent, whoever ended it, until that has been dealt with", async () => {
+    const ended: string[] = [];
+    let isDown = false;
+    const agents = await openAgentRegistry({
+      file: createSecretFile(await temporaryPath()),
+      onDisconnect: async ({ name }) => {
+        if (isDown) throw new Error("no database");
+        ended.push(name);
+      },
+    });
+    const { agent } = await agents.createKey("Desktop");
+    const app = { id: "app_1", appName: "App", redirectUris: [RETURN_TO] };
+    const [one, two] = [await agents.signIn(app, { name: "App" }, HERE), await agents.signIn(app, { name: "Other app" }, HERE)];
+    expect(ended).toEqual([]);
+    // The app signs itself out.
+    await agents.revoke(one?.refreshToken ?? "");
+    expect(ended).toEqual(["App"]);
+    // Somebody uses a copy of an old token.
+    await agents.refresh("app_1", two?.refreshToken ?? "");
+    await agents.refresh("app_1", `${"x".repeat(20)}.${(two?.refreshToken ?? "").split(".").at(-1)}`);
+    expect(ended).toEqual(["App", "Other app"]);
+    isDown = true;
+    await expect(agents.disconnect(agent.id)).rejects.toThrow("no database");
+    expect(agents.isDisconnected(agent.id)).toBe(true);
+    isDown = false;
+    await agents.disconnect(agent.id);
+    await agents.disconnect(agent.id);
+    expect(ended).toEqual(["App", "Other app", "Desktop"]);
+    await agents.close();
+  });
+
   it("is never replaced when it is damaged", async () => {
     const path = await temporaryPath();
     await (await openAgentRegistry({ file: createSecretFile(path) })).createKey("Desktop");

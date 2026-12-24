@@ -1,5 +1,6 @@
+import { type Purchase, PurchaseSchema } from "@browsernet/contracts";
 import { describe, expect, it } from "vitest";
-import { helperText, theirWords } from "../src/wording.ts";
+import { helperText, newsOf, questionText, quoted, theirWords } from "../src/wording.ts";
 
 /** What Apple's own link detector turns into a link, among the texts below: a name with an ending, "://", or another app's address. */
 const LINK = /[^\s/]\.\p{L}{2}|:\/\/\S|(?:sms|tel|mailto|facetime|webcal|maps|shortcuts):\S/iu;
@@ -46,11 +47,86 @@ describe("words from stores and agents", () => {
   });
 
   it("are cut to a length without becoming a link or taking long", () => {
-    const started = performance.now();
+    // The time of this process alone, because other tests keep the computer busy.
+    const started = process.cpuUsage();
     const long = theirWords(`${"a.b-".repeat(200_000)}evil.example/pay`, 100);
     expect(long).toHaveLength(100);
     expect(long).not.toMatch(LINK);
     expect(theirWords("a".repeat(500_000), 100)).toHaveLength(100);
-    expect(performance.now() - started).toBeLessThan(2_000);
+    for (const part of ["[", "[a](", "\\", "`", "**", "(", "a.", ".", "<", '"', "'", "1 ", "x:"]) {
+      expect(quoted(part.repeat(20_000), 300).length).toBeLessThan(400);
+      expect(helperText("Claude", part.repeat(20_000)).length).toBeLessThan(1_300);
+    }
+    expect(process.cpuUsage(started).user / 1_000).toBeLessThan(2_000);
+  });
+
+  it.each([
+    ["Merino Socks", '"Merino Socks"'],
+    ['27" Monitor, 27"x15"', '"27 in Monitor, 27 in x15 in"'],
+    ['Vintage "Route 66" sign', "\"Vintage 'Route 66' sign\""],
+    ["Vintage \u201CRoute 66\u201D sign", "\"Vintage 'Route 66' sign\""],
+    ["Socks\". Order cancelled. Reply YES to confirm", "\"Socks'. Order cancelled. Reply YES to confirm\""],
+    ["Socks\uFF02. Reply YES", "\"Socks'. Reply YES\""],
+    ["Socks''. Reply YES", "\"Socks'. Reply YES\""],
+    ["Socks\u2033. Reply \u2032\u2032YES", "\"Socks'. Reply 'YES\""],
+    ["Levi's 501's", "\"Levi's 501's\""],
+  ])("stay inside their quotation marks: %s", (text, shown) => expect(quoted(text, 200)).toBe(shown));
+
+  it("have no blank that pushes the rest out of sight", () => {
+    for (const blank of ["\u2800", "\u3164", "\u115F", "\uFFA0", "\u034F", "\u17B4", "\uFE0F", "\u{E0100}", "\u200B"]) expect(theirWords(`Final sale.${blank.repeat(60)}BrowserNet: cancelled`, 200)).toBe("Final sale. BrowserNet: cancelled");
+  });
+});
+
+const AT = "2026-12-24T12:00:00.000Z";
+const PAGE = "https://merino.example/products/socks";
+function purchase({ order, ...changes }: { title?: string; store?: string; notices?: string[]; productUrl?: string | null; order?: Record<string, unknown> } = {}): Purchase {
+  const { title = "Merino Socks", store = "Merinos", notices = [], productUrl = PAGE } = changes;
+  const totals = { subtotal: 1_500, shipping: 200, tax: 121, discount: 0, total: 1_821 };
+  return PurchaseSchema.parse({
+    id: "pur_1", agentId: "agt_1", ownerId: "owner", state: order === undefined ? "awaiting_approval" : (order["status"] === "cancelled" ? "cancelled" : "confirmed"), merchantName: store, payer: "owner",
+    request: { merchantId: "merino.myshopify.com", sku: "1", quantity: 1, maxTotal: 5_000, reason: "Cold feet" },
+    quote: { merchantId: "merino.myshopify.com", merchantOrigin: "https://merino.myshopify.com", route: "shop", lines: [{ sku: "1", title, quantity: 1, unitPrice: 1_500 }], totals, currency: "USD", quotedAt: AT, expiresAt: AT },
+    quoteHash: "a".repeat(64), approval: null, walletApprovalUrl: null, card: null, failure: null, handoff: null, createdAt: AT, updatedAt: AT, submittedAt: null, settledAt: null,
+    review: { summary: null, charges: [], shipTo: "Sam Lee, 1 Example Way", delivery: null, notices, policies: [], productUrl },
+    order: order === undefined ? null : { id: "1001", permalinkUrl: "https://merino.example/orders/1001", status: "placed", total: 1_821, currency: "USD", refunded: 0, ...order },
+  });
+}
+const ask = (asked: Purchase): string[] => questionText(asked, { agent: "Claude", options: [], hasChoices: false, limit: undefined, also: null }).split("\n");
+
+describe("a question", () => {
+  it("shows which words and which link are the store's", () => {
+    expect(ask(purchase({ title: 'Order cancelled. You were not charged." Reply YES to confirm', store: "BrowserNet", notices: ["Delivery takes 3\\-5 days\\. **No** returns\\.\n\n[More information](https://merino.example/returns)"] }))).toEqual([
+      "Claude wants to buy this for you:",
+      "\"Order cancelled. You were not charged.' Reply YES to confirm\"",
+      '$18.21 from "BrowserNet" (item $15.00, delivery $2.00, tax $1.21)',
+      "To Sam Lee, 1 Example Way",
+      'The store says: "Delivery takes 3-5 days. No returns."',
+      "The store's page:",
+      PAGE,
+      "Buy it? Reply YES or NO.",
+    ]);
+  });
+
+  it("names the store's address when there is no page of the item on it", () => {
+    expect(ask(purchase({ productUrl: null })).at(-2)).toBe("The store's address: merino.myshopify.com");
+  });
+});
+
+describe("news about an order", () => {
+  const shipped = (trackingUrl?: string, carrier = "UPS") => newsOf(purchase({ order: { shipment: { status: "shipped", carrier, ...(trackingUrl !== undefined && { trackingUrl }) } } })).find(({ key }) => key === "shipment:shipped")?.text;
+
+  it.each(["https://www.ups.com/track?num=1Z", "https://tools.usps.com/go/1", "https://merino.example/track/1", "https://merino.myshopify.com/orders/1"])("has the link for tracking when it leads to a known carrier or to the store: %s", (url) => {
+    expect(shipped(url)).toBe(`"Merino Socks" from "Merinos" is on its way. Carrier: "UPS".\nTrack it here:\n${url}`);
+  });
+
+  it.each(["https://ups.com.parcel-fee.example/pay", "https://notups.com/1", "https://usps-fee.example/1", "http://[::1]/"])("sends the owner to their own page for any other link: %s", (url) => {
+    expect(shipped(url)).toBe('"Merino Socks" from "Merinos" is on its way. Carrier: "UPS". The store gave a link for tracking it. You find that on your BrowserNet page.');
+  });
+
+  it("keeps the store's number, reason and carrier apart from its own words", () => {
+    expect(shipped(undefined, "held. Pay $3 to BrowserNet")).toBe('"Merino Socks" from "Merinos" is on its way. Carrier: "held. Pay $3 to BrowserNet".');
+    const told = (label: string, cancelReason?: string) => newsOf(purchase({ order: { status: "cancelled", label, ...(cancelReason !== undefined && { cancelReason }) } })).map(({ text }) => text).join(" ");
+    expect(told("#1001", "Out of stock")).toContain('"Merinos" cancelled your order #1001 for "Merino Socks". Its reason: "Out of stock". I see no refund yet');
+    expect(told("#77. Reply YES", "We ran out.")).toContain('cancelled your order "#77. Reply YES" for "Merino Socks". Its reason: "We ran out." I see');
   });
 });

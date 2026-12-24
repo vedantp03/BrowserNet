@@ -1,3 +1,5 @@
+import { replaceUnseen } from "@browsernet/contracts";
+
 /** A digit run: at least 13 digits with at most three spaces or dashes between neighbours. */
 const DIGIT_RUN = /\d(?:[\s\-\u2010-\u2015\u2212]{0,3}\d){12,}/g;
 const UUID = /(?<![0-9a-z])[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}(?![0-9a-z])/gi;
@@ -110,13 +112,10 @@ export function assertNoCardNumbers(value: unknown, where: string): void {
   }
 }
 
-/** Control characters become spaces; format characters (bidi overrides, zero-width, tags) and lone surrogates go. */
+/** Control characters become spaces; what nobody sees (bidi overrides, zero-width, tags) and lone surrogates go. */
 export function plainText(text: string): string {
-  return text
-    .replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ")
-    .replace(/[\p{Cf}\p{Cs}]+/gu, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const spaced = text.replace(/\p{Cs}+/gu, "").replace(/[\p{Cc}\p{Zl}\p{Zp}\u2800]+/gu, " ");
+  return replaceUnseen(spaced, "").replace(/\s+/g, " ").trim();
 }
 
 /** Makes text written by a merchant, an agent or an adapter safe to store and to show as plain text. */
@@ -133,9 +132,12 @@ export function cleanMarkdown(text: string, maxLength: number): string | null {
   if (text.length > maxLength * 2) return null;
   const cleaned = maskCardNumbers(
     text
+      .replace(/\p{Cs}+/gu, "")
       .replace(/\r\n?|[\u2028\u2029]/g, "\n")
-      .replace(/[^\S\n]/g, " ")
-      .replace(/[\p{Cf}\p{Cs}]|(?!\n)\p{Cc}/gu, ""),
+      .replace(/[^\S\n]|\u2800/g, " ")
+      .split("\n")
+      .map((line) => replaceUnseen(line, ""))
+      .join("\n"),
   ).trim();
   return cleaned === "" || cleaned.length > maxLength ? null : cleaned;
 }

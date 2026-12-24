@@ -48,6 +48,14 @@ describe("connections against the API", () => {
     expect(fake.texts.phone).toBeNull();
   });
 
+  it("sends a text along with the latest message that the page showed", async () => {
+    const sent = () => fake.requests.filter(({ method, path }) => method === "POST" && path === "/v1/texts").map(({ body }) => JSON.parse(body) as unknown);
+    expect(await sendText(headers, form({ text: " wool socks ", seen: "" }), source)).toEqual({ kind: "done", value: null });
+    expect(await sendText(headers, form({ text: "YES", seen: "msg_7" }), source)).toEqual({ kind: "done", value: null });
+    expect(sent()).toEqual([{ text: "wool socks", seen: null }, { text: "YES", seen: "msg_7" }]);
+    expect((await sendText(headers, form({ text: " ", seen: "msg_7" }), source)).kind).toBe("refused");
+  });
+
   it("changes who answers, and says why when that agent is not ready", async () => {
     expect(await chooseHelper(headers, form({ helper: "claude-code" }), source)).toEqual({ kind: "done", value: null });
     expect(fake.helpers.chosen).toBe("claude-code");

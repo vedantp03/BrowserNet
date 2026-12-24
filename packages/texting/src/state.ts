@@ -65,6 +65,8 @@ export const StateSchema = z.object({
   wanted: SearchStateSchema.shape.search.nullable().default(null),
   /** When the question before the current one ended. */
   lastEndedAt: z.number().nullable(),
+  /** Whether that one ended before the owner had answered it. Their answer can then still come, however much later. */
+  isAnswerDue: z.boolean().default(false),
   /** The keys of the news that the owner has had, by purchase. */
   told: z.array(z.tuple([z.string(), z.array(z.string())])),
   /** What the owner's agent has been given and not answered yet, or still has to be given. */
@@ -76,4 +78,4 @@ export const StateSchema = z.object({
 });
 export type State = z.infer<typeof StateSchema>;
 
-export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, linkUntil: null, connectedAt: null, connection: null, shopText: "", wanted: null, lastEndedAt: null, told: [], unanswered: [], notes: [], taken: [] };
+export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, linkUntil: null, connectedAt: null, connection: null, shopText: "", wanted: null, lastEndedAt: null, isAnswerDue: false, told: [], unanswered: [], notes: [], taken: [] };
