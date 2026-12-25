@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { type Actor, CatalogError, formatMoney, isPlayMoney, type PhoneStatus, type Product, type ProductCatalog, type Purchase, type PurchaseService, type PurchaseState, ServiceError, type StoreAccount, type StoreAccountEvent, type StoreAccountStatus, TEXT_AGENT, type TextLine, untilAborted } from "@browsernet/contracts";
 import { HelperError, type TextHelper } from "./helper.ts";
-import { isAboutItem, isAboutTrust, isImpatient, isClearlySearch, isPlainTrait, isQuestion, isSlipOfNo, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
-import { type Candidate, NEW_STATE, type SearchState, type State, StateSchema } from "./state.ts";
-import { accountContext, agentAwakeText, type AgentAnswers, agentConnectedText, agentLostText, agentNamed, agentsReason, connectedText, doneText, droppedText, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, lastingText, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, ownSearchContext, pickedText, nextContext, pricingContext, questionForAgent, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, trustText, wakingText, waitingText, welcomeText, withdrawnText } from "./wording.ts";
+import { isAboutItem, isAboutTrust, isImpatient, isClearlySearch, isPlainTrait, isQuestion, isRejection, isSlipOfNo, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
+import { type Candidate, type Heard, NEW_STATE, type SearchState, type State, StateSchema } from "./state.ts";
+import { accountContext, agentAwakeText, type AgentAnswers, agentConnectedText, agentLostText, agentNamed, agentsReason, connectedText, doneText, droppedText, earlierContext, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, lastingText, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, ownSearchContext, pickedText, nextContext, pricingContext, questionForAgent, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, trustText, wakingText, waitingText, welcomeText, withdrawnText } from "./wording.ts";
 
 export interface TextShopperOptions {
   service: PurchaseService;
@@ -94,6 +94,12 @@ const OPEN_STATES: PurchaseState[] = ["draft", "on_hold", "quoted", "awaiting_ap
 const MAX_NOTES = 10;
 /** Orders older than this are not followed any more. */
 const FOLLOWED_MS = 30 * 24 * 60 * 60_000;
+/** How far back an agent without a memory of the conversation is told what was said. */
+const EARLIER_MS = 6 * 60 * 60_000;
+const MAX_HEARD = 16;
+const MAX_HEARD_TEXT = 500;
+/** What an agent is asked to do about news. */
+const OFFER_ANOTHER = "Offer them the next best thing, or ask what they want instead.";
 /** A text that has not arrived by then was probably lost. */
 const ON_ITS_WAY_MS = 30_000;
 /** Longer than any phone number or price. Kept out even when it is no valid card number. */
@@ -835,6 +841,17 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     return true;
   }
 
+  /**
+   * Keeps what this agent has got to see and has said, and nothing else. What BrowserNet said to the owner holds links
+   * and their address, and what they said to BrowserNet alone can hold a code.
+   */
+  function remember(agentId: string, heard: Pick<Heard, "by" | "text">[]): void {
+    const fresh = heard.map(({ by, text }) => ({ agentId, at: clock(), by, text: text.replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_TEXT).replace(/[\uD800-\uDBFF]$/, "") }));
+    state.heard = [...state.heard, ...fresh.filter(({ text }) => text !== "")].slice(-MAX_HEARD);
+  }
+  const heardIn = (texts: State["unanswered"]): Pick<Heard, "by" | "text">[] => texts.map(({ from, text }) => ({ by: from, text }));
+  const earlierFor = (agentId: string): string => earlierContext(state.heard.filter((heard) => heard.agentId === agentId && clock() - heard.at < EARLIER_MS));
+
   /** Gives the agent all that waits for it, unless it is still busy with what came before. */
   function startTurn(): void {
     const agentOfOwner = helper();
@@ -847,6 +864,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     const known = new Set<string>();
     knownToTurn = known;
     const notes = state.notes.length;
+    const earlier = earlierFor(agentOfOwner.agentId);
     const said = async (): Promise<string> => {
       // An agent cannot be in two turns of one conversation, and the one that was called off may still be ending.
       await before;
@@ -860,7 +878,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       const isConnected = (await account?.status())?.state === "connected";
       const asked = question === null ? null : await service.getPurchase(owner, question.purchaseId);
       const open = asked?.state === "awaiting_approval" ? asked : null;
-      const lines = state.unanswered.slice(0, given).map(({ from, text }) => (from === "owner" ? `The owner texts: ${text}` : `[BrowserNet: ${text}]`));
+      const lines = state.unanswered.slice(0, given).map(({ from, text }) => (from === "owner" ? `The owner texts: ${text}` : `[BrowserNet: ${text} ${OFFER_ANOTHER}]`));
       const context = [
         ...(account === null ? [] : [accountContext(isConnected, linkUntil !== null && isLinkOut() ? minutesUntil(linkUntil) : null)]),
         ...state.notes.slice(0, notes).map((text) => `[BrowserNet: ${text}]`),
@@ -878,7 +896,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
           // Should it not come, the owner has to hear that, whatever they heard before.
           state.awaySaid = null;
         });
-      });
+      }, earlier);
     };
     turnDone = said()
       .then(
@@ -899,14 +917,16 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
           }
           const texts = state.unanswered.splice(0, given);
           if ("text" in outcome) {
-            state.notes.splice(0, notes);
+            const answered = outcome.text.replace(CARD_NUMBER, "[removed]");
+            remember(agentOfOwner.agentId, [...state.notes.splice(0, notes).map((text) => ({ by: "browsernet" as const, text })), ...heardIn(texts), { by: "agent", text: answered }]);
             state.awaySaid = null;
-            const text = helperText(agentOfOwner.name, outcome.text.replace(CARD_NUMBER, "[removed]"));
+            const text = helperText(agentOfOwner.name, answered);
             if (text !== "") say(text);
             // What BrowserNet itself is looking for has been promised, so only something else in its place ends that.
             const hasFound = (await openPurchasesOf(agentOfOwner.agentId)).some(({ id }) => !known.has(id));
             if (hasFound && !isSearchOnHold) await giveWay();
           } else {
+            remember(agentOfOwner.agentId, heardIn(texts));
             await failTurn(agentOfOwner, outcome.error, texts, known);
           }
           await progress();
@@ -979,6 +999,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     if (account !== null && onHold.length > 0 && !isAsked && !isSearch) return sayWaiting(account, onHold, { before: `${saidNo}${isKnown ? "" : `${helperTrouble(name, reason, "found")} `}` });
     if (last === undefined || (lastText !== undefined && isStale(lastText)) || (open.length > 0 && !isSearch)) return say(saidNo + helperTrouble(name, isKnown ? "" : reason, "again"));
     if (!isKnown) say(saidNo + helperTrouble(name, reason, isAway ? "away" : "rules"));
+    else if (saidNo !== "") say(SAY.turnedDown);
     // It waited for the agent all this time, so it cannot be an answer to anything new.
     await answerByRules(last, () => null);
   }
@@ -1000,9 +1021,10 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     startTurn();
   }
 
-  function callOffTurn(): void {
+  function callOffTurn(agentId: string): void {
     turn?.abort();
     turn = null;
+    remember(agentId, heardIn(state.unanswered));
     Object.assign(state, { unanswered: [], before: null });
   }
 
@@ -1013,11 +1035,11 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     const agentOfOwner = helper();
     if (agentOfOwner === null || state.muted) return answerByRules(text, shownFor);
     const { question } = state;
-    const word = readPlainWord(text);
+    const word = question !== null && isSlipOfNo(text) ? "no" : readPlainWord(text);
     if (word === "help") return say(helpWith(agentOfOwner.name));
     if (word === "start") return answerByRules(text, shownFor);
     if (word === "stop" || word === "done") {
-      callOffTurn();
+      callOffTurn(agentOfOwner.agentId);
       const theirs = await openPurchasesOf(agentOfOwner.agentId);
       const asked = theirs.find(({ id }) => id === question?.purchaseId) ?? null;
       for (const { id } of theirs) await drop(id);
@@ -1035,7 +1057,21 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       endQuestion();
       state.connectedAt = null;
       await drop(purchase.id);
-      return hand("browsernet", `the owner said NO to your purchase ${purchase.id} (${JSON.stringify(itemWords(purchase))}), so it is called off. Offer them the next best thing, or ask what they want instead.`, true);
+      return hand("browsernet", `the owner said NO to your purchase ${purchase.id} (${JSON.stringify(itemWords(purchase))}), so it is called off.`, true);
+    }
+    if (question !== null && shownFor(question, "messageId") !== null) {
+      const purchase = await service.getPurchase(owner, question.purchaseId);
+      const mine = state.search?.current?.purchaseId === purchase.id ? state.search : null;
+      if (isRejection(text, itemWords(purchase), mine?.search.query)) {
+        if (mine !== null) await endSearch();
+        else {
+          endQuestion();
+          await drop(purchase.id);
+        }
+        state.connectedAt = null;
+        note(`the owner has turned down ${JSON.stringify(itemWords(purchase))}${purchase.agentId === agentOfOwner.agentId ? `, your purchase ${purchase.id}` : ""}. It is called off already.`);
+        return hand("owner", text, true);
+      }
     }
     // While a question is open, "ok" could be meant as a yes, so the agent has to look at it.
     if (word === "thanks" && question === null && turn === null) return say(SAY.thanks);
@@ -1163,7 +1199,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     if (isHelpers ? turn !== null && !knownToTurn.has(id) : !wasHeld(purchase)) return;
     if (!isFirst(id, "no_price")) return;
     if (failure.code !== "ACCOUNT_NOT_READY") {
-      if (isHelpers) return hand("browsernet", `there is no price for your purchase ${id}: ${failure.code}. The owner was not asked about it. Offer them something else.`);
+      if (isHelpers) return hand("browsernet", `there is no price for your purchase ${id}: ${failure.code}. The owner was not asked about it.`);
       return say(`I could not get a price for what ${agentNamed(agentName(agentId))} picked. ${theirWords(failure.message, 300)}`);
     }
     // Only the owner could have done something about that.

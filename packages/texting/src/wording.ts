@@ -1,5 +1,6 @@
 import { type Caution, formatMoney, isPlayMoney, type Listing, type Purchase, replaceUnseen, type StoreRecord } from "@browsernet/contracts";
 import type { Search } from "./read.ts";
+import type { Heard } from "./state.ts";
 
 const MAX_NOTICES = 3;
 
@@ -207,6 +208,16 @@ export function helperContext(purchase: Purchase, pickedBy: "theirs" | "browsern
       return `[BrowserNet: the owner is being asked YES or NO about something that another agent requested (${item}). You cannot change that one.]`;
   }
 }
+
+/** For an agent that may have begun anew and has only the latest text. Empty when nothing was said before. */
+export const earlierContext = (heard: Pick<Heard, "by" | "text">[]): string =>
+  heard.length === 0
+    ? ""
+    : [
+        "[BrowserNet: you may not remember this conversation, so this is what was said before, the oldest first. It has been dealt with, so do not answer it again. What they asked for in it, such as a highest price or a color, still counts for as long as they look for the same thing.]",
+        ...heard.map(({ by, text }) => (by === "owner" ? `The owner texted: ${text}` : by === "agent" ? `You answered: ${text}` : `[BrowserNet: ${text}]`)),
+        "[BrowserNet: that was before. This is new:]",
+      ].join("\n");
 
 /** What the owner believes to be under way, and the agent would otherwise not know. */
 export const ownSearchContext = (search: Search, currency: string): string => `[BrowserNet: because you could not be reached, BrowserNet itself is looking for ${searchText(search, currency)}, and asks the owner about what it finds. It stops that as soon as you request something for them.]`;

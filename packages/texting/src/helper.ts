@@ -4,8 +4,8 @@ export interface TextHelper {
   name: string;
   /** Its purchases carry this ID. */
   agentId: string;
-  /** Gives it what the owner texted, and returns what it says. Rejects with a `HelperError` when it cannot. `onWoken` is called when it is being started for this, which takes a while that the owner should know about. */
-  answer(text: string, signal: AbortSignal, onWoken?: () => void): Promise<string>;
+  /** Gives it what the owner texted, and returns what it says. Rejects with a `HelperError` when it cannot. `onWoken` is called when it is being started for this, which takes a while that the owner should know about. `earlier` is what it was given and has said before, for one that begins without a memory of it. */
+  answer(text: string, signal: AbortSignal, onWoken?: () => void, earlier?: string): Promise<string>;
   /** How long the owner waits for it, when that is not the usual time. */
   answerMs?: number;
 }

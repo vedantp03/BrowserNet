@@ -806,9 +806,9 @@ try {
   apps.push(practiceApp);
   const playApp = await startApp(async (port) => ({ kind: "live", playMoney: true, port, shop: { url: playShop.url, authUrl: playShop.url, sitesSince: LONG_AGO } }), { shop: playShop.registration.clientSecret });
   apps.push(playApp);
-  const sharedApp = await startApp(async (port) => ({ kind: "shared", playMoney: true, port, photon: { projectId: PROJECT, apiKey: new Secret(""), baseUrl: photon.url }, shop: { url: sharedShop.url, authUrl: sharedShop.url, sitesSince: LONG_AGO } }), { shop: sharedShop.registration.clientSecret, photon: PHOTON_KEY });
+  const sharedApp = await startApp(async (port) => ({ kind: "shared", playMoney: true, port, photon: { projectId: PROJECT, apiKey: new Secret(""), baseUrl: photon.url, gapMs: 0 }, shop: { url: sharedShop.url, authUrl: sharedShop.url, sitesSince: LONG_AGO } }), { shop: sharedShop.registration.clientSecret, photon: PHOTON_KEY });
   apps.push(sharedApp);
-  const publicApp = await startApp(async (port, internet) => ({ kind: "shared", internet, playMoney: true, port, photon: { projectId: PROJECT, apiKey: new Secret(""), baseUrl: publicPhoton.url }, shop: { url: publicShop.url, authUrl: publicShop.url, sitesSince: LONG_AGO } }), { shop: publicShop.registration.clientSecret, photon: PHOTON_KEY }, true);
+  const publicApp = await startApp(async (port, internet) => ({ kind: "shared", internet, playMoney: true, port, photon: { projectId: PROJECT, apiKey: new Secret(""), baseUrl: publicPhoton.url, gapMs: 0 }, shop: { url: publicShop.url, authUrl: publicShop.url, sitesSince: LONG_AGO } }), { shop: publicShop.registration.clientSecret, photon: PHOTON_KEY }, true);
   apps.push(publicApp);
   await Promise.all([practice(browser, practiceApp), live(browser, liveApp, shop), play(browser, playApp, playShop), people(browser, sharedApp, sharedShop, photon, "people"), people(browser, publicApp, publicShop, publicPhoton, "internet"), outside(browser, publicApp)]);
   await Promise.all(apps.filter((app) => app !== sharedApp && app !== publicApp).map(checkFiles));

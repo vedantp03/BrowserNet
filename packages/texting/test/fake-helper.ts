@@ -7,9 +7,12 @@ export class FakeHelper implements TextHelper {
   readonly name = "Claude";
   readonly agentId = "agent-helper";
   readonly heard: string[] = [];
+  /** What it was told about the time before each text. */
+  readonly earlier: string[] = [];
   turns: ((signal: AbortSignal, onWoken: () => void) => Promise<string>)[] = [];
-  answer(text: string, signal: AbortSignal, onWoken: () => void = () => undefined): Promise<string> {
+  answer(text: string, signal: AbortSignal, onWoken: () => void = () => undefined, earlier = ""): Promise<string> {
     this.heard.push(text);
+    this.earlier.push(earlier);
     const next = this.turns.shift();
     return next === undefined ? Promise.resolve("Nothing to say.") : next(signal, onWoken);
   }

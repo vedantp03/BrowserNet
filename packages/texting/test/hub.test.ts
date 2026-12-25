@@ -26,7 +26,7 @@ async function open({ members = [ANN, BEN], memory = { value: null }, photon: gi
   let hub: PhoneHub | null = null;
   const start = async (): Promise<PhoneHub> =>
     (hub = await openPhoneHub({
-      service: createPhotonService({ projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url }),
+      service: createPhotonService({ projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url, gapMs: 0 }),
       store: { load: async () => structuredClone(memory.value), save: async (value) => void (memory.value = JSON.parse(JSON.stringify(value))) },
       hasLine: (owner) => people.has(owner),
       onOther:

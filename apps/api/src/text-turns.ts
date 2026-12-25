@@ -3,7 +3,7 @@ import type { TextTurn, TextTurns, TextWaitResult, WakeTrouble } from "@browsern
 import { HelperError } from "@browsernet/texting";
 import { WakeError, type Wakers } from "./wakers.ts";
 
-/** An agent that asks again and again is still there for this long after its last question. */
+/** An agent that asks again and again is still there for this long after its last question. One that comes later may have begun anew. */
 const LISTENING_MS = 60_000;
 /** Nothing heard for this long, and somebody else has to answer the text that it has not even picked up. */
 const PICK_UP_MS = 20_000;
@@ -45,6 +45,10 @@ interface Open {
   wakeAt: number | null;
   /** Whether it was woken for this one, or for the one before and has not come yet. */
   isWoken: boolean;
+  /** What was said before, for one that may not remember it. */
+  earlier: string;
+  /** Whether whoever has it may not remember anything. */
+  isNew: boolean;
   signal: AbortSignal;
   onWoken(): void;
   settle(outcome: { text: string } | { error: unknown }): void;
@@ -57,8 +61,8 @@ interface Waiter {
 }
 
 export interface OpenTextTurns extends TextTurns {
-  /** Has this agent answer. Rejects with a `HelperError` when it is not there, or says that it cannot. `onWoken` is called once its app starts it for this. */
-  ask(agentId: string, text: string, signal: AbortSignal, onWoken?: () => void): Promise<string>;
+  /** Has this agent answer. Rejects with a `HelperError` when it is not there, or says that it cannot. `onWoken` is called once its app starts it for this. One that may have begun anew since its last text gets `earlier` in front of this one. */
+  ask(agentId: string, text: string, signal: AbortSignal, onWoken?: () => void, earlier?: string): Promise<string>;
   isListening(agentId: string): boolean;
   /** The owner has chosen somebody else. Whoever waits learns whether it is them now, and what the one before still works on is over. */
   refresh(): void;
@@ -101,6 +105,8 @@ export function createTextTurns({ isChosen, instructions, answerMs, waker = { ca
   const cameAt = new Map<string, number>();
   const wokenAt = new Map<string, number>();
   const failures = new Map<string, { at: number; error: WakeError }>();
+  /** Those that may have begun anew since they last had a text. */
+  const newOnes = new Set<string>();
   /** Whether each agent believes that it is the chosen one. That can change while it is between two questions. */
   const believes = new Map<string, boolean>();
 
@@ -114,7 +120,10 @@ export function createTextTurns({ isChosen, instructions, answerMs, waker = { ca
     current.isTaken = true;
     current.seenAt = clock();
     current.isTelling = waiter.workingOn !== undefined;
-    waiter.finish(current.turn);
+    // Kept, because the same text can be handed out again.
+    current.isNew ||= newOnes.delete(current.agentId);
+    const { turn, isNew, earlier } = current;
+    waiter.finish(isNew && earlier !== "" ? { ...turn, text: `${earlier}\n${turn.text}` } : turn);
   }
 
   function hand(): void {
@@ -150,6 +159,7 @@ export function createTextTurns({ isChosen, instructions, answerMs, waker = { ca
     current.wakeAt = null;
     current.isWoken = true;
     wokenAt.set(agentId, startsAt);
+    newOnes.add(agentId);
     current.pickUpBy = clock() + WAKE_MS;
     waker.wake(agentId, turn.id, signal).then(
       () => {
@@ -209,7 +219,7 @@ export function createTextTurns({ isChosen, instructions, answerMs, waker = { ca
 
     isListening: (agentId) => isWaiting(agentId) || since(waitedAt, agentId) < LISTENING_MS || (open !== null && open.agentId === agentId && open.isTaken),
 
-    ask(agentId, text, signal, onWoken = () => undefined) {
+    ask(agentId, text, signal, onWoken = () => undefined, earlier = "") {
       return new Promise((resolve, reject) => {
         signal.throwIfAborted();
         const now = clock();
@@ -230,6 +240,8 @@ export function createTextTurns({ isChosen, instructions, answerMs, waker = { ca
           pickUpBy: until,
           wakeAt: !canWake || isComing ? null : isHere(agentId) ? Math.min(now + STILL_HERE_MS, Math.max(now, until)) : now,
           isWoken: isComing,
+          earlier,
+          isNew: false,
           signal,
           onWoken,
           settle(outcome) {
@@ -280,11 +292,13 @@ export function createTextTurns({ isChosen, instructions, answerMs, waker = { ca
             // It hung up, so it is gone, or its connection is. Either way it may come back for the text.
             waitedAt.set(agentId, -Infinity);
             leftAt.set(agentId, clock());
+            newOnes.add(agentId);
           }
           reject(signal.reason);
         };
         const timer = setTimeout(() => waiter.finish(null), waitMs);
         signal.addEventListener("abort", onAbort, { once: true });
+        if (!isWaiting(agentId) && Math.min(...[waitedAt, leftAt, heardAt].map((times) => since(times, agentId))) >= LISTENING_MS) newOnes.add(agentId);
         waiters.add(waiter);
         cameAt.set(agentId, clock());
         failures.delete(agentId);
@@ -313,10 +327,11 @@ export function createTextTurns({ isChosen, instructions, answerMs, waker = { ca
     forget(agentId) {
       if (open?.agentId === agentId) callOff(open, isReplaced());
       for (const waiter of waitersOf(agentId)) waiter.finish(null);
-      for (const known of [waitedAt, leftAt, heardAt, cameAt, wokenAt, failures, believes]) known.delete(agentId);
+      for (const known of [waitedAt, leftAt, heardAt, cameAt, wokenAt, failures, believes, newOnes]) known.delete(agentId);
     },
 
     startOver(agentId) {
+      newOnes.add(agentId);
       if (open?.agentId === agentId) release(open);
       for (const waiter of waitersOf(agentId)) waiter.finish(null);
     },

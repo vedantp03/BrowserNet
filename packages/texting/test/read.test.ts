@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAboutItem, isAboutTrust, isImpatient, readPlainWord, readText, type Reading, refined } from "../src/read.ts";
+import { isAboutItem, isAboutTrust, isImpatient, isRejection, readPlainWord, readText, type Reading, refined } from "../src/read.ts";
 
 const read = (text: string, asked = false): Reading => readText(text, { asked, currency: "USD" });
 const search = (query: string, prices: { minPrice?: number; maxPrice?: number } = {}): Reading => ({ kind: "search", search: { query, ...prices } });
@@ -67,6 +67,111 @@ describe("follow-ups", () => {
     expect(refined("coffee mug in red", { words: "green", place: "before" })).toBe("green coffee mug");
     expect(refined("coffee mug in red", { words: "with a lid", place: "after" })).toBe("coffee mug in red with a lid");
   });
+});
+
+describe("turning something down for something else", () => {
+  it.each<[string, Reading]>([
+    ["I dont want shoes, I wanted a beige mug", search("beige mug")],
+    ["I dont want that anymore, instead I want a coffee mug under $20", search("coffee mug", { maxPrice: 2_000 })],
+    ["No, I don’t want sandals. I only want a mug", search("mug")],
+    ["i don't need a teapot but i need a kettle under $40", search("kettle", { maxPrice: 4_000 })],
+    ["I didn't want shoes, I asked for a mug", search("mug")],
+    ["I don't like this one, show me a Teapot", search("Teapot")],
+    ["I don't want shoes, sandals or boots, I want a mug", search("mug")],
+    ["dont want shoes, i want a mug", search("mug")],
+    ["I don't need shoes, can you find me a mug", search("mug")],
+    ["I don't want this I want to buy a mug", search("mug")],
+    ["I don't want this, I want the Keychron K2", search("the Keychron K2")],
+  ])("reads what is wanted in %j", (text, expected) => expect([read(text), read(text, true)]).toEqual([expected, expected]));
+
+  it.each<[string, Reading["kind"]]>([
+    ["I don't want black, I want a beige one", "refine"],
+    ["only beige ones", "refine"],
+    ["only black", "refine"],
+    ["only in black", "refine"],
+    ["I don't want it in black, I want it in blue", "refine"],
+    ["I don't want this, I want a cheaper one", "cheaper"],
+    ["I don't like this one, show me another", "no"],
+  ])("goes on with the same search for %j", (text, kind) => expect(read(text, true).kind).toBe(kind));
+
+  /** What is wanted there belongs to the purchase, or is nothing but a word or two about what was said before. */
+  const NAMES_NOTHING = [
+    "I don't need more info, I said yes",
+    "I don't want another one, I want the one you showed me",
+    "I don't want two, I only want one",
+    "I don't need the details, show me the price",
+    "I don't want express shipping, I want the free one",
+    "I don't need it gift wrapped but I need a receipt",
+    "I don't like waiting, I want fast shipping",
+    "I don't want any surprises, I need the total price",
+    "I don't want a warranty, I want it fast",
+    "I don't want slow shipping, I want it by Friday",
+    "I don't need that, I want to pay now",
+    "I don't need that, I want to know if it's waterproof",
+    "I don't want that, I want you to order it",
+    "I don't need that, show me where to pay",
+    "I don't need that, show me how it works",
+    "I don't want Monday, I said Friday",
+    "I don't need that, I need a minute",
+  ];
+  it.each(NAMES_NOTHING)("does not look for anything after %j", (text) => expect([read(text).kind, read(text, true).kind]).toEqual(["empty", "unclear"]));
+  it.each(["I don't want black", "I don't need the mug I wanted earlier", "I don't want to spend over $50", "I don't want to wait, I want it by Friday"])("asks for a plain answer after %j while there is a question", (text) => expect(read(text, true).kind).toBe("unclear"));
+
+  it.each<[text: string, title: string, query?: string]>([
+    ["I dont want shoes, I wanted a beige mug", "Womens Platform Sandals", "only beige ones"],
+    ["I dont want that anymore, instead I want a coffee mug under $20", "Desk Lamp"],
+    ["No, I don’t want sandals. I only want a mug", "Beach Sandals", "sandals"],
+    ["i don't need a teapot but i need a kettle under $40", "Teapots, set of two"],
+    ["I don't like this one, show me a Teapot", "Desk Lamp"],
+    ["I don't want this I want a mug", "Desk Lamp"],
+    ["I don't want sandals. I only want mugs", "Beach Sandals"],
+  ])("takes %j for a no to %j", (text, title, query) => expect(isRejection(text, title, query)).toBe(true));
+
+  it.each<[text: string, title: string, query?: string]>([
+    ...NAMES_NOTHING.map((text): [string, string] => [text, "Keyboard one"]),
+    ["I don't want black, I want a beige one", "Coffee Mug, black", "coffee mug"],
+    ["I don't want the warranty, I just want the keyboard", "Keyboard one"],
+    ["I don't need it today but I need a mouse too", "Keyboard one"],
+    ["I don't need the mug I wanted earlier", "Keyboard one"],
+    ["I don't need the case, I need a cable", "Keyboard one"],
+    ["I don't need batteries, I need a charger", "Keyboard one"],
+    ["I don't like the color, I want a blue keyboard", "Keyboard one"],
+    ["I don't want this, I want a coffee mug", "Beach Sandals", "coffee mug"],
+    ["I don't want this, I want a refund", "Keyboard one"],
+    ["I don't want to wait, I want it by Friday", "Keyboard one"],
+    ["I don't want it to break, is it sturdy?", "Keyboard one"],
+    ["is it something I don't want?", "Keyboard one"],
+    ["I want a mug I don't need to wash by hand", "Keyboard one"],
+    ["I don't want a gift receipt", "Keyboard one"],
+    ["I want this one, I don't want another", "Keyboard one"],
+    ["I don't want this", "Keyboard one"],
+    ["I don't need a keyboard, show me how it works", "Keyboard one"],
+    ["I don't want Example Way, I said Orlando", "Keyboard one"],
+    ["I don't want UPS, I said FedEx", "Keyboard one"],
+    ["I don't need a lecture, I asked for dimensions", "Keyboard one"],
+    ["I don't want those, I want Apple Pay", "Keyboard one"],
+    ["I don't need that, I need batteries", "Keyboard one"],
+    ["I don't need that, I need a case", "Keyboard one"],
+    ["yes, I want it", "Keyboard one"],
+  ])("does not take %j for a no to %j", (text, title, query) => expect(isRejection(text, title, query)).toBe(false));
+});
+
+describe("a first text", () => {
+  it.each(["Try again I only want beige ones", "only beige ones", "just the black ones", "beige ones", "a smaller one", "the light ones", "beige", "in blue"])("names nothing to look for in %j", (text) => expect(read(text).kind).toBe("refine"));
+  it.each<[string, string]>([
+    ["a glass", "glass"],
+    ["wool", "wool"],
+    ["I need a light", "light"],
+    ["black light", "black light"],
+    ["a cream", "cream"],
+    ["The Big Short", "The Big Short"],
+    ["Orange is the new black", "Orange is the new black"],
+    ["Only Murders in the Building poster", "Only Murders in the Building poster"],
+    ["beige running shoes", "beige running shoes"],
+    ["Try Again Aaliyah vinyl", "Try Again Aaliyah vinyl"],
+    ["I just want to pet dogs shirt", "I just want to pet dogs shirt"],
+    ["I just want to buy a mug", "mug"],
+  ])("is a search in %j", (text, query) => expect(read(text)).toEqual(search(query)));
 });
 
 describe("small talk while the owner waits", () => {

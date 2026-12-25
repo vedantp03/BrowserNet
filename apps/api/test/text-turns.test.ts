@@ -346,6 +346,52 @@ describe("texts for an agent that comes for them", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("come with what was said before for an agent that was gone for a while, because it may be another session", async () => {
+    const turns = open();
+    const ask = (text: string): void => void turns.ask("agent_1", text, NEVER, undefined, "Before: a mug").catch(() => undefined);
+    const next = turns.next("agent_1", { waitMs: 25_000 }, NEVER);
+    ask("in blue");
+    const { turn } = await next;
+    expect(turn?.text).toBe("Before: a mug\nin blue");
+    // An AI can think for more than a minute, and is still the same one after that.
+    await pass(70_000);
+    turns.heard("agent_1");
+    expect(turns.answer("agent_1", turn?.id ?? "", { text: "Here.", isProblem: false })).toBe(true);
+    const second = turns.next("agent_1", { waitMs: 25_000 }, NEVER);
+    ask("bigger");
+    const bigger = (await second).turn;
+    expect(bigger?.text).toBe("bigger");
+    turns.answer("agent_1", bigger?.id ?? "", { text: "Here.", isProblem: false });
+    await pass(61_000);
+    const third = turns.next("agent_1", { waitMs: 25_000 }, NEVER);
+    ask("in red");
+    expect((await third).turn?.text).toBe("Before: a mug\nin red");
+  });
+
+  it("come with what was said before for one that has hung up, because it may have been started again", async () => {
+    const turns = open();
+    const ask = (text: string): void => void turns.ask("agent_1", text, NEVER, undefined, "Before: a mug").catch(() => undefined);
+    const first = turns.next("agent_1", { waitMs: 25_000 }, NEVER);
+    ask("in blue");
+    turns.answer("agent_1", (await first).turn?.id ?? "", { text: "Here.", isProblem: false });
+    const stopped = new AbortController();
+    const second = turns.next("agent_1", { waitMs: 25_000 }, stopped.signal);
+    stopped.abort(new Error("gone"));
+    await expect(second).rejects.toThrow("gone");
+    await pass(30_000);
+    const third = turns.next("agent_1", { waitMs: 25_000 }, NEVER);
+    ask("bigger");
+    expect((await third).turn?.text).toBe("Before: a mug\nbigger");
+  });
+
+  it("come with what was said before each time that the same one has to be handed out", async () => {
+    const turns = open();
+    const first = turns.next("agent_1", { waitMs: 25_000, workingOn: null }, NEVER);
+    void turns.ask("agent_1", "in blue", NEVER, undefined, "Before: a mug").catch(() => undefined);
+    await first;
+    expect((await turns.next("agent_1", { waitMs: 25_000, workingOn: null }, NEVER)).turn?.text).toBe("Before: a mug\nin blue");
+  });
+
   it("come back with the reason when the agent cannot answer", async () => {
     const turns = open();
     const next = watch(turns.next("agent_1", { waitMs: 25_000 }, NEVER));
@@ -382,6 +428,30 @@ describe("an agent that can be woken", () => {
     turns.answer("agent_1", turn?.id ?? "", { text: "Here.", isProblem: false });
     await pass(0);
     expect([said.value, woken.mock.calls.length]).toEqual(["Here.", 1]);
+  });
+
+  it("hears what was said before with the first text after it was started, because it then remembers nothing", async () => {
+    const { turns } = sleeper();
+    void turns.ask("agent_1", "in blue", NEVER, undefined, "Before: a mug under $20").catch(() => undefined);
+    const { turn } = await turns.next("agent_1", { waitMs: 25_000 }, NEVER);
+    expect(turn?.text).toBe("Before: a mug under $20\nin blue");
+    turns.answer("agent_1", turn?.id ?? "", { text: "Here.", isProblem: false });
+    const waiting = turns.next("agent_1", { waitMs: 25_000 }, NEVER);
+    void turns.ask("agent_1", "bigger", NEVER, undefined, "Before: a mug under $20").catch(() => undefined);
+    expect((await waiting).turn?.text).toBe("bigger");
+  });
+
+  it("also hears it when the text that it was started for is over by the time it comes", async () => {
+    const { turns } = sleeper();
+    const over = new AbortController();
+    void turns.ask("agent_1", "a mug", over.signal).catch(() => undefined);
+    await pass(30_000);
+    over.abort(new Error("done"));
+    await pass(1_000);
+    const waiting = turns.next("agent_1", { waitMs: 25_000 }, NEVER);
+    await pass(5_000);
+    void turns.ask("agent_1", "in blue", NEVER, undefined, "Before: a mug").catch(() => undefined);
+    expect((await waiting).turn?.text).toBe("Before: a mug\nin blue");
   });
 
   it("is not woken while it listens, or when it comes back by itself a moment later", async () => {

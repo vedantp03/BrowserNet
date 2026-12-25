@@ -130,7 +130,7 @@ export async function openTextHelpers({ agents, file, home, limits, mode, comman
     const programId = AgentProgramIdSchema.safeParse(chosen).data;
     if (programId === undefined) {
       const agent = connected().find(({ id }) => id === chosen);
-      return agent === undefined ? null : { name: spokenName(agent.name), agentId: agent.id, answer: (text, signal, onWoken) => turns.ask(agent.id, text, signal, onWoken), ...(wakers.canWake(agent.id) && { answerMs: HELPER_TIMEOUT_MS + WAKE_MS }) };
+      return agent === undefined ? null : { name: spokenName(agent.name), agentId: agent.id, answer: (text, signal, onWoken, earlier) => turns.ask(agent.id, text, signal, onWoken, earlier), ...(wakers.canWake(agent.id) && { answerMs: HELPER_TIMEOUT_MS + WAKE_MS }) };
     }
     const [program, as] = [programOf(programId), state.programs[programId]];
     if (program === null || as === undefined || !isConnected(as.id)) return null;

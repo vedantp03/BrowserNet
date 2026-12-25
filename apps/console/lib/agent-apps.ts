@@ -43,7 +43,7 @@ export const WAKE_STEPS: Record<NonNullable<TextHelperOption["app"]>, SetupStep[
     { text: "Name it BrowserNet texts, and give it these instructions:", copy: TASK_INSTRUCTIONS },
     { text: "Under Trigger, choose API. Leave Repository empty. Under Advanced settings, then Connectors, keep BrowserNet and remove the others." },
     { text: "Choose Create. Claude shows a token this one time. Copy it, and put it in below." },
-    { text: "Open the menu next to the task’s name, choose Edit, and copy the Fire URL from the API trigger. Regenerate makes a new token there, should the first one be lost." },
+    { text: "On the task’s page, look under Triggers and choose the copy icon next to API. That copies the Fire URL, which ends in /fire. Should the token be lost, choose Edit there, and Regenerate makes a new one." },
     { text: "Put both in here:" },
   ],
   chatgpt: [

@@ -38,6 +38,8 @@ export interface PhoneSeat {
 export interface PhoneService {
   /** Whose texts these are. A cursor of one account means nothing in another. */
   account: string;
+  /** How much time there has to be between two texts to one phone, for the second one not to arrive first. */
+  gapMs: number;
   /** Rejects with what is wrong when the account cannot be used. */
   check(signal: AbortSignal): Promise<void>;
   /** Makes room for the owner, or finds the place that they have already. Rejects with what is wrong. */
@@ -165,6 +167,9 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
   /** Ends the wait before the next attempt to send. */
   let hurry: () => void = () => undefined;
   let sending: Promise<void> | null = null;
+  let lastSent: Promise<unknown> = Promise.resolve();
+  /** By a clock that nobody sets. Just before a restart, a text may have gone out as well. */
+  let sentAt: number | null = sent.recent.length > 0 ? performance.now() : null;
   const typing = new Set<Promise<void>>();
   /** Failures of texts that this does not know the ID of yet. The news can overtake the answer to the request. */
   const early = new Map<string, string>();
@@ -174,6 +179,22 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
   /** For what may still take a while when the connection ends. A text that was not dealt with by then comes again. */
   const stopped = new Promise<never>((_, reject) => closing.signal.addEventListener("abort", () => reject(closing.signal.reason), { once: true }));
   stopped.catch(() => undefined);
+
+  /** Sends one text after the other, whatever they are about, with some time in between. */
+  function sendApart(thread: Thread, text: string, key: string): Promise<{ id: string; at: number }> {
+    const result = lastSent.then(async () => {
+      const wait = sentAt === null ? 0 : sentAt + service.gapMs - performance.now();
+      if (wait > 0) await Promise.race([new Promise((resolve) => setTimeout(resolve, wait).unref()), stopped]);
+      // A sign of typing that came after the text would stay on the screen.
+      while (typing.size > 0) await Promise.all(typing);
+      closing.signal.throwIfAborted();
+      const answer = await service.send(thread, text, key, closing.signal);
+      sentAt = performance.now();
+      return answer;
+    });
+    lastSent = result.catch(() => undefined);
+    return result;
+  }
 
   function pause(attempt: number, error: unknown, onStart: (end: () => void) => void = () => undefined): Promise<void> {
     // The end of a connection can be the end of everything, and then nothing would cut the wait short.
@@ -228,11 +249,9 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
       const next = nextToSend();
       if (next === undefined) return;
       const { thread } = state;
-      // A sign of typing that came after the text would stay on the screen.
-      await Promise.all(typing);
       try {
         // The key stays the same when it is sent again, also after a restart.
-        const { id, at } = await service.send(thread, next.text, `browsernet-${next.id}-${thread.spaceId}`, closing.signal);
+        const { id, at } = await sendApart(thread, next.text, `browsernet-${next.id}-${thread.spaceId}`);
         sendProblem = null;
         sent.recent.push({ id: next.id, serviceId: id, at });
         sent.recent.splice(0, sent.recent.length - MAX_RECENT);
@@ -278,7 +297,7 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
 
   async function sendAside(text: string): Promise<string | null> {
     if (state.thread === null) return null;
-    return (await service.send(state.thread, text, `browsernet-${randomUUID()}`, closing.signal)).id;
+    return (await sendApart(state.thread, text, `browsernet-${randomUUID()}`)).id;
   }
 
   async function handle({ cursor, event }: PhoneItem): Promise<void> {
@@ -304,7 +323,11 @@ export async function openPhoneLine({ texts, service, owner, number, conversatio
         const { id, text, at } = event;
         const answer = text === null ? null : aside(text);
         if (answer !== null) {
-          await sendAside(answer).catch((error: unknown) => report("could not answer a text", error));
+          await sendAside(answer).catch((error: unknown) => {
+            // It comes again after the restart.
+            if (closing.signal.aborted) throw error;
+            report("could not answer a text", error);
+          });
           state.cursor = cursor;
           return save();
         }

@@ -69,7 +69,7 @@ const LEAST = new RegExp(`\\b${AT_LEAST}\\s+${MONEY}`, "i");
 /** "$70 or less", and also a price on its own, which is what somebody wants to spend. */
 const PLAIN = new RegExp(`(?:\\b(?:for|around|about)\\s+)?${MONEY}(?:\\s*(?:max|or less|or under|tops|budget))?`, "i");
 
-const POLITE = /^(?:(?:(?:one|a) (?:last|more|other) thing(?=\s*(?:[,.:;!-]|(?:can|could|please|find|get|show|search|look|buy|i need|i want|i'm looking)\b))|last thing(?=\s*[,.:;!-])|also|actually|(?:ok|okay|and|so|then|now|next|sorry|thanks|thank you|great|cool|nice)(?=\s*,)|hi(?!\s+vis\b)|hey(?!\s+dude\b)|hello(?!\s+kitty\b)|please|can you|could you|can i get|do you have|have you got|what about|how about|is there|find me|find|get me|buy me|buy|search for|search|look for|i am|i'm|looking for|i want|i need|i'd like|show me)(?:[\s,]*[.:;!-]+\s+|[\s,]+|$))+/i;
+const POLITE = /^(?:(?:(?:one|a) (?:last|more|other) thing(?=\s*(?:[,.:;!-]|(?:can|could|please|find|get|show|search|look|buy|i need|i want|i'm looking)\b))|last thing(?=\s*[,.:;!-])|also|actually|(?:ok|okay|and|so|then|now|next|sorry|thanks|thank you|great|cool|nice)(?=\s*,)|hi(?!\s+vis\b)|hey(?!\s+dude\b)|hello(?!\s+kitty\b)|please|can you|could you|can i get|do you have|have you got|what about|how about|is there|find me|find|get me|buy me|buy|search for|search|look for|try again(?=\s*(?:$|[,.:;!-]|(?:i|i'm|find|get|show|search|look|please|but|and|with)\b))|instead(?=[\s,]+(?:i|find|get|show)\b)|i am|i'm|looking for|i (?:(?:just|only|really) )?(?:want|need) to (?:buy|order|get|find)(?=\s+(?:a|an|some|the|my|new)\b)|i (?:want|wanted|need|needed)|i (?:just|only|really) (?:want|wanted|need|needed)(?!\s+to\b)|i'd like|show me)(?:[\s,]*[.:;!-]+\s+|[\s,]+|$))+/i;
 
 /** Big stores that have their own checkout and are not on Shop. */
 const ELSEWHERE = new Map([
@@ -135,12 +135,19 @@ export const isImpatient = (text: string): boolean => IMPATIENT.test(plainOf(tex
 
 const setOf = (words: string): ReadonlySet<string> => new Set(words.split(" "));
 /** Words that say nothing about what is wanted. */
-const FILLER = setOf("a an the any some something anything one ones buy this that it its it's that's thats these those is are there here got have has do does you your can could will would i i'm i'd me my we find get show give see look want need like prefer please pls and or but just maybe hmm um well oh so way far too very bit little lot much for of to at on with be no nah nope thing item option options same kind bit still also hey hi hello");
+const FILLER = setOf("a an the any some something anything one ones buy this that it its it's that's thats these those is are there here got have has do does you your can could will would i i'm i'd me my we find get show give see look want need like prefer please pls and or but just only maybe hmm um well oh so way far too very bit little lot much for of to at on with be no nah nope thing item option options same kind bit still also hey hi hello");
 const LESS = setOf("cheaper cheap cheapest cheaply affordable inexpensive pricey expensive less lower budget price prices priced cost costs money");
 const OTHER = setOf("else different other others another next more similar alternative alternatives not don't dont");
 const VAGUE = setOf("better nicer good bad best quality sure know idea think why what how when who really actually worth love hate cute ugly nice cool ok okay thanks thank interesting wait later yet now yes yeah");
 const COLORS = setOf("black white gray grey silver gold red blue navy green teal yellow orange purple pink brown beige tan cream ivory maroon turquoise clear");
 const TRAITS = new Set([...COLORS, ...setOf("small smaller medium large larger big bigger tiny huge long longer short shorter tall taller wide wider narrow slim slimmer thin thinner thick thicker light lighter dark darker heavy heavier soft softer quiet quieter loud louder warm warmer simple simpler plain fancy fancier xs s m l xl xxl size new used wooden metal glass leather plastic cotton wool ceramic steel wireless wired")]);
+
+/** These also name something to look for: "wool", "a light", "orange". */
+const THINGS = setOf("wooden metal glass leather plastic cotton wool ceramic steel gold silver light lighter cream orange short wired");
+/** What belongs to a purchase or points at what was said before. After "I want", none of it is something to look for. */
+const ABOUT_PURCHASE = setOf(
+  "receipt receipts invoice warranty guarantee refund return returns discount coupon deal sale promo total tax taxes fee fees shipping delivery postage express free fast faster quick quickly soon sooner address date day days week weeks month months ago time today tomorrow tonight yesterday detail details info information description specs photo photos picture pictures pic pics image images video link links code codes review reviews rating ratings store stores shop shops seller sellers site website brand brands company color colors colour colours size sizes style styles model models type types quantity amount number person human someone agent help answer reply text message question surprise surprises gift wrapped wrapping packaging first second third last previous earlier before price prices priced cost costs money budget showed shown sent offered picked found yes no pay payment minute minutes moment sec secs second seconds hour hours break hand favor look list summary explanation comparison choice choices option options dimensions measurements monday tuesday wednesday thursday friday saturday sunday",
+);
 
 const ABOUT_IT = /^(?:(?:whats?|why|hows?|when|where|who|which|whose|is|are|does|do|did|will|would|should|has|was)\b|(?:can|could) (?:it|this|that|they|i)\b)/;
 /** "is it wireless?" asks about the shown item, where "is there a wireless one?" wants another. */
@@ -148,8 +155,8 @@ const POINTS_AT_IT = /^(?:(?:(?:and|but|so) )?(?:is|are) (?:it|this|that|they|th
 /** "does it come in black?", "how big is it?" */
 const ASKS_ABOUT_IT = /^(?:(?:how|when|where|why|what|who)\b.*\b)?(?:is|are|was|were|does|do|did|will|would|can|could|has|have) (?:it|this|that|they|these|those)\b/;
 /** "in blue", "with a lid", "but without a handle". What comes before it only points at the shown item. */
-const ADDITION = /^(?:(?:but|and|or|the|same|one|ones|it|this|that|something|anything|maybe|just|make|get)\s+)*((in|with|without|made of|made from|for|from|by)\s+.+)$/;
-const ONE_OF_THEM = /^(?:(?:a|an|the|some|maybe|but|just|any)\s+)*(.+?)\s+(?:ones?|version)$/;
+const ADDITION = /^(?:(?:but|and|or|the|same|one|ones|it|this|that|something|anything|maybe|just|only|make|get)\s+)*((in|with|without|made of|made from|for|from|by)\s+.+)$/;
+const ONE_OF_THEM = /^(?:(?:a|an|the|some|maybe|but|just|only|any)\s+)*(.+?)\s+(?:ones?|version)$/;
 
 const wordsOf = (text: string): string[] => text.split(/[^\p{L}\p{N}'-]+/u).filter(Boolean);
 
@@ -199,9 +206,14 @@ function readFollowUp(plain: string, asked: boolean, query: string): Reading | n
   if (says("else") && only(OTHER, new Set(["what", "what's"]))) return { kind: "no" };
   const isQuestion = asked && ABOUT_IT.test(plain);
   if (only(LESS, OTHER, VAGUE)) return { kind: isQuestion ? "question" : "unclear" };
-  if (!asked && query === "") return null;
-
   const direct = plain.replace(POLITE, "").replace(/[\s.,;!?]+$/, "");
+  if (!asked && query === "") {
+    // "Only beige ones" goes on with something that is not known here, and a store would find anything beige for it.
+    const which = /\bones?$/.test(direct) ? ONE_OF_THEM.exec(direct)?.[1] : undefined;
+    const words = wordsOf(which ?? direct.replace(/^(?:(?:it|one|something|anything) )?in (?=\S+$)/, "")).filter((word) => !FILLER.has(word));
+    const isTrait = words.length > 0 && words.every((word) => TRAITS.has(word)) && (which !== undefined || !words.some((word) => THINGS.has(word)));
+    return isTrait ? { kind: "refine", words: words.join(" "), place: "before" } : null;
+  }
   const [, addition, link] = ADDITION.exec(direct) ?? [];
   if (addition !== undefined) {
     const added = wordsOf(addition).slice(1);
@@ -255,6 +267,75 @@ function readSearch(text: string, currency: string, asked: boolean, about: strin
   // "something cheaper" names nothing that could be looked for, and a store would take it for a part of a name.
   if (wordsOf(query.toLowerCase()).every((word) => FILLER.has(word) || LESS.has(word))) return { kind: "empty" };
   return { kind: "search", search: { query, ...prices } };
+}
+
+const UNWANTED = String.raw`^(?:(?:no|nope|sorry|ok|okay|actually|well|but|oh|hey|please)[\s,.!]+)*(?:i\s+)?(?:(?:really|just|actually)\s+)?(?:do not|don't|dont|did not|didn't|didnt)\s+(?:really\s+)?(want|need|like|ask for)\s+`;
+const NOT_WANTED = new RegExp(UNWANTED, "i");
+/**
+ * "I don't want shoes, I wanted a beige mug": what they turn down, what leads over to the wish, and what they want.
+ * With "to" in the first part it is a wish of its own: "I don't want to wait, I want it by Friday".
+ */
+const REFUSAL = new RegExp(
+  UNWANTED +
+    String.raw`((?:(?!\bto\b)[^.;!?]){1,80}?)([\s,.;!?-]+(?:(?:but|and|so|instead|rather|please|(?:can|could|would) you)[\s,]+)*` +
+    String.raw`(?:i(?:'d| would)?\s+(?:(?:just|only|really|actually)\s+)?(?:want|wanted|need|needed|like|prefer|asked for|meant|said|(?:am|was) looking for)(?:\s+to\s+(?:buy|order|get|find))?|(?:i'?m )?looking for|(?:find|get|show)(?: me)?|(?:search|look) for))\s+(\S.*)$`,
+  "i",
+);
+/** Nothing but the shown item: "that", "this one anymore". */
+const ONLY_IT = /^(?:any of )?(?:it|this|that|these|those|them)(?: ones?| item| thing)?(?: any ?more| now| at all| though)?$/i;
+/** "I want to pay now", "I want you to order it" and "show me how it works" ask for something to be done or said. */
+const NO_THING = /^(?:to|you|your|where|how|what|when|why|which|who|if|whether)\b/i;
+const POINTS_AT_ONE = /^(?:the|my|your|it|this|that|them|these|those)\b/i;
+
+/** The parts of such a text. Null for all others, and for "I don't need the mug I wanted earlier", which names no wish. */
+function refusalIn(text: string): { verb: string; refused: string; lead: string; wanted: string } | null {
+  const [, verb, refused, lead, wanted] = REFUSAL.exec(text.replaceAll("’", "'").replace(/\s+/g, " ").trim()) ?? [];
+  if (verb === undefined || refused === undefined || lead === undefined || wanted === undefined) return null;
+  return /^\s*(?:[,.;!?-]|(?:but|and|so|instead|rather)\b)/i.test(lead) || ONLY_IT.test(refused) || !POINTS_AT_ONE.test(refused) ? { verb, refused, lead, wanted } : null;
+}
+
+/** These name nothing and describe nothing. */
+const SMALL = setOf("in by from as if than then into out off up over under between not one two three four five");
+const withoutPrice = (plain: string): string => [BETWEEN, MOST, LEAST, PLAIN].reduce((rest, pattern) => rest.replace(pattern, " "), plain);
+/** The words that say what is wanted, without its price. With `isThing`, only those that name it, and not how it should be. */
+const wishWords = (text: string, isThing: boolean): string[] =>
+  wordsOf(withoutPrice(plainOf(text))).filter((word) => !/^\d+$/.test(word) && ![FILLER, SMALL, VAGUE, ABOUT_PURCHASE, ...(isThing ? [TRAITS, LESS, OTHER] : [])].some((set) => set.has(word)));
+
+/** What somebody wants in place of what they turn down. Null for any other text, and empty when they name nothing that could be looked for. */
+function wishInstead(text: string, query = ""): string | null {
+  const wanted = refusalIn(text)?.wanted;
+  if (wanted === undefined) return null;
+  if (NO_THING.test(wanted)) return "";
+  const known = new Set(wordsOf(query.toLowerCase()));
+  // "I want it in blue" says more about the same, and "I want it by Friday" does not.
+  const isIt = /^(?:it|this|that|them|these|those)\b/i.test(wanted);
+  return wishWords(wanted, false).some((word) => !known.has(word) && (!isIt || TRAITS.has(word) || LESS.has(word))) ? wanted : "";
+}
+
+const isSameWord = (a: string, b: string): boolean => a === b || `${a}s` === b || a === `${b}s` || `${a}es` === b || a === `${b}es`;
+/** What they want comes with the shown item or on top of it, or is the same in another form. */
+const NOT_INSTEAD = /\b(?:too|also|as well|with (?:it|this|that|them|these|those)|ones?|version|kind)\b/;
+
+/**
+ * Whether a text turns down the shown item and names something else that they want in its place. It counts as a no only
+ * where both are plain: a wrong one takes away what the owner may still want, and their agent understands the rest.
+ */
+export function isRejection(text: string, title: string, query = ""): boolean {
+  const refusal = refusalIn(text);
+  if (refusal === null) return false;
+  const [refused, wanted] = [plainOf(refusal.refused), plainOf(refusal.wanted)];
+  const isIn = (names: string, word: string): boolean => wordsOf(names.toLowerCase()).some((name) => isSameWord(name, word));
+  const things = wishWords(wanted, true);
+  if (things.length === 0 || NO_THING.test(wanted) || POINTS_AT_ONE.test(wanted) || NOT_INSTEAD.test(wanted) || things.some((word) => isIn(`${title} ${query}`, word))) return false;
+  if (wordsOf(withoutPrice(`${refused} ${wanted}`)).some((word) => ABOUT_PURCHASE.has(word))) return false;
+  const unwanted = wishWords(refused, true);
+  if (unwanted.length > 0 && unwanted.every((word) => isIn(title, word))) return true;
+  // "I don't want Monday, I said Friday" corrects something else. "A mug" can only be a thing to buy.
+  if (!/^(?:a|an|some)\s/.test(wanted)) return false;
+  // "I don't need that" may be about what their agent has just suggested on top.
+  if (ONLY_IT.test(refused)) return refusal.verb.toLowerCase() !== "need";
+  // "I don't want shoes, I wanted a mug" corrects what was shown. "I don't need batteries, I need a charger" may not.
+  return unwanted.length > 0 && unwanted.length <= 3 && !POINTS_AT_ONE.test(refused) && /\b(?:wanted|needed|asked|meant|said|was|instead)\b/i.test(refusal.lead);
 }
 
 const ANSWERS = setOf([...WORDS.yes, ...WORDS.no.filter((word) => !NOT_ONLY_NO.has(word)), ...WORDS.thanks, "sure please do"].join(" "));
@@ -314,7 +395,7 @@ const ABOUT_ACCOUNT = /\b(?:shop|links?|connect(?:s|ed|ing|ion)?|reconnect|allow
 /** These describe things to buy as well, so they only count in a question. */
 const MAYBE_ABOUT_ACCOUNT = /\b(?:codes?|safe|secure|trust|privacy|private|address(?:es)?)\b/;
 const HAS_PRICE = new RegExp(MONEY, "i");
-const WANTS = /^(?:(?:ok|okay|no|hey|hi|hello|actually|also|and|now|then|please|can you|could you) )*(?:(?:find|get|buy|show)(?: me)?|(?:search|look) for|(?:i'm |im |i am )?looking for|i(?:'d like| would like| want| need)|do you have|(?:what|how) about) (?:a|an|some) (?!(?:new )?(?:link|code|help|time|minute|moment|sec|second|break|hand|password|person|human)\b)\p{L}/u;
+const WANTS = /^(?:(?:ok|okay|no|hey|hi|hello|actually|also|and|now|then|please|can you|could you) )*(?:(?:find|get|buy|show)(?: me)?|(?:search|look) for|(?:i'm |im |i am )?looking for|i(?:'d like| would like| want(?:ed)?| need(?:ed)?)|do you have|(?:what|how) about) (?:a|an|some) (?!(?:new )?(?:link|code|help|time|minute|moment|sec|second|break|hand|password|person|human)\b)\p{L}/u;
 const ABOUT_SEARCH = /^(?:(?:what|how) about|do you have)\b/;
 
 const SHOP_WORDS = new Map<string, "ready" | "drop" | "later">([
@@ -357,6 +438,8 @@ export function namedIn(text: string, names: readonly string[]): number[] {
 
 /** Whether a text can only be a wish for something new. Fixed rules would take any small talk for one. */
 export function isClearlySearch(text: string): boolean {
+  const instead = wishInstead(text);
+  if (instead !== null) return HAS_PRICE.test(instead) || wishWords(instead, true).length > 0;
   const plain = plainOf(text);
   if (ABOUT_IT.test(plain) && !ABOUT_SEARCH.test(plain)) return false;
   return HAS_PRICE.test(plain) || /\S\s+instead\b/.test(plain) || WANTS.test(plain);
@@ -410,8 +493,12 @@ export function readText(text: string, { asked, currency, query = "" }: { asked:
   const slip = asked || isSlipOfNo(text) ? readSlip(plain) : null;
   if (slip !== null) return slip;
   if (asked && /^(?:yes|yep|yeah|yup|ok|okay|sure|y)\b/.test(plain)) return { kind: "unclear" };
-  const { rest, store } = withoutStore(unquoted);
+  const instead = wishInstead(unquoted, query);
+  if (instead === "") return { kind: asked ? "unclear" : "empty" };
+  const { rest, store } = withoutStore(instead ?? unquoted);
   const reading = readWish(rest, { asked, currency, query });
+  // "I don't want black" names nothing to look for, and what is on offer stays for as long as nobody is sure.
+  if (asked && instead === null && reading.kind === "search" && NOT_WANTED.test(plain) && ![DROP_IT, DROP_THE].some((drops) => drops.test(withoutMarks(plain)))) return { kind: "unclear" };
   if (store === undefined) return reading;
   return reading.kind === "search" || reading.kind === "price" || reading.kind === "refine" || reading.kind === "cheaper" ? { ...reading, elsewhere: store } : { kind: "elsewhere", store };
 }

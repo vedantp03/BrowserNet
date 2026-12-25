@@ -381,8 +381,16 @@ The owner's own agent answers when they have chosen one on the Texts page, and f
   It is only dropped when the agent has requested something else, and so is an item that BrowserNet is still getting a price for.
 - A text that waited for an agent that did not come is worth nothing once the item that it was about is decided, unless it is clearly a new search.
   Otherwise the fixed rules would search for "is it loud".
-- A slip such as "npo" that waited is a NO to an item that is still on offer, unless the owner has said YES since.
+- A slip such as "npo" is a NO to the item that is on offer, whoever picked it, because a NO buys nothing.
+  One that has waited for the agent is none any more once the owner has said YES.
   "Another one" is only a NO to what the fixed rules have offered, because about an item of its own only the agent knows what is meant.
+- "I don't want shoes, I wanted a mug" turns the shown item down at once, and the agent gets the text to look for the mug.
+  It only does when the owner has had the question, and when both parts are plain: what they turn down is the shown item, and what they want is something else.
+  In all other cases the item stays on offer and the agent decides, because a wrong NO takes away what the owner may still want.
+- With nothing open, "only beige ones" names nothing to look for, so the fixed rules ask what is meant instead of searching for it.
+- An agent that has just been started remembers nothing of the conversation, and would forget a price limit.
+  So BrowserNet keeps what each agent was given and has answered, and puts the last six hours of it in front of the first text after it was woken, hung up or was gone for more than a minute.
+  Texts that BrowserNet dealt with alone are not in it, and neither is what BrowserNet said, because those hold codes, links and the owner's address.
 
 There are three ways to get a text to an agent.
 
@@ -633,6 +641,7 @@ No agent runs on the server, so BrowserNet starts none there, and an agent that 
 
 ### One connection for all phones
 
+Photon passes texts to a phone side by side, so there are two seconds between two texts to the same person, sign-in codes included, or the second one could arrive first.
 Photon sends the texts of the whole project through one stream with one cursor.
 `openPhoneHub` hands each text to the line of the phone that it came from, and texts from phones without an account to the sign-in.
 The cursor only moves past a text once whoever got it has dealt with it, so a crash loses none.

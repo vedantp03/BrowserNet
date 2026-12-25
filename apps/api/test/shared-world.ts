@@ -50,7 +50,7 @@ export async function openWorld({ database: given, ...options }: Partial<SharedO
     shared = await startShared({
       key,
       database,
-      photon: { projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url },
+      photon: { projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url, gapMs: 0 },
       port: 0,
       playMoney: true,
       shop: { url: shop.url, authUrl: shop.url, sitesSince: LONG_AGO },

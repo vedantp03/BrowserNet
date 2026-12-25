@@ -84,7 +84,7 @@ describe("an agent on somebody's own computer", () => {
     await until(() => expect(program.output().match(/Answered\./g)).toHaveLength(2));
     expect(connection.lost).toBe(2);
     expect(program.output()).not.toContain("too late");
-    expect(texts().slice(before)).toEqual(["Claude Code: A blue one.", "Claude Code: A blue one."]);
+    await until(() => expect(texts().slice(before)).toEqual(["Claude Code: A blue one.", "Claude Code: A blue one."]));
     expect(await programs.starts("claude-code")).toHaveLength(2);
   });
 

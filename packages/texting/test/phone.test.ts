@@ -1,6 +1,6 @@
-import { Secret } from "@browsernet/contracts";
+import { Secret, type TextConversation } from "@browsernet/contracts";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { createPhotonService, hintAt, openPhoneLine, type PhoneLine, readOwner, type TextHelper } from "../src/index.ts";
+import { createPhotonService, hintAt, newLineState, openPhoneLine, type PhoneItem, type PhoneLine, readOwner, type TextHelper } from "../src/index.ts";
 import { LINE_NUMBER, OWNER_NUMBER, PHOTON_KEY, PROJECT, startFakePhoton } from "./fake-photon.ts";
 import { open as openTexts, World } from "./world.ts";
 
@@ -21,7 +21,7 @@ async function open({ world = new World(), helper, memory = { value: null }, pho
   const connect = async (conversation = "live"): Promise<void> => {
     line = await openPhoneLine({
       texts: talk.shopper(),
-      service: createPhotonService({ projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url }),
+      service: createPhotonService({ projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url, gapMs: 0 }),
       owner: OWNER_NUMBER,
       number: LINE_NUMBER,
       conversation,
@@ -302,11 +302,127 @@ describe("the owner's phone", () => {
   });
 });
 
+/** The service passes texts on side by side, so one that follows at once can arrive first. */
+describe("the order in which texts arrive", () => {
+  /** A line whose conversation says what the test says, on a clock that the test moves. */
+  async function bare() {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const startsAt = performance.now();
+    const log: [seconds: number, what: string][] = [];
+    const note = (what: string): unknown => log.push([Math.round((performance.now() - startsAt) / 1_000), what]);
+    const messages: TextConversation["messages"] = [];
+    const listeners = new Set<() => void>();
+    let saved = newLineState("account", 1, { spaceId: "space", senderId: "agent" });
+    let handle: (item: PhoneItem) => Promise<void> = async () => undefined;
+    let typed: Promise<void> = Promise.resolve();
+    const connect = () =>
+      openPhoneLine({
+        texts: { conversation: () => ({ messages, working: true, answeredBy: null, phone: null }), take: async () => undefined, onChange: (listener) => (listeners.add(listener), () => void listeners.delete(listener)) },
+        service: {
+          account: "account",
+          gapMs: 2_000,
+          check: async () => undefined,
+          seat: async () => ({ id: null, number: null }),
+          release: async () => undefined,
+          listen: (_, take, signal) => ((handle = take), new Promise((_resolve, reject) => signal.addEventListener("abort", () => reject(signal.reason)))),
+          send: async (_, text) => (note(text), { id: `sent-${log.length}`, at: Date.now() }),
+          showTyping: async () => (await typed, void note("typing")),
+        },
+        owner: OWNER_NUMBER,
+        number: null,
+        conversation: "live",
+        aside: (text) => (text === "CODE" ? "Your code is 1234." : null),
+        store: { load: async () => structuredClone(saved), save: async (value) => void (saved = structuredClone(value)) },
+      });
+    const say = (text: string): void => {
+      messages.push({ id: text, at: new Date(Date.now() + messages.length).toISOString(), from: "browsernet", text });
+      for (const listener of listeners) listener();
+    };
+    const receive = (text: string): Promise<void> => handle({ cursor: 2, event: { kind: "text", id: text, from: OWNER_NUMBER, isForgeable: false, thread: { spaceId: "space", senderId: "agent" }, text, at: Date.now() } });
+    /** Signs of typing take until the returned function is called. */
+    const holdTyping = (): (() => void) => {
+      let end = (): void => undefined;
+      typed = new Promise((resolve) => (end = resolve));
+      return end;
+    };
+    let line = await connect();
+    onTestFinished(() => line.close());
+    const restart = async (): Promise<void> => {
+      await line.close();
+      line = await connect();
+    };
+    const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    return { log, say, receive, holdTyping, restart, pass, line: () => line, saved: () => saved };
+  }
+
+  it("is the order in which they were sent, because some time passes in between, whatever they are about", async () => {
+    const { log, say, pass, line } = await bare();
+    say("one");
+    say("two");
+    void line().sendAside("Your code is 1234.");
+    say("three");
+    await pass(10_000);
+    say("four");
+    await pass(0);
+    expect(log).toEqual([[0, "one"], [2, "Your code is 1234."], [4, "two"], [6, "three"], [10, "four"]]);
+  });
+
+  it("holds after a restart as well", async () => {
+    const { log, say, pass, restart } = await bare();
+    say("one");
+    await pass(0);
+    await restart();
+    say("two");
+    await pass(3_000);
+    expect(log).toEqual([[0, "one"], [2, "two"]]);
+  });
+
+  it("puts a sign of typing before the text that ends it, even one that was asked for while the text waited", async () => {
+    const { log, say, receive, holdTyping, pass } = await bare();
+    say("one");
+    say("two");
+    await pass(1_000);
+    const arrives = holdTyping();
+    await receive("and quiet");
+    await pass(4_000);
+    expect(log).toEqual([[0, "one"]]);
+    arrives();
+    await pass(0);
+    expect(log).toEqual([[0, "one"], [5, "typing"], [5, "two"]]);
+  });
+
+  it("does not lose the answer to a text when the connection ends while that answer waits", async () => {
+    const { log, say, receive, restart, pass, saved } = await bare();
+    say("one");
+    await pass(0);
+    const isLost = expect(receive("CODE")).rejects.toThrow();
+    await pass(1_000);
+    await restart();
+    await isLost;
+    expect(saved()).toMatchObject({ cursor: 1 });
+    void receive("CODE");
+    await pass(3_000);
+    expect(log.map(([, what]) => what)).toEqual(["one", "Your code is 1234."]);
+    expect(saved()).toMatchObject({ cursor: 2 });
+  });
+
+  it("does not hold up the end of the connection", async () => {
+    const { log, say, pass, line } = await bare();
+    say("one");
+    say("two");
+    await pass(0);
+    await line().close();
+    await pass(10_000);
+    expect(log).toEqual([[0, "one"]]);
+  });
+});
+
 describe("a place at Photon", () => {
   async function openService() {
     const photon = await startFakePhoton();
     onTestFinished(() => photon.close());
-    const service = createPhotonService({ projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url });
+    const service = createPhotonService({ projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url, gapMs: 0 });
     return { photon, service, signal: AbortSignal.timeout(10_000) };
   }
 

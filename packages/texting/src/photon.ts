@@ -10,12 +10,15 @@ export interface PhotonOptions {
   projectId: string;
   /** Needs the permissions project:read, project:write, platforms:read and platforms:write. */
   apiKey: Secret;
-  /** Only tests change it. */
+  /** Only tests change these. */
   baseUrl?: string;
+  gapMs?: number;
 }
 
 const REQUEST_TIMEOUT_MS = 20_000;
 const TYPING_TIMEOUT_MS = 5_000;
+/** Photon passes texts on side by side, so one that follows at once can arrive first. */
+const GAP_MS = 2_000;
 
 const PartSchema = z.looseObject({ type: z.string(), format: z.string().optional(), text: z.string().optional() });
 
@@ -111,7 +114,7 @@ function explain(error: unknown): unknown {
 }
 
 /** Texts in Apple's Messages app, through Photon. They can read every text that goes through them. */
-export function createPhotonService({ projectId, apiKey, baseUrl }: PhotonOptions): PhoneService {
+export function createPhotonService({ projectId, apiKey, baseUrl, gapMs = GAP_MS }: PhotonOptions): PhoneService {
   const photon = new Photon({ headers: () => ({ Authorization: `Bearer ${apiKey.reveal()}` }), telemetry: false, timeoutMs: REQUEST_TIMEOUT_MS, ...(baseUrl !== undefined && { baseUrl }) });
   const path = { projectId };
 
@@ -139,6 +142,7 @@ export function createPhotonService({ projectId, apiKey, baseUrl }: PhotonOption
 
   return {
     account: projectId,
+    gapMs,
     check,
     async seat(owner, signal) {
       try {
