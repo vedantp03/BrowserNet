@@ -23,7 +23,7 @@ export const PRODUCT: Product = {
   description: "Warm.",
   rating: { value: 4.5, scale: 5, count: 12 },
   choices: [{ name: "Size", values: [{ label: "M", available: true }, { label: "L", available: false }] }],
-  offers: [{ merchantId: "socks.myshopify.com", merchantName: "Socks", sku: "gid://shopify/ProductVariant/1", options: [{ name: "Size", label: "M" }], price: 999, currency: "USD", available: true, condition: "new", url: "https://socks.example/p", imageUrl: null }],
+  offers: [{ merchantId: "socks.myshopify.com", merchantName: "Socks", sku: "gid://shopify/ProductVariant/1", options: [{ name: "Size", label: "M" }], price: 999, currency: "USD", available: true, condition: "new", url: "https://socks.example/p", imageUrl: null, store: null }],
 };
 
 export const ORDER = { id: "ord_1", permalinkUrl: "http://localhost:4300/orders/ord_1", status: "placed", total: 5036, currency: "USD", refunded: 0 } as const;
@@ -38,6 +38,7 @@ export function purchase(overrides: Partial<Purchase> = {}): Purchase {
     merchantName: "Sandbox Store",
     hold: null,
     listing: null,
+    store: null,
     quote: QUOTE,
     payer: "browsernet",
     quoteHash: "c".repeat(64),

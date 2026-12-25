@@ -21,7 +21,7 @@ afterEach(async () => {
   await rm(home, { recursive: true, force: true });
 });
 
-const CLAUDE = { id: "claude-code", name: "Claude Code", kind: "program", problem: null, isListening: true };
+const CLAUDE = { id: "claude-code", name: "Claude Code", kind: "program", problem: null, isListening: true, canBeWoken: false, app: null, trouble: null };
 const CODEX = { ...CLAUDE, id: "codex", name: "Codex" };
 
 async function openIt({ file = createSecretMemory(), agentsFile = createSecretMemory(), ...options }: Partial<TextHelperOptions> & { agentsFile?: TextHelperOptions["file"] } = {}) {
@@ -107,8 +107,8 @@ describe("who answers", () => {
     expect(await helpers.list()).toEqual({
       chosen: listening.id,
       available: [
-        { id: listening.id, name: "Hermes, by text", kind: "agent", problem: null, isListening: true },
-        { id: quiet.id, name: "Quiet", kind: "agent", problem: null, isListening: false },
+        { id: listening.id, name: "Hermes, by text", kind: "agent", problem: null, isListening: true, canBeWoken: false, app: null, trouble: null },
+        { id: quiet.id, name: "Quiet", kind: "agent", problem: null, isListening: false, canBeWoken: false, app: null, trouble: null },
       ],
     });
     expect(helpers.current()).toMatchObject({ name: "Hermes", agentId: listening.id });
@@ -116,14 +116,14 @@ describe("who answers", () => {
     const { turn } = await next;
     expect(turn).toMatchObject({ text: "a mug", instructions: expect.stringContaining("personal shopper") });
     // The other one can neither listen nor answer.
-    expect(await helpers.turns.next(quiet.id, { waitMs: 0 }, NEVER)).toEqual({ isChosen: false, turn: null, isOver: false });
+    expect(await helpers.turns.next(quiet.id, { waitMs: 0 }, NEVER)).toEqual({ isChosen: false, turn: null, isOver: false, isTaken: false });
     expect(helpers.turns.answer(quiet.id, turn?.id ?? "", { text: "Buy mine.", isProblem: false })).toBe(false);
     expect(helpers.turns.answer(listening.id, turn?.id ?? "", { text: "Here.", isProblem: false })).toBe(true);
     expect(await said).toBe("Here.");
 
     await agents.disconnect(listening.id);
     expect(helpers.current()).toBeNull();
-    expect(await helpers.turns.next(listening.id, { waitMs: 0 }, NEVER)).toEqual({ isChosen: false, turn: null, isOver: false });
+    expect(await helpers.turns.next(listening.id, { waitMs: 0 }, NEVER)).toEqual({ isChosen: false, turn: null, isOver: false, isTaken: false });
   });
 
   it("is BrowserNet for good after a disconnect, and not whoever connects as that agent later", async () => {
@@ -167,5 +167,77 @@ describe("who answers", () => {
     isFull = false;
     await helpers.choose(two.id);
     expect(helpers.current()?.agentId).toBe(two.id);
+  });
+});
+
+describe("an agent in a chat app", () => {
+  const TASK = { address: "https://api.anthropic.com/v1/claude_code/routines/trig_01AbC/fire", token: `sk-ant-oat01-${"x".repeat(40)}` };
+  const signIn = async (agents: Awaited<ReturnType<typeof openIt>>["agents"], returnsTo: string, local = false) => (await agents.signIn({ id: `app of ${returnsTo}`, appName: "Claude", redirectUris: [] }, { name: "Claude" }, { origin: { returnsTo, local }, at: now, wantsTexts: false }))?.agentId ?? "";
+
+  it("is shown with the app that it is in, and only when the address says so", async () => {
+    const { helpers, agents } = await openIt({ home: null });
+    const ids = { claude: await signIn(agents, "claude.ai"), chatgpt: await signIn(agents, "chatgpt.com"), other: await signIn(agents, "claude.ai.evil.example"), local: await signIn(agents, "claude.ai", true) };
+    const { available } = await helpers.list();
+    expect(Object.fromEntries(Object.entries(ids).map(([name, id]) => [name, available.find((option) => option.id === id)?.app]))).toEqual({ claude: "claude", chatgpt: "chatgpt", other: null, local: null });
+  });
+
+  it("is woken by its task from then on, also after a restart, and the task is forgotten with it", async () => {
+    const send = vi.fn(async () => new Response("{}"));
+    const onAwake = vi.fn();
+    const files = { file: createSecretMemory(), agentsFile: createSecretMemory() };
+    const { helpers, agents } = await openIt({ ...files, home: null, reach: { send }, onAwake });
+    const id = await signIn(agents, "claude.ai");
+    await helpers.welcome(id);
+    expect([helpers.isReady(id), helpers.current()?.answerMs]).toEqual([false, undefined]);
+    expect(await helpers.wakeByTask("agt_gone", TASK)).toMatchObject({ problem: expect.stringContaining("not connected any more") });
+    expect(await helpers.wakeByTask(id, TASK)).toEqual({ problem: null });
+    await helpers.wakeByTask(id, TASK);
+    // The owner hears of it once.
+    expect(onAwake).toHaveBeenCalledExactlyOnceWith(id);
+
+    const again = await openIt({ ...files, home: null, reach: { send } });
+    expect([again.helpers.isReady(id), again.helpers.current()?.answerMs]).toEqual([true, 390_000]);
+    expect((await again.helpers.list()).available).toEqual([{ id, name: "Claude", kind: "agent", problem: null, isListening: false, canBeWoken: true, app: "claude", trouble: null }]);
+    // Nobody ever gets to see the token again.
+    expect(JSON.stringify(await again.helpers.list())).not.toContain("sk-ant");
+    await again.agents.disconnect(id);
+    await again.helpers.forget(id);
+    expect(await files.file.load()).toMatchObject({ chosen: null, wakers: {} });
+  });
+
+  const EVENTS = { url: "https://agents.example/hook", secret: `whsec_${"A".repeat(43)}=` };
+  const post = async (_: string, { body }: { body: string }) => ({ status: 200, body: JSON.stringify({ challenge: (JSON.parse(body) as { challenge: string }).challenge }) });
+
+  it("cannot have its owner texted by ending and beginning to watch again and again", async () => {
+    const onAwake = vi.fn();
+    const { helpers, agents } = await openIt({ home: null, reach: { post }, onAwake });
+    const id = await signIn(agents, "chatgpt.com");
+    await helpers.welcome(id);
+    for (let i = 0; i < 5; i += 1) {
+      expect(await helpers.events.subscribe(id, EVENTS)).toHaveProperty("id");
+      await helpers.events.unsubscribe(id, EVENTS.url);
+    }
+    await helpers.choose(id);
+    await helpers.events.subscribe(id, EVENTS);
+    expect(onAwake).toHaveBeenCalledExactlyOnceWith(id);
+    // After the owner has connected it anew, this is news again.
+    await helpers.events.unsubscribe(id, EVENTS.url);
+    await helpers.welcome(id);
+    await helpers.events.subscribe(id, EVENTS);
+    await vi.waitFor(() => expect(onAwake).toHaveBeenCalledTimes(2));
+  });
+
+  it("takes its secrets with it when BrowserNet stops in the middle of a disconnect", async () => {
+    const files = { file: createSecretMemory(), agentsFile: createSecretMemory() };
+    const { helpers, agents } = await openIt({ ...files, home: null, reach: { post, send: async () => new Response("{}") } });
+    const [gone, other] = [await signIn(agents, "chatgpt.com"), await signIn(agents, "claude.ai")];
+    await helpers.welcome(gone);
+    await helpers.events.subscribe(gone, EVENTS);
+    await helpers.wakeByTask(other, TASK);
+    await helpers.choose(other);
+    await agents.disconnect(gone);
+    await openIt({ ...files, home: null });
+    expect(await files.file.load()).toMatchObject({ chosen: other, wakers: { [other]: { task: TASK } } });
+    expect(JSON.stringify(await files.file.load())).not.toContain("whsec_");
   });
 });

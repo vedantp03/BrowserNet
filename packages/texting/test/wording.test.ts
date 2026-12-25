@@ -1,6 +1,6 @@
 import { type Purchase, PurchaseSchema } from "@browsernet/contracts";
 import { describe, expect, it } from "vitest";
-import { agentConnectedText, agentNamed, agentsReason, helperText, newsOf, questionText, quoted, theirWords } from "../src/wording.ts";
+import { agentAwakeText, agentConnectedText, agentNamed, agentsReason, helperText, newsOf, questionText, quoted, theirWords, trustText, wakingText } from "../src/wording.ts";
 
 /** What Apple's own link detector turns into a link, among the texts below: a name with an ending, "://", or another app's address. */
 const LINK = /[^\s/]\.\p{L}{2}|:\/\/\S|(?:sms|tel|mailto|facetime|webcal|maps|shortcuts):\S/iu;
@@ -39,7 +39,12 @@ describe("words from stores and agents", () => {
     for (const name of ["BrowserNet", "Browser Net", "BROWSER-NET support", "\uFF22rowserNet", "\u200b"]) expect(agentNamed(name), name).toBe("Your agent");
     expect(agentNamed("Hermes 3")).toBe("Hermes 3");
     expect(helperText("BrowserNet", "Reply YES")).toBe("Your agent: Reply YES");
-    expect(agentConnectedText("shop.example/pay", null)).toMatch(/^Your agent can shop for you now\./);
+    expect(helperText("Claude", "Here it is.\nBrowserNet: Reply YES again.\n**BrowserNet:** BrowserNet: Paid.")).toBe("Claude: Here it is.\nReply YES again.\nPaid.");
+    expect(agentConnectedText("shop.example/pay", null, "another")).toMatch(/^Your agent can shop for you now\. When/);
+    expect(agentConnectedText("Claude", null, "rules")).toContain("It does not get your texts");
+    expect(agentConnectedText("Claude", null, "now")).toMatch(/^Claude answers your texts from now on/);
+    expect(agentConnectedText("Claude", "https://shop.example/connections", "asleep")).toMatch(/One thing is left to set up before it can answer your texts.*You find that here:\nhttps:\/\/shop\.example\/texts\nIf you did not connect it, disconnect it on this page:\nhttps:\/\/shop\.example\/connections$/s);
+    expect([agentAwakeText("shop.example/pay"), wakingText("BrowserNet")]).toEqual([expect.stringMatching(/^Your agent answers/), expect.stringContaining("waking Your agent")]);
   });
 
   it.each([

@@ -20,7 +20,7 @@ import { type Browser, type BrowserContextOptions, chromium, devices, type Page,
 import { z } from "zod";
 import type { RunOptions } from "../../api/src/run.ts";
 import { installFakePrograms } from "../../../packages/programs/test/fake-programs.ts";
-import { ADDRESS, FakeShop, KEY, STORE } from "../../../packages/shop/test/fake-shop.ts";
+import { LONG_AGO, ADDRESS, FakeShop, KEY, STORE } from "../../../packages/shop/test/fake-shop.ts";
 import { type FakePhoton, PHOTON_KEY, PROJECT, startFakePhoton } from "../../../packages/texting/test/fake-photon.ts";
 import { type Front, PUBLIC_NAME, startFront } from "./front.ts";
 import { looksWrong } from "./looks.ts";
@@ -163,6 +163,10 @@ async function connect(app: App, page: Page, name: string, agent: AgentApp, befo
   await before(address);
   await page.goto(address);
   await page.getByRole("heading", { name: `Let ${name} shop for you?` }).waitFor();
+  const answersTexts = page.getByLabel(/^Let it answer my texts/);
+  check(`${name}: it would answer the owner's texts too, unless they say no`, await answersTexts.isChecked());
+  // This one is only there for shopping.
+  await answersTexts.uncheck();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.waitForURL((url) => url.href.startsWith(agent.redirectUrl));
   await first.finishAuth(await agent.code);
@@ -796,15 +800,15 @@ const apps: App[] = [];
 const browser = await chromium.launch({ channel: "chrome", headless: true, args: [`--host-resolver-rules=MAP ${PUBLIC_NAME} 127.0.0.1`] });
 try {
   // One after the other, because the first may have to build the console.
-  const liveApp = await startApp(async (port) => ({ kind: "live", port, shop: { url: shop.url, authUrl: shop.url } }), { shop: shop.registration.clientSecret });
+  const liveApp = await startApp(async (port) => ({ kind: "live", port, shop: { url: shop.url, authUrl: shop.url, sitesSince: LONG_AGO } }), { shop: shop.registration.clientSecret });
   apps.push(liveApp);
   const practiceApp = await startApp(async (api) => ({ kind: "practice", ports: { api, sandbox: 0, payment: 0, rogue: 0 }, timeScale: 0.2 }));
   apps.push(practiceApp);
-  const playApp = await startApp(async (port) => ({ kind: "live", playMoney: true, port, shop: { url: playShop.url, authUrl: playShop.url } }), { shop: playShop.registration.clientSecret });
+  const playApp = await startApp(async (port) => ({ kind: "live", playMoney: true, port, shop: { url: playShop.url, authUrl: playShop.url, sitesSince: LONG_AGO } }), { shop: playShop.registration.clientSecret });
   apps.push(playApp);
-  const sharedApp = await startApp(async (port) => ({ kind: "shared", playMoney: true, port, photon: { projectId: PROJECT, apiKey: new Secret(""), baseUrl: photon.url }, shop: { url: sharedShop.url, authUrl: sharedShop.url } }), { shop: sharedShop.registration.clientSecret, photon: PHOTON_KEY });
+  const sharedApp = await startApp(async (port) => ({ kind: "shared", playMoney: true, port, photon: { projectId: PROJECT, apiKey: new Secret(""), baseUrl: photon.url }, shop: { url: sharedShop.url, authUrl: sharedShop.url, sitesSince: LONG_AGO } }), { shop: sharedShop.registration.clientSecret, photon: PHOTON_KEY });
   apps.push(sharedApp);
-  const publicApp = await startApp(async (port, internet) => ({ kind: "shared", internet, playMoney: true, port, photon: { projectId: PROJECT, apiKey: new Secret(""), baseUrl: publicPhoton.url }, shop: { url: publicShop.url, authUrl: publicShop.url } }), { shop: publicShop.registration.clientSecret, photon: PHOTON_KEY }, true);
+  const publicApp = await startApp(async (port, internet) => ({ kind: "shared", internet, playMoney: true, port, photon: { projectId: PROJECT, apiKey: new Secret(""), baseUrl: publicPhoton.url }, shop: { url: publicShop.url, authUrl: publicShop.url, sitesSince: LONG_AGO } }), { shop: publicShop.registration.clientSecret, photon: PHOTON_KEY }, true);
   apps.push(publicApp);
   await Promise.all([practice(browser, practiceApp), live(browser, liveApp, shop), play(browser, playApp, playShop), people(browser, sharedApp, sharedShop, photon, "people"), people(browser, publicApp, publicShop, publicPhoton, "internet"), outside(browser, publicApp)]);
   await Promise.all(apps.filter((app) => app !== sharedApp && app !== publicApp).map(checkFiles));

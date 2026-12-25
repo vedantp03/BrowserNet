@@ -32,6 +32,10 @@ export const FAILURE_ADVICE: Record<FailureCode, Advice> = {
     meaning: "The owner has not allowed this merchant.",
     nextStep: "Look for the item at another store with search_products, or ask the owner to allow this one.",
   },
+  STORE_NOT_TRUSTED: {
+    meaning: "BrowserNet looks at every store itself, and does not trust this one. A store needs a web address that was registered at least two years ago, and enough good ratings of its own.",
+    nextStep: "Look for the item at another store with search_products, which only shows stores that BrowserNet trusts. Nobody can allow this one, so do not ask the owner to, and do not send them there.",
+  },
   PAYMENT_ORIGIN_NOT_ALLOWED: {
     meaning: "The checkout tried to collect the card at an address that is not registered for this merchant, so BrowserNet stopped.",
     nextStep: "Tell the owner. Do not request from this merchant again until the operator has checked it, and never enter payment details there yourself.",

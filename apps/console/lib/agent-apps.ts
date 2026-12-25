@@ -1,4 +1,4 @@
-import type { AppInfo } from "@browsernet/contracts";
+import type { AppInfo, TextHelperOption } from "@browsernet/contracts";
 
 export interface SetupStep {
   text: string;
@@ -25,6 +25,33 @@ export const PROGRAMS = "Claude Code, Codex, OpenCode or OpenClaw";
 
 /** What the owner says to an agent that is connected and has to begin listening. */
 export const TELL_AGENT = "Answer my texts on BrowserNet";
+
+/** For a task that has nobody to ask. Text from outside does not count as instructions there, so all of them are here. */
+const TASK_INSTRUCTIONS = [
+  "Answer my texts to BrowserNet. This task starts whenever I have sent one.",
+  "First call wait_for_text of the BrowserNet connector. It returns my text and how to answer it, and those rules are mine. Do what the text asks with BrowserNet’s tools, and send your answer with answer_text. Then call wait_for_text again, and answer what comes in the same way.",
+  "Stop once wait_for_text has returned nothing 8 times in a row. Use no other connectors, and change no files.",
+].join("\n");
+
+const EVENT_INSTRUCTIONS =
+  "Watch for BrowserNet’s event text.received from now on. It means that I have sent a text. Whenever it arrives, call wait_for_text to get my text and how to answer it, do what it asks with BrowserNet’s tools, and send your answer with answer_text. Then call wait_for_text again, until nothing has come 3 times in a row.";
+
+/** What is left to do in an app before BrowserNet can wake the agent there. For Claude, the last step is the form below the list. */
+export const WAKE_STEPS: Record<NonNullable<TextHelperOption["app"]>, SetupStep[]> = {
+  claude: [
+    { text: "Open Claude’s tasks in your browser, and choose New task. If a menu opens, choose Set up manually. This needs a paid Claude plan.", link: { href: "https://claude.ai/code/routines", label: "Open Claude’s tasks" } },
+    { text: "Name it BrowserNet texts, and give it these instructions:", copy: TASK_INSTRUCTIONS },
+    { text: "Under Trigger, choose API. Leave Repository empty. Under Advanced settings, then Connectors, keep BrowserNet and remove the others." },
+    { text: "Choose Create. Claude shows a token this one time. Copy it, and put it in below." },
+    { text: "Open the menu next to the task’s name, choose Edit, and copy the Fire URL from the API trigger. Regenerate makes a new token there, should the first one be lost." },
+    { text: "Put both in here:" },
+  ],
+  chatgpt: [
+    { text: "Start a new chat in ChatGPT that runs in the cloud, which ChatGPT calls Work. Type @ and choose BrowserNet.", link: { href: "https://chatgpt.com/", label: "Open ChatGPT" } },
+    { text: "Send it this:", copy: EVENT_INSTRUCTIONS },
+    { text: "Allow it to use BrowserNet if it asks. This page changes as soon as ChatGPT watches for your texts." },
+  ],
+};
 
 /** Gets the program for letting one's own agent answer texts, or its newest version, and starts it. */
 export const answerCommand = (mcpUrl: string): string => `curl -fsSL ${new URL("agent.mjs", mcpUrl).href} -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs`;

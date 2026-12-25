@@ -1,4 +1,4 @@
-import { type Actor, type Buyer, CatalogError, type Failure, type InspectResult, type Merchant, type Offer, type Order, type Product, type ProductCatalog, type Purchase, type Quote, type RouteAdapter, type StoreAccount, type StoreAccountEvent, type StoreAccountStatus, type WalletAdapter } from "@browsernet/contracts";
+import { type Actor, type Buyer, CatalogError, type Failure, type InspectResult, type Merchant, type Offer, type Order, type Product, type ProductCatalog, type Purchase, type Quote, type RouteAdapter, type StoreAccount, type StoreAccountEvent, type StoreAccountStatus, type StoreRecord, type WalletAdapter } from "@browsernet/contracts";
 import { createPurchaseService, openPgliteStore, type Store } from "@browsernet/core";
 import { expect, onTestFinished, vi } from "vitest";
 import { openTextShopper, type TextShopperOptions } from "../src/index.ts";
@@ -11,7 +11,7 @@ export const PAY = "https://shop.app/checkouts/secret-key";
 const refuse = () => Promise.reject(new Error("not here"));
 const NO_WALLET: WalletAdapter = { kind: "none", requestSpend: refuse, getSpend: refuse, credential: refuse, cancel: async () => undefined };
 
-export const offer = (sku: string, price: number, changes: Partial<Offer> = {}): Offer => ({ merchantId: MERCHANT.id, merchantName: MERCHANT.name, sku, options: [], price, currency: "USD", available: true, condition: "new", url: null, imageUrl: null, ...changes });
+export const offer = (sku: string, price: number, changes: Partial<Offer> = {}): Offer => ({ merchantId: MERCHANT.id, merchantName: MERCHANT.name, sku, options: [], price, currency: "USD", available: true, condition: "new", url: null, imageUrl: null, store: null, ...changes });
 export const product = (id: string, price: number, changes: Partial<Product> = {}): Product => ({ id, title: `Keyboard ${id}`, description: "", rating: null, choices: [], offers: [offer(id, price)], ...changes });
 
 /** Stands in for the owner's account at Shop. Everything they do on Shop's page is a method here. */
@@ -122,6 +122,8 @@ export class World {
   /** Whether the store names an item that it gives no price for. */
   isListed = true;
   holdTtlMs = 3_600_000;
+  /** What BrowserNet found out about the store. */
+  storeRecord: StoreRecord | null = null;
 
   readonly route: RouteAdapter = {
     route: "shop",
@@ -130,7 +132,7 @@ export class World {
       const notConnected: Failure | undefined = this.account === null || this.account.state === "connected" ? undefined : { code: "ACCOUNT_NOT_READY", message: "Connect your Shop account in the BrowserNet console." };
       const failure = notConnected ?? this.failures.get(sku);
       if (failure !== undefined) return { kind: "failed", failure, ...(this.isListed && { listing: { title: `Keyboard ${sku}`, price: this.#quote(sku).totals.subtotal, currency: "USD" } }) };
-      return { kind: "quoted", quote: this.#quote(sku), routeState: {}, review: { summary: null, charges: [], shipTo: "Sam Lee, 1 Example Way", delivery: null, notices: ["Final sale. See https://evil.example/now"], policies: [], productUrl: "https://keys.example/one" } };
+      return { kind: "quoted", quote: this.#quote(sku), routeState: {}, ...(this.storeRecord !== null && { store: this.storeRecord }), review: { summary: null, charges: [], shipTo: "Sam Lee, 1 Example Way", delivery: null, notices: ["Final sale. See https://evil.example/now"], policies: [], productUrl: "https://keys.example/one" } };
     },
     execute: async (_ctx, quote, _state, hooks) => {
       const total = quote.totals.total + this.liveTotalOff;

@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { pathToFileURL } from "node:url";
-import { type AgentConnection, type AppInfo, ConnectApprovalSchema, type ConnectRequest, IncomingTextSchema, type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode, type StoreAccountStatus, PhoneSetupSchema, type TextConversation, TextHelperChoiceSchema, type TextHelpers } from "@browsernet/contracts";
+import { type AgentConnection, type AppInfo, ClaudeTaskSetupSchema, ConnectApprovalSchema, type ConnectRequest, IncomingTextSchema, type Purchase, type PurchaseState, quoteHash, type ServiceErrorCode, type StoreAccountStatus, PhoneSetupSchema, type TextConversation, TextHelperChoiceSchema, type TextHelpers } from "@browsernet/contracts";
 import { consolePassword } from "@browsernet/contracts/console-key";
 import { APP_INFO, auditFor, EMPTY_METRICS, type Fixtures, hostilePurchase, makeAgents, makeConnectRequests, makeFixtures, METRICS, receiptFor, STORE_ACCOUNTS } from "./fixtures.ts";
 
@@ -61,7 +61,7 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
     account: STORE_ACCOUNTS.connected,
     agents: makeAgents(),
     texts: { messages: [], working: false, answeredBy: null, phone: null },
-    helpers: { chosen: null, available: [{ id: "claude-code", name: "Claude Code", kind: "program", problem: null, isListening: true }] },
+    helpers: { chosen: null, available: [{ id: "claude-code", name: "Claude Code", kind: "program", problem: null, isListening: true, canBeWoken: false, app: null, trouble: null }] },
     connectRequests: makeConnectRequests(),
     find(id) {
       const purchase = lookup(id);
@@ -123,6 +123,11 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
       const { id } = post ? TextHelperChoiceSchema.parse(JSON.parse(body)) : { id: api.helpers.chosen };
       if (id === null || api.helpers.available.some((option) => option.id === id && option.problem === null)) api.helpers = { ...api.helpers, chosen: id };
       json(response, 200, api.helpers);
+    } else if (path === "/v1/texts/helpers/task" && post) {
+      const { agentId, token: taskToken } = ClaudeTaskSetupSchema.parse(JSON.parse(body));
+      const problem = taskToken.endsWith("wrong") ? "Claude did not let BrowserNet start its task." : null;
+      if (problem === null) api.helpers = { ...api.helpers, available: api.helpers.available.map((option) => (option.id === agentId ? { ...option, canBeWoken: true } : option)) };
+      json(response, 200, { problem });
     } else if (path === "/v1/agents" && !post) json(response, 200, api.mode === "empty" ? [] : api.agents);
     else if (path === "/v1/agents") {
       const { name } = JSON.parse(body) as { name: string };

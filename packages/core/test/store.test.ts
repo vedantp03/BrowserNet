@@ -23,6 +23,7 @@ function draft(changes: Partial<NewPurchase> = {}): NewPurchase {
     merchantName: "Sandbox Shop",
     hold: null,
     listing: null,
+    store: null,
     quote: null,
     payer: "browsernet",
     quoteHash: null,

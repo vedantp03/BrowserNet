@@ -1,4 +1,4 @@
-import { type Caution, formatMoney, isPlayMoney, type Listing, type Purchase, replaceUnseen } from "@browsernet/contracts";
+import { type Caution, formatMoney, isPlayMoney, type Listing, type Purchase, replaceUnseen, type StoreRecord } from "@browsernet/contracts";
 import type { Search } from "./read.ts";
 
 const MAX_NOTICES = 3;
@@ -130,6 +130,18 @@ export interface QuestionContext {
   also: "rules" | "helper" | null;
 }
 
+const yearOf = (at: string): string => at.slice(0, 4);
+
+/** In a few words, why BrowserNet shows anything from this store. */
+const recordOf = ({ since, ratings }: StoreRecord): string => `web address since ${yearOf(since)}, ${ratings.value} of 5 from ${ratings.count.toLocaleString("en-US")} ratings`;
+
+/** For somebody who asks whether they can trust the store. It says what is known and promises nothing. */
+export function trustText(purchase: Purchase): string {
+  const { store } = purchase;
+  if (store === null) return `I know nothing about ${storeOf(purchase)} that would tell you whether to trust it. Look at the store's page before you decide.`;
+  return `I only show stores that I could check. ${capital(storeOf(purchase))} has a web address that was registered in ${yearOf(store.since)}, and what it sells has ${store.ratings.value} of 5 from ${store.ratings.count.toLocaleString("en-US")} ratings. That is a good sign, but no guarantee. Reply YES to buy it or NO to turn it down.`;
+}
+
 /** Everything that the owner's YES would cover. */
 export function questionText(purchase: Purchase, { agent, options, hasChoices, limit, priced = 1, also }: QuestionContext): string {
   const { quote, review, cautions, request } = purchase;
@@ -146,6 +158,7 @@ export function questionText(purchase: Purchase, { agent, options, hasChoices, l
     itemOf(purchase),
     ...(unnamed.length > 0 ? [`Options: ${quoted(options.map(({ name, label }) => `${theirWords(name, 40)}: ${theirWords(label, 60)}`).join(", "), 300)}`] : []),
     `${money(totals.total)} from ${storeOf(purchase)} (${parts.join(", ")})`,
+    ...(purchase.store === null ? [] : [`The store: ${recordOf(purchase.store)}`]),
     ...(limit !== undefined && totals.total > limit ? [`With delivery and tax, that is over your ${money(limit)}${priced > 1 ? `, but it is the least of the ${priced} that I priced` : ""}.`] : []),
     ...(review?.shipTo ? [`To ${theirWords(review.shipTo, 200)}`] : []),
     ...cautions.map((caution) => cautionText(caution, isPlayMoney(purchase))),
@@ -174,19 +187,29 @@ export function helperText(name: string, text: string): string {
     .replace(/\[([^[\]\n]*)\]\([^()\s]*\)/g, "$1")
     .replace(/(\*\*|__|`)/g, "")
     .split(/\r?\n/)
-    .map((line) => theirWords(line, 1_000))
+    // The name only stands in front of the first line, so another one could look as if somebody else spoke.
+    .map((line) => theirWords(line, 1_000).replace(/^(?:\W*browsernet\W*:\s*)+/i, ""))
     .filter((line) => line !== "");
   const whole = lines.join("\n");
   return whole === "" ? "" : `${agentNamed(name)}: ${whole.length <= 1_200 ? whole : `${whole.slice(0, 1_197).replace(/[\uD800-\uDBFF]$/, "").trimEnd()}...`}`;
 }
 
 /** Tells the owner's agent what it cannot see: which purchase the owner is being asked about. */
-export function helperContext(purchase: Purchase, isTheirs: boolean): string {
+export function helperContext(purchase: Purchase, pickedBy: "theirs" | "browsernet" | "another"): string {
   const total = purchase.quote === null ? "" : `, ${formatMoney(purchase.quote.totals.total, purchase.quote.currency)}`;
-  return isTheirs
-    ? `[BrowserNet: the owner is being asked YES or NO about your purchase ${purchase.id} (${JSON.stringify(itemWords(purchase))}${total}).]`
-    : `[BrowserNet: the owner is being asked YES or NO about something that another agent requested (${JSON.stringify(itemWords(purchase))}${total}). You cannot change that one.]`;
+  const item = `${JSON.stringify(itemWords(purchase))}${total}`;
+  switch (pickedBy) {
+    case "theirs":
+      return `[BrowserNet: the owner is being asked YES or NO about your purchase ${purchase.id} (${item}).]`;
+    case "browsernet":
+      return `[BrowserNet: the owner is being asked YES or NO about something that BrowserNet itself found while you could not be reached (${item}). As soon as you request something for them, that one is dropped and they are asked about yours.]`;
+    case "another":
+      return `[BrowserNet: the owner is being asked YES or NO about something that another agent requested (${item}). You cannot change that one.]`;
+  }
 }
+
+/** What the owner believes to be under way, and the agent would otherwise not know. */
+export const ownSearchContext = (search: Search, currency: string): string => `[BrowserNet: because you could not be reached, BrowserNet itself is looking for ${searchText(search, currency)}, and asks the owner about what it finds. It stops that as soon as you request something for them.]`;
 
 /** Tells the owner's agent about its purchase that has no price yet, or it would request the same again. */
 export const holdContext = (id: string, isConnected: boolean): string => `[BrowserNet: your purchase ${id} is on hold until the owner has seen to their Shop account. ${isConnected ? "It is connected, and something else is missing there. They have been texted what, and it goes on once they text DONE" : "They have been texted how, and it goes on by itself after that"}, so do not request it again. If they want something else INSTEAD, call cancel_purchase for it first. If they want something AS WELL, leave it alone.]`;
@@ -390,11 +413,33 @@ export const tellTheAgent = (agent: string): string => `${agentNamed(agent)} ask
 
 export const helpWith = (name: string): string => `Text what you want in your own words, and ${agentNamed(name)} looks for it. I send you the full price, and nothing is bought before your YES. NO turns it down, DONE ends everything that is open, STOP ends all texts from me.`;
 
+const LET_AGENT_ANSWER = "To have your own agent answer, open Texts on your BrowserNet page and look for Who answers.";
+
 /** For somebody whose phone and account are new. */
 export const welcomeText = (): string => `Welcome to BrowserNet. Your phone is connected, and from now on you can do everything here. ${SAY.help}`;
 
-export const agentConnectedText = (agent: string, page: string | null, answersTexts = false): string =>
-  `${agentNamed(agent)} ${answersTexts ? "answers your texts from now on, and shops for you. Text me what you want in your own words" : "can shop for you now"}. When it picks something, I text you the full price here, and nothing is bought before your YES. If you did not connect it, disconnect it on ${page === null ? "BrowserNet's Connections page." : `this page:\n${page}`}`;
+/** Whether an agent that has just been connected answers the owner's texts at once, or needs one more step for that. */
+export type AgentAnswers = "now" | "asleep";
+
+export function agentConnectedText(agent: string, page: string | null, answers: AgentAnswers | "another" | "rules"): string {
+  const named = agentNamed(agent);
+  const price = "When it picks something, I text you the full price here, and nothing is bought before your YES.";
+  const undo = (address: string | null): string => `If you did not connect it, disconnect it on ${address === null ? "BrowserNet's Connections page." : `this page:\n${address}`}`;
+  switch (answers) {
+    case "now":
+      return `${named} answers your texts from now on, and shops for you. Text me what you want in your own words. ${price} ${undo(page)}`;
+    case "asleep":
+      return `${named} can shop for you now. One thing is left to set up before it can answer your texts too, so that I can wake it when you write. Until then I answer them myself, and I only know simple words. You find that ${page === null ? "on BrowserNet's Texts page. " : `here:\n${new URL("/texts", page).href}\n`}${undo(page)}`;
+    case "another":
+      return `${named} can shop for you now. ${price} ${undo(page)}`;
+    case "rules":
+      return `${named} can shop for you now. It does not get your texts, so I answer them myself, and I only know simple words. ${LET_AGENT_ANSWER} ${price} ${undo(page)}`;
+  }
+}
+
+export const agentAwakeText = (agent: string): string => `${agentNamed(agent)} answers your texts from now on. Text me what you want in your own words, or ask about an item that it found. Nothing is bought before your YES.`;
+
+export const wakingText = (agent: string): string => `I am waking ${agentNamed(agent)} for this, which can take a minute or two.`;
 
 export const agentLostText = (agent: string, page: string | null, answeredTexts: boolean): string =>
   `${agentNamed(agent)} is not connected any more: its sign-in was used twice, and one of the two may not have been yours. Connect it again if you want to go on with it.${answeredTexts ? " Until then I answer your texts myself, and I only know simple words." : ""} See who else is connected on ${page === null ? "BrowserNet's Connections page." : `this page:\n${page}`}`;
@@ -403,18 +448,27 @@ export const agentLostText = (agent: string, page: string | null, answeredTexts:
 const AFTER_TROUBLE = {
   /** BrowserNet answers by its own rules. */
   rules: " I answer this one myself, and I only know simple words.",
+  /** The same for one that is not there at all. */
+  away: " Until it is back I answer myself, and I only know simple words.",
   /** Nobody can answer it now. */
   again: " Text me again what you want.",
   /** The agent had already found something, and the owner is about to be asked about it. */
   found: "",
 } as const;
 
-export const helperTrouble = (name: string, reason: string, then: keyof typeof AFTER_TROUBLE): string => `${agentNamed(name)} did not answer. ${reason}${AFTER_TROUBLE[then]}`;
+export const helperTrouble = (name: string, reason: string, then: keyof typeof AFTER_TROUBLE): string => `${agentNamed(name)} did not answer.${reason === "" ? "" : ` ${reason}`}${AFTER_TROUBLE[then]}`;
+
+const ABOUT_ITEM = "reply YES to buy it, NO to see the next one or CHEAPER for a lower price.";
+const NEXT_ITEM = "text me what to look for, such as: wireless keyboard under $70.";
+/** A question about an item, where only fixed rules can answer. `chosen` is the agent that the owner wants to answer. */
+export function questionForAgent(chosen: string | null, isOnOffer: boolean): string {
+  const next = isOnOffer ? ABOUT_ITEM : NEXT_ITEM;
+  return chosen === null ? `I cannot answer questions about an item, but your own agent can. ${LET_AGENT_ANSWER} Or ${next}` : `Only ${agentNamed(chosen)} can answer questions about an item, and it is not there right now. Ask again later, or ${next}`;
+}
 
 export const SAY = {
   help: "Text me what you want, such as: quiet wireless keyboard under $70. I send you one item with its full price. YES buys it, NO shows the next one, CHEAPER looks for a lower price, DONE ends the search. You can also say more about it, such as: in blue. I only buy after your YES.",
   unclear: "I only understand plain answers. Reply YES to buy it, NO to see the next one or CHEAPER for a lower price, or text a full new search such as: quiet wireless keyboard under $70.",
-  question: "I cannot answer questions about an item. The store's page has the details. Reply YES to buy it, NO to see the next one or CHEAPER for a lower price.",
   unclearForAgent: "I only understand plain answers. Reply YES to buy it or NO to turn it down.",
   thanks: "Any time. Text me whenever you want something.",
   noneCheaper: "I found nothing cheaper.",
@@ -431,6 +485,7 @@ export const SAY = {
   muted: "You told me to stop. Text START to use me again.",
   noOptions: "This one comes in no other options.",
   turnedDown: "OK, I turned it down.",
+  sayAgain: "Text me again what you want.",
   expired: "Time ran out on that offer, so nothing was bought. Text me again if you still want it.",
   noPrice: "I could not get a final price for any of these. Try other words, or try again later.",
   tooSlow: "The search did not answer in time. Try again in a moment.",

@@ -87,6 +87,14 @@ export const BY_TEXT = ", by text";
 export const TextHelperIdSchema = z.string().min(1).max(100);
 export type TextHelperId = z.infer<typeof TextHelperIdSchema>;
 
+/**
+ * `refused`: Claude does not let BrowserNet start the task. `limit`: it was started too often within an hour.
+ * `failed`: Claude could not start it. `not_told`: the app that watches for texts could not be reached.
+ * `silent`: it was started, and has not come for the text.
+ */
+export const WakeTroubleSchema = z.enum(["refused", "limit", "failed", "not_told", "silent"]);
+export type WakeTrouble = z.infer<typeof WakeTroubleSchema>;
+
 export const TextHelperOptionSchema = z.object({
   id: TextHelperIdSchema,
   name: z.string(),
@@ -96,6 +104,12 @@ export const TextHelperOptionSchema = z.object({
   problem: z.string().nullable(),
   /** Whether it is waiting for texts or answering one right now. Always true for a program. */
   isListening: z.boolean(),
+  /** Whether BrowserNet can wake it for a text when it is not. */
+  canBeWoken: z.boolean(),
+  /** The app that it is in, when BrowserNet knows a way to wake it there. */
+  app: z.enum(["claude", "chatgpt"]).nullable(),
+  /** What went wrong when BrowserNet last wanted to wake it. Null once it has come for a text again. */
+  trouble: WakeTroubleSchema.nullable(),
 });
 export type TextHelperOption = z.infer<typeof TextHelperOptionSchema>;
 
@@ -108,9 +122,27 @@ export type TextHelpers = z.infer<typeof TextHelpersSchema>;
 
 export const TextHelperChoiceSchema = z.strictObject({ id: TextHelperIdSchema.nullable() });
 
+/**
+ * A cloud task that the owner has made in Claude, which starts whenever BrowserNet calls its address. That
+ * address is always Anthropic's own, so that the token goes nowhere else.
+ */
+export const ClaudeTaskSchema = z.strictObject({
+  address: z.string().regex(/^https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_[A-Za-z0-9_-]{1,100}\/fire$/),
+  token: z.string().regex(/^sk-ant-[A-Za-z0-9_-]{20,300}$/),
+});
+export type ClaudeTask = z.infer<typeof ClaudeTaskSchema>;
+
+export const ClaudeTaskSetupSchema = ClaudeTaskSchema.extend({ agentId: z.string().min(1).max(100) });
+export type ClaudeTaskSetup = z.infer<typeof ClaudeTaskSetupSchema>;
+
+/** Why it cannot be used. Everything is then as it was before. */
+export const ClaudeTaskAnswerSchema = z.object({ problem: z.string().nullable() });
+
 /** Who answers the owner's texts. */
 export interface TextHelperChooser {
   list(): Promise<TextHelpers>;
+  /** Tries the task, and has it wake this agent from now on. */
+  wakeByTask(agentId: string, task: ClaudeTask): Promise<{ problem: string | null }>;
   /** Leaves everything as it was when the wanted one has a problem, which is in the answer. */
   choose(id: TextHelperId | null): Promise<TextHelpers>;
 }
@@ -145,6 +177,8 @@ export const TextWaitResultSchema = z.object({
   turn: TextTurnSchema.nullable(),
   /** Whether nobody waits any more for the answer that it works on. */
   isOver: z.boolean(),
+  /** Whether another session of this agent has a text already. Only for one that BrowserNet can wake, because its app can have started it twice. */
+  isTaken: z.boolean(),
 });
 export type TextWaitResult = z.infer<typeof TextWaitResultSchema>;
 
@@ -157,6 +191,24 @@ export type TextAnswer = z.infer<typeof TextAnswerSchema>;
 
 /** False when nobody waited for it any more. */
 export const TextAnswerResultSchema = z.object({ isDelivered: z.boolean() });
+
+/** Where an agent's app wants to hear that a text has come in (MCP Events, with Standard Webhooks). */
+export const TextEventsSchema = z.strictObject({
+  url: z.url({ protocol: /^https$/ }).max(2_000),
+  secret: z.string().regex(/^whsec_[A-Za-z0-9+/]{32,86}={0,2}$/),
+  /** Null to be told for as long as possible. */
+  ttlMs: z.number().int().positive().nullable().optional(),
+});
+export type TextEvents = z.infer<typeof TextEventsSchema>;
+
+export const TextEventsAnswerSchema = z.union([
+  z.object({ id: z.string(), refreshBefore: z.iso.datetime() }),
+  /** "not_chosen": the owner wants somebody else to answer. The other two are about the address. */
+  z.object({ problem: z.enum(["not_chosen", "too_many", "challenge_failed", "timeout"]) }),
+]);
+export type TextEventsAnswer = z.infer<typeof TextEventsAnswerSchema>;
+
+export const TextEventsEndSchema = TextEventsSchema.pick({ url: true });
 
 /** The owner's texts, for the agents of theirs that come for them. */
 export interface TextTurns {

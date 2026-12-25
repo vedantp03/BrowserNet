@@ -142,7 +142,11 @@ const VAGUE = setOf("better nicer good bad best quality sure know idea think why
 const COLORS = setOf("black white gray grey silver gold red blue navy green teal yellow orange purple pink brown beige tan cream ivory maroon turquoise clear");
 const TRAITS = new Set([...COLORS, ...setOf("small smaller medium large larger big bigger tiny huge long longer short shorter tall taller wide wider narrow slim slimmer thin thinner thick thicker light lighter dark darker heavy heavier soft softer quiet quieter loud louder warm warmer simple simpler plain fancy fancier xs s m l xl xxl size new used wooden metal glass leather plastic cotton wool ceramic steel wireless wired")]);
 
-const ABOUT_IT = /^(?:(?:what|why|how|when|where|who|which|whose|is|are|does|do|did|will|would|should|has|was)\b|(?:can|could) (?:it|this|that|they|i)\b)/;
+const ABOUT_IT = /^(?:(?:whats?|why|hows?|when|where|who|which|whose|is|are|does|do|did|will|would|should|has|was)\b|(?:can|could) (?:it|this|that|they|i)\b)/;
+/** "is it wireless?" asks about the shown item, where "is there a wireless one?" wants another. */
+const POINTS_AT_IT = /^(?:(?:(?:and|but|so) )?(?:is|are) (?:it|this|that|they|these|those)\b|(?:can you )?tell me (?:more )?about (?:it|this|that|them)\b|(?:any|what (?:do|are) the|how are the) reviews?\b)/;
+/** "does it come in black?", "how big is it?" */
+const ASKS_ABOUT_IT = /^(?:(?:how|when|where|why|what|who)\b.*\b)?(?:is|are|was|were|does|do|did|will|would|can|could|has|have) (?:it|this|that|they|these|those)\b/;
 /** "in blue", "with a lid", "but without a handle". What comes before it only points at the shown item. */
 const ADDITION = /^(?:(?:but|and|or|the|same|one|ones|it|this|that|something|anything|maybe|just|make|get)\s+)*((in|with|without|made of|made from|for|from|by)\s+.+)$/;
 const ONE_OF_THEM = /^(?:(?:a|an|the|some|maybe|but|just|any)\s+)*(.+?)\s+(?:ones?|version)$/;
@@ -204,6 +208,7 @@ function readFollowUp(plain: string, asked: boolean, query: string): Reading | n
     // "in ear headphones" is a thing of its own.
     if (link !== "in" || added.length === 1 || added.some((word) => TRAITS.has(word) || word === "color")) return { kind: "refine", words: addition, place: "after" };
   }
+  if (asked && POINTS_AT_IT.test(plain) && !/\binstead\b/.test(plain)) return { kind: "question" };
   const traits = wordsOf(direct.replace(/\binstead$/, "")).filter((word) => !FILLER.has(word));
   if (traits[0] === "size" && traits.length === 2) return { kind: "refine", words: traits.join(" "), place: "after" };
   if (traits.length > 0 && traits.every((word) => TRAITS.has(word))) return { kind: "refine", words: traits.join(" "), place: "before" };
@@ -270,6 +275,18 @@ export function readPlainWord(text: string): Exclude<Word, "options"> | "unclear
   if (isOnlyAnswers(plain)) return answerIn(plain) === "no" ? "no" : "unclear";
   // Phone companies would have only the plain word. Whoever writes more around it means it no less.
   return answerIn(plain) === "stop" ? "stop" : null;
+}
+
+const SELLER = "(?:site|website|store|shop|seller|place|company)";
+/** What ends there is about the seller, and "a good shop vac" is not. */
+const AND_NO_MORE = "(?=[\\s.,!?]*$)";
+const ABOUT_TRUST = new RegExp(`\\b(?:trust(?:worthy)?|trusted(?! (?:brand|make|name))|legit(?:imate)?|scams?|scammers?|reputable|(?:is|are) (?:it|this|that|they|these) (?:a )?fake${AND_NO_MORE}|safe to (?:buy|order|pay)|(?:fake|reliable|safe|real|good|known) (?:online )?${SELLER}${AND_NO_MORE}|${SELLER} (?:fake|reliable|safe|real|good|known)${AND_NO_MORE}|heard of (?:it|this|them|that))\\b`);
+/** The same without a question, where the words could be part of a search as well: "a trusted brand". */
+const DOUBT = /\b(?:(?:never|not|haven't|havent) (?:even )?heard of|(?:don't|dont|do not|can't|cant|cannot) (?:really )?trust|(?:don't|dont|do not) (?:really )?know (?:this|that|the|them) ?(?:site|website|store|shop|seller|company)?$|(?:looks|seems|sounds|feels) (?:like )?(?:a |very |really |so |kinda |a bit )?(?:scam|scammy|sketchy|shady|fake|fishy|sus)\b)/;
+/** Whether a text is about whether the store can be trusted, and not about the item. */
+export function isAboutTrust(text: string): boolean {
+  const plain = plainOf(text);
+  return !HAS_PRICE.test(plain) && ((isQuestion(text) && ABOUT_TRUST.test(plain)) || DOUBT.test(plain));
 }
 
 /** Questions about why any of this is needed, and not about the item. */
@@ -348,8 +365,38 @@ export function isClearlySearch(text: string): boolean {
 /** Whether a text asks something, so that it names nothing to look for. */
 export const isQuestion = (text: string): boolean => text.includes("?") || ABOUT_IT.test(plainOf(text));
 
+/** Whether a text asks about one certain item, so that there is nothing in it to look for even when none is on offer. */
+export function isAboutItem(text: string): boolean {
+  const plain = plainOf(text);
+  return (POINTS_AT_IT.test(plain) || ASKS_ABOUT_IT.test(plain)) && !HAS_PRICE.test(plain) && !/\binstead\b/.test(plain);
+}
+
 /** Whether what was said about the item is nothing but how it should be, such as its color. */
 export const isPlainTrait = (words: string): boolean => wordsOf(words.toLowerCase()).filter((word) => !FILLER.has(word)).every((word) => TRAITS.has(word) || word === "size" || word === "in" || /^\d+$/.test(word));
+
+const SLIPS_OF_NO: ReadonlySet<string> = new Set(["npo", "nop", "nio", "noi", "nko", "nok", "nlo", "nol", "nmo", "bno", "mno", "noo", "nooo", "nno"]);
+
+/** Whether two words differ by one letter that is missing, too many, wrong or in the wrong place. */
+function isOneSlip(a: string, b: string): boolean {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  let at = 0;
+  while (at < a.length && a[at] === b[at]) at += 1;
+  const [restA, restB] = [a.slice(at), b.slice(at)];
+  return restA.slice(1) === restB || restA === restB.slice(1) || restA.slice(1) === restB.slice(1) || (restA[0] === restB[1] && restA[1] === restB[0] && restA.slice(2) === restB.slice(2));
+}
+
+export const isSlipOfNo = (text: string): boolean => SLIPS_OF_NO.has(withoutMarks(plainOf(text)));
+
+/**
+ * A lone word that is a slip of the finger away from an answer. A no buys nothing, so it may be guessed where
+ * nothing else fits. Everything near a yes is asked about again.
+ */
+function readSlip(plain: string): Reading | null {
+  const word = withoutMarks(plain);
+  if (SLIPS_OF_NO.has(word)) return { kind: "no" };
+  if (isOneSlip(word, "cheaper")) return { kind: "cheaper" };
+  return word !== "yeti" && (isOneSlip(word, "yes") || /^y+e+s+$/.test(word)) ? { kind: "unclear" } : null;
+}
 
 /** `asked` says whether a question is waiting for a yes or a no, and `query` what is being looked for, if anything. */
 export function readText(text: string, { asked, currency, query = "" }: { asked: boolean; currency: string; query?: string }): Reading {
@@ -360,6 +407,8 @@ export function readText(text: string, { asked, currency, query = "" }: { asked:
   const unquoted = text.replaceAll("’", "'").trim().replace(/^["“„](.+)["“”]$/s, "$1");
   const answer = answerIn(plainOf(unquoted));
   if (answer !== undefined) return { kind: asked && (answer === "yes" || answer === "thanks") ? "unclear" : answer };
+  const slip = asked || isSlipOfNo(text) ? readSlip(plain) : null;
+  if (slip !== null) return slip;
   if (asked && /^(?:yes|yep|yeah|yup|ok|okay|sure|y)\b/.test(plain)) return { kind: "unclear" };
   const { rest, store } = withoutStore(unquoted);
   const reading = readWish(rest, { asked, currency, query });

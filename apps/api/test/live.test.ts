@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { AppInfoSchema, AuditEventSchema, ProductPageSchema, type Purchase, PurchaseSchema, type PurchaseState, Secret, StoreAccountStatusSchema, TextConversationSchema } from "@browsernet/contracts";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
-import { ADDRESS, FakeShop, KEY, STORE, TOKEN, VARIANT } from "../../../packages/shop/test/fake-shop.ts";
+import { LONG_AGO, ADDRESS, FakeShop, KEY, STORE, TOKEN, VARIANT } from "../../../packages/shop/test/fake-shop.ts";
 import { openAgentRegistry } from "../src/agents.ts";
 import { createCredentials } from "../src/credentials.ts";
 import { type LiveOptions, startLive } from "../src/index.ts";
@@ -17,7 +17,7 @@ async function open({ signedIn = true, ...options }: LiveOptions & { signedIn?: 
   onTestFinished(() => shop.stop());
   const accountFile = createSecretMemory();
   if (signedIn) await accountFile.save({ state: "connected", accessToken: TOKEN, connectedAt: "2026-01-01T00:00:00.000Z", expiresAt: null });
-  const live = await startLive({ port: 0, shop: { url: shop.url, authUrl: shop.url }, accountFile, timing: { reconcileInitialMs: 20, reconcileMaxMs: 50, orderWatchIntervalMs: 50 }, ...options });
+  const live = await startLive({ port: 0, shop: { url: shop.url, authUrl: shop.url, sitesSince: LONG_AGO }, accountFile, timing: { reconcileInitialMs: 20, reconcileMaxMs: 50, orderWatchIntervalMs: 50 }, ...options });
   onTestFinished(() => live.close());
 
   async function call(as: "agent" | "owner", method: "GET" | "POST", path: string, body?: unknown, key = "one") {

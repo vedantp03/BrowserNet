@@ -165,6 +165,7 @@ export function makeFixtures(now = Date.now()): Fixtures {
         payer: item.store ? "owner" : "browsernet",
         hold: null,
         listing: null,
+        store: item.store === true && quote !== null ? { site: "quietkiln.example", since: "2013-05-02T00:00:00.000Z", ratings: { count: 1082, value: 4.9 } } : null,
         quote,
         quoteHash: hash,
         approval,

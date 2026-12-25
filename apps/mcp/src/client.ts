@@ -14,7 +14,11 @@ import {
   ReceiptSchema,
   type TextAnswer,
   TextAnswerResultSchema,
-  type TextWait, type TextWaitResult,
+  type TextEvents,
+  type TextEventsAnswer,
+  TextEventsAnswerSchema,
+  type TextWait,
+  type TextWaitResult,
   TextWaitResultSchema,
 } from "@browsernet/contracts";
 import { z } from "zod";
@@ -61,6 +65,9 @@ export interface ApiClient {
   nextText(wait: TextWait, signal: AbortSignal): Promise<TextWaitResult>;
   /** False when nobody waits for the answer any more. */
   answerText(id: string, answer: TextAnswer, signal: AbortSignal): Promise<boolean>;
+  /** Has BrowserNet tell this address about every text from now on. */
+  sendEvents(events: TextEvents, signal: AbortSignal): Promise<TextEventsAnswer>;
+  endEvents(url: string, signal: AbortSignal): Promise<void>;
 }
 
 /** The agent key goes to this address on every call, so it has to be this machine or an https origin. */
@@ -143,5 +150,8 @@ export function createApiClient(options: { apiUrl: string; agentKey: string }): 
     cancel: (id, signal) => call(PurchaseSchema, purchasePath(id, "/cancel"), { method: "POST", signal }),
     nextText: (wait, signal) => call(TextWaitResultSchema, "/v1/texts/turns/next", { method: "POST", body: wait, signal, timeoutMs: wait.waitMs + REQUEST_TIMEOUT_MS }),
     answerText: async (id, answer, signal) => (await call(TextAnswerResultSchema, `/v1/texts/turns/${encodeURIComponent(id)}/answer`, { method: "POST", body: answer, signal })).isDelivered,
+    // It asks the address first whether it wants that, which can take ten seconds.
+    sendEvents: (events, signal) => call(TextEventsAnswerSchema, "/v1/texts/events", { method: "POST", body: events, signal, timeoutMs: 2 * REQUEST_TIMEOUT_MS }),
+    endEvents: async (url, signal) => void (await call(z.object({}), "/v1/texts/events/end", { method: "POST", body: { url }, signal })),
   };
 }

@@ -1,28 +1,7 @@
-import { type Purchase } from "@browsernet/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { HelperError, type TextHelper } from "../src/index.ts";
+import { FakeHelper, openWithHelper } from "./fake-helper.ts";
 import { MERCHANT, World, open } from "./world.ts";
-
-/** Stands in for the owner's own agent. Each turn does what the test says. */
-class FakeHelper implements TextHelper {
-  readonly name = "Claude";
-  readonly agentId = "agent-helper";
-  readonly heard: string[] = [];
-  turns: ((signal: AbortSignal) => Promise<string>)[] = [];
-  answer(text: string, signal: AbortSignal): Promise<string> {
-    this.heard.push(text);
-    const next = this.turns.shift();
-    return next === undefined ? Promise.resolve("Nothing to say.") : next(signal);
-  }
-}
-
-async function openWithHelper(world = new World()) {
-  const helper = new FakeHelper();
-  const talk = await open(world, { helper: () => helper });
-  let requests = 0;
-  const picks = (sku: string): Promise<Purchase> => talk.service.requestPurchase({ kind: "agent", id: helper.agentId }, { merchantId: MERCHANT.id, sku, quantity: 1, maxTotal: 50_000, reason: "It fits" }, `helper-${(requests += 1)}`);
-  return { ...talk, helper, picks };
-}
 
 describe("the owner's own agent", () => {
   it("answers whole sentences, and BrowserNet asks about what it picks", async () => {
@@ -124,14 +103,83 @@ describe("the owner's own agent", () => {
     expect((await text("under $62")).at(-1)).toContain('"Keyboard two"');
     expect(world.searches.at(-1)).toMatchObject({ query: "keyboard", maxPrice: 6_200 });
     helper.turns = [async () => "I am back."];
-    expect(await text("something else entirely")).toEqual(["Claude: I am back."]);
+    // What the owner was asked about meanwhile is still theirs to answer.
+    expect(await text("something else entirely")).toEqual(["Claude: I am back.", '"Keyboard two" for $66.00 is still waiting for your YES or NO.']);
+  });
+
+  it("leaves the question about what the rules have found to BrowserNet, until it has found something itself", async () => {
+    const { text, helper, picks, hears, purchases } = await openWithHelper();
+    const busy = () => Promise.reject(new HelperError("It is at its limit.", { isAway: true }));
+    helper.turns = [busy, async () => "It has quiet keys."];
+    await text("keyboard");
+    expect(await text("why this one?")).toEqual(["Claude: It has quiet keys.", '"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
+    expect(helper.heard[1]).toMatch(/^\[BrowserNet: the owner is being asked YES or NO about something that BrowserNet itself found while you could not be reached \("Keyboard one", \$56\.00\)\./);
+    await text("yes");
+    await hears(/Pay \$56\.00 for "Keyboard one"/);
+    expect([helper.heard.length, (await purchases()).map(({ state }) => state)]).toEqual([2, ["handed_off"]]);
+
+    helper.turns = [busy, async () => (await picks("two"), "Then this one.")];
+    await text("a keyboard");
+    expect(await text("something quieter")).toEqual(["Claude: Then this one.", expect.stringContaining('"Keyboard two"\n$66.00')]);
+    expect((await purchases()).map(({ state }) => state).toSorted()).toEqual(["abandoned", "awaiting_approval", "handed_off"]);
+  });
+
+  it("hears of a search that the rules have begun, which only ends when it finds something itself", async () => {
+    const { world, receive, quiet, heard, helper, picks, purchases } = await openWithHelper();
+    let priced = (): void => undefined;
+    world.gate = new Promise((resolve) => (priced = resolve));
+    helper.turns = [() => Promise.reject(new HelperError("It is at its limit.", { isAway: true })), async () => "On it.", async () => (await picks("two"), "Then this one.")];
+    await receive("keyboard under $90");
+    await vi.waitFor(async () => expect(await purchases()).toHaveLength(1));
+    await receive("in black please");
+    await vi.waitFor(() => expect(helper.heard).toHaveLength(2));
+    expect(helper.heard[1]).toMatch(/^\[BrowserNet: because you could not be reached, BrowserNet itself is looking for "keyboard" up to \$90\.00, and asks the owner about what it finds\. It stops that as soon as you request something for them\.\]/);
+    await vi.waitFor(() => expect(heard().at(-1)).toBe("Claude: On it."));
+    priced();
+    await quiet();
+    expect(heard().at(-1)).toMatch(/^"Keyboard one"\n/);
+    await receive("something quieter");
+    await vi.waitFor(() => expect(heard().at(-1)).toMatch(/^"Keyboard two"\n/));
+    expect((await purchases()).map(({ state }) => state)).toEqual(["awaiting_approval", "abandoned"]);
+  });
+
+  it("is said to be woken once its app has agreed, and a no is confirmed before the owner has to wait", async () => {
+    const { text, helper, picks, receive, hears, heard } = await openWithHelper();
+    let come = (): void => undefined;
+    helper.turns = [async () => (await picks("one"), "This one."), (_, onWoken) => (onWoken(), new Promise((resolve) => (come = () => resolve("Then what about blue?"))))];
+    await text("a keyboard");
+    await receive("no");
+    await hears(/^OK, I turned it down\. I am waking Claude for this, which can take a minute or two\.$/);
+    come();
+    await hears(/^Claude: Then what about blue\?$/);
+    expect(heard().filter((message) => message.includes("turned it down"))).toHaveLength(1);
+  });
+
+  it("is said not to have come after every time that it was woken, even if the owner knew that before", async () => {
+    const { text, helper } = await openWithHelper();
+    const asleep = (_: AbortSignal, onWoken: () => void) => (onWoken(), new Promise<string>((_resolve, reject) => setTimeout(reject, 20, new HelperError("It was woken, but has not come for your text.", { isAway: true }))));
+    const resting = () => Promise.reject(new HelperError("It was woken, but has not come for your text.", { isAway: true }));
+    helper.turns = [asleep, resting, asleep];
+    const said = "Claude did not answer. It was woken, but has not come for your text. Until it is back I answer myself, and I only know simple words.";
+    const heard = [await text("keyboard"), await text("under $62"), await text("under $61")];
+    expect(heard.map((messages) => messages.includes(said))).toEqual([true, false, true]);
+  });
+
+  it("is not blamed on the owner's choice, and leaves a plain no plain, while it is away", async () => {
+    const { text, helper } = await openWithHelper();
+    const away = () => Promise.reject(new HelperError("It cannot be reached right now.", { isAway: true }));
+    helper.turns = [away, away, away];
+    await text("keyboard");
+    expect(await text("is it loud?")).toEqual([expect.stringMatching(/^Only Claude can answer questions about an item, and it is not there right now\. Ask again later, or reply YES to buy it/), '"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
+    // A slip of the finger goes to the agent, and is about the same item when it comes back unanswered.
+    expect(await text("npo")).toEqual([expect.stringContaining('"Keyboard two"')]);
   });
 
   it("says only once that it is away, and again after it was back", async () => {
     const { text, helper } = await openWithHelper();
     const away = () => Promise.reject(new HelperError("It is not listening right now.", { isAway: true }));
     helper.turns = [away, away, async () => "I am back.", away];
-    const said = "Claude did not answer. It is not listening right now. I answer this one myself, and I only know simple words.";
+    const said = "Claude did not answer. It is not listening right now. Until it is back I answer myself, and I only know simple words.";
     const heard = [await text("keyboard"), await text("under $62"), await text("hello"), await text("a keyboard")];
     expect(heard.map((messages) => messages.filter((message) => message === said).length)).toEqual([1, 0, 0, 1]);
     // The rules answer all the same.
@@ -171,7 +219,7 @@ describe("the owner's own agent", () => {
     helper.turns = [async () => (await picks("one"), "A good one."), () => Promise.reject(new HelperError("It is at its limit.")), () => Promise.reject(new HelperError("It is at its limit."))];
     await text("a keyboard");
     expect(await text("anything cheaper?")).toEqual(["Claude did not answer. It is at its limit. Text me again what you want.", '"Keyboard one" for $56.00 is still waiting for your YES or NO.']);
-    expect(await text("no")).toEqual(["Claude did not answer. It is at its limit. Text me again what you want."]);
+    expect(await text("no")).toEqual(["OK, I turned it down. Claude did not answer. It is at its limit. Text me again what you want."]);
     expect(world.searches).toEqual([]);
     expect((await purchases()).map(({ state }) => state)).toEqual(["abandoned"]);
   });

@@ -16,6 +16,7 @@ import {
   PurchaseStateSchema,
   ShipmentSchema,
   type Receipt,
+  type StoreRecord,
   replaceUnseen,
   TotalsSchema,
 } from "@browsernet/contracts";
@@ -71,6 +72,7 @@ export const PurchaseViewSchema = z.object({
     .object({ totals: TotalsSchema, currency: CurrencySchema, display_total: z.string(), expires_at: z.string() })
     .nullable()
     .describe("Amounts are in minor units"),
+  store_record: z.string().nullable().describe("What BrowserNet found out about the store itself. Use it when the owner asks whether they can trust the store"),
   cautions: z.array(z.string()).describe("What the owner should know before approving"),
   wallet_approval_url: z.string().nullable().describe("For the owner, not for you"),
   order: OrderViewSchema.nullable(),
@@ -183,6 +185,7 @@ export function purchaseView(purchase: Purchase): PurchaseView {
             display_total: formatMoney(quote.totals.total, quote.currency),
             expires_at: quote.expiresAt,
           },
+    store_record: purchase.store === null ? null : recordOf(purchase.store),
     cautions: purchase.cautions.map(cautionText),
     wallet_approval_url: webUrl(purchase.walletApprovalUrl ?? undefined) ?? null,
     order: purchase.order === null ? null : orderView(purchase.order),
@@ -234,6 +237,7 @@ export function purchaseText(view: PurchaseView): string {
     const limit = formatMoney(view.max_total, view.quote.currency);
     lines.push(`Quoted total: ${view.quote.display_total}, all in. Your limit: ${limit}. The quote expires at ${view.quote.expires_at}.`);
   }
+  if (view.store_record !== null) lines.push(`The store, as BrowserNet checked it: ${view.store_record}.`);
   lines.push(...view.cautions.map((caution) => `Caution: ${caution}`));
   if (view.order !== null) lines.push(orderText(view.order));
   if (view.order_checked_at !== null) lines.push(`The merchant last said so at ${view.order_checked_at}.`);
@@ -292,6 +296,7 @@ const OfferViewSchema = z.object({
   available: z.boolean().describe("What the catalog says. It can be out of date, and the live quote decides"),
   condition: z.enum(["new", "secondhand"]).nullable().describe("Null means that the catalog does not say"),
   store: z.string(),
+  store_record: z.string().optional().describe("What BrowserNet found out about the store itself. Use it when the owner asks whether they can trust the store"),
   options: z.string().describe("The variant, such as Size: M"),
   url: z.string().optional(),
 });
@@ -300,13 +305,15 @@ export const ProductViewSchema = z.object({
   product_id: z.string(),
   title: z.string(),
   description: z.string(),
-  rating: z.string().optional(),
+  rating: z.string().optional().describe("For the product, whoever sells it. It says nothing about the store"),
   choices: z.array(z.string()).describe("What the product comes in"),
   offers: z.array(OfferViewSchema),
 });
 type ProductView = z.infer<typeof ProductViewSchema>;
 
 export const ProductPageViewSchema = z.object({ notice: z.string(), products: z.array(ProductViewSchema), next_cursor: z.string().nullable(), notices: z.array(z.string()) });
+
+const recordOf = ({ site, since, ratings }: StoreRecord): string => `${cleanText(site, 253)}, registered in ${since.slice(0, 4)}, ${ratings.value} of 5 from ${ratings.count} ratings of its own`;
 
 function offerView(offer: Offer): z.infer<typeof OfferViewSchema> {
   const url = webUrl(offer.url ?? undefined);
@@ -319,6 +326,7 @@ function offerView(offer: Offer): z.infer<typeof OfferViewSchema> {
     available: offer.available,
     condition: offer.condition,
     store: cleanText(offer.merchantName),
+    ...(offer.store === null ? {} : { store_record: recordOf(offer.store) }),
     options: cleanText(offer.options.map(({ name, label }) => `${name}: ${label}`).join(", ")),
     ...(url === undefined ? {} : { url }),
   };

@@ -1,4 +1,4 @@
-import { AgentNameSchema, type ConnectApproval, IncomingTextSchema, PhoneSetupSchema, TextHelperIdSchema } from "@browsernet/contracts";
+import { AgentNameSchema, ClaudeTaskSchema, type ConnectApproval, IncomingTextSchema, PhoneSetupSchema, TextHelperIdSchema } from "@browsernet/contracts";
 import { z } from "zod";
 import { desktopConfig } from "./agent-apps.ts";
 import { AgentIdSchema, type ApiProblem, type ApiResult, ConnectIdSchema, type OwnerApi } from "./api.ts";
@@ -69,6 +69,18 @@ export async function chooseHelper(headers: HeaderReader, form: FormData, source
   });
 }
 
+/** People also paste the whole command that Claude shows as an example, so both are looked for in all of it. */
+export async function wakeByTask(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
+  const agentId = AgentIdSchema.safeParse(form.get("agentId"));
+  if (!agentId.success) return refused("This request was incomplete, so it was not sent.");
+  const given = `${form.get("address")}\n${form.get("token")}`;
+  const address = ClaudeTaskSchema.shape.address.safeParse(/https:\/\/api\.anthropic\.com\/[\w/-]+\/fire(?![\w/-])/.exec(given)?.[0]);
+  if (!address.success) return refused("This is not a Fire URL from Claude. It begins with https://api.anthropic.com and ends with /fire.");
+  const token = ClaudeTaskSchema.shape.token.safeParse(/sk-ant-[\w-]+/.exec(given)?.[0]);
+  if (!token.success) return refused("This is not a token from Claude. It begins with sk-ant- and is shown once, when you make it.");
+  return runAnswered(headers, source, (api) => api.wakeByTask({ agentId: agentId.data, address: address.data, token: token.data }));
+}
+
 export async function disconnectAgent(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
   const id = AgentIdSchema.safeParse(form.get("agentId"));
   if (!id.success) return refused("This request was incomplete, so it was not sent.");
@@ -100,12 +112,14 @@ const NEW_AGENT = "new";
 function readApproval(form: FormData): ConnectApproval | null {
   const choice = z.string().safeParse(form.get("agent") ?? NEW_AGENT);
   if (!choice.success) return null;
+  // An app that is only there for the texts leaves nothing to choose.
+  const texts = form.has("asksAboutTexts") ? { answersTexts: form.get("answersTexts") === "yes" } : {};
   if (choice.data !== NEW_AGENT) {
     const agentId = AgentIdSchema.safeParse(choice.data);
-    return agentId.success ? { agentId: agentId.data } : null;
+    return agentId.success ? { agentId: agentId.data, ...texts } : null;
   }
   const name = AgentNameSchema.safeParse(form.get("name"));
-  return name.success ? { name: name.data } : null;
+  return name.success ? { name: name.data, ...texts } : null;
 }
 
 /** Gives the address that takes the owner back to the app, which then finishes the connection. */

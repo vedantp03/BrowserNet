@@ -30,6 +30,9 @@ export interface Received {
   token: string | null;
 }
 
+/** For whoever asks how old a store's site is. */
+export const LONG_AGO = "2017-03-30T00:00:00.000Z";
+
 /** Fields and wording follow what mcp.shop.com answered on 2026-12-21. */
 function variant(): Json {
   return {
@@ -43,6 +46,7 @@ function variant(): Json {
     condition: ["new"],
     seller: { id: "gid://shopify/Shop/19384807", name: "Merinos", url: SITE, domain: STORE },
     requires: { shipping: true, selling_plan: false },
+    rating: { value: 4.7, scale_min: 1, scale_max: 5, count: 342 },
   };
 }
 

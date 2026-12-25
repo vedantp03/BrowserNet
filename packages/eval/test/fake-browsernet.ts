@@ -148,6 +148,7 @@ export async function startFake(options: FakeOptions) {
         merchantName: "Sandbox",
         hold: null,
         listing: null,
+        store: null,
         quote: null,
         payer: "browsernet",
         quoteHash: null,

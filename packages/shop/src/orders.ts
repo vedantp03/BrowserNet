@@ -1,6 +1,6 @@
 import type { Order, OrderCandidate, Shipment } from "@browsernet/contracts";
 import { z } from "zod";
-import { readable } from "./catalog.ts";
+import { readable } from "./readable.ts";
 import { siteHost } from "./store-domain.ts";
 import { plain, webUrl } from "./text.ts";
 

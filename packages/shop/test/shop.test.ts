@@ -1,10 +1,13 @@
 import { CheckoutHalt, MerchantSchema, Secret, type CredentialHandle, type ExecuteHooks, type ObservedCheckout, type Order, type QuoteResult, type RouteContext } from "@browsernet/contracts";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findPlayMerchant, findShopMerchant, isStoreDomain, type SecretStore, type ShopAccount, withPlayMoney } from "../src/index.ts";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findPlayMerchant, findShopMerchant, isStoreDomain, type SecretStore, type ShopAccount, type StoreTrust, type Verdict, withPlayMoney } from "../src/index.ts";
 import { ADDRESS, FakeShop, KEY, PAY_PAGE, PRODUCT, product, SITE, STORE, TOKEN, VARIANT } from "./fake-shop.ts";
 
 const market = { country: "US", currency: "USD" };
 const signal = new AbortController().signal;
+const RECORD = { site: "merino.example", since: "2017-03-30T00:00:00.000Z", ratings: { count: 342, value: 4.7 } };
+/** How BrowserNet checks stores has its own tests. */
+const everyStore: StoreTrust = { check: async () => ({ kind: "trusted", record: RECORD }) };
 let shop: FakeShop;
 let now: number;
 const accounts: ShopAccount[] = [];
@@ -38,7 +41,7 @@ function account(secrets: SecretStore = signedIn()): ShopAccount {
 }
 
 function route(secrets?: SecretStore) {
-  return createShopRoute({ client: client(), account: account(secrets), country: "US", clock: () => now, secondLookMs: 1 });
+  return createShopRoute({ client: client(), account: account(secrets), country: "US", trust: everyStore, clock: () => now, secondLookMs: 1 });
 }
 
 function context(changes: Partial<RouteContext> = {}): RouteContext & { notes: unknown[] } {
@@ -97,7 +100,7 @@ describe("store domains", () => {
 
 describe("searching", () => {
   it("returns what a purchase request needs, as plain text, without asking as the owner", async () => {
-    const page = await createShopCatalog({ client: client(), market }).search({ query: "wool socks", maxPrice: 2_000, merchantId: STORE, condition: "new" }, signal);
+    const page = await createShopCatalog({ client: client(), market, trust: everyStore }).search({ query: "wool socks", maxPrice: 2_000, merchantId: STORE, condition: "new" }, signal);
     expect(page).toEqual({
       products: [
         {
@@ -118,6 +121,7 @@ describe("searching", () => {
               condition: "new",
               url: `${SITE}/products/merino-wool-socks?variant=44081021911110`,
               imageUrl: "https://cdn.shopify.com/s/files/1/1938/socks.png",
+              store: RECORD,
             },
           ],
         },
@@ -137,16 +141,16 @@ describe("searching", () => {
       product({ variants: [{ ...offer, price: { amount: 600, currency: "GBP" } }] }),
       product({ variants: [{ ...offer, price: "free" }, { ...offer, requires: { selling_plan: true } }] }),
     ];
-    const { products, notices } = await createShopCatalog({ client: client(), market }).search({ query: "socks" }, signal);
+    const { products, notices } = await createShopCatalog({ client: client(), market, trust: everyStore }).search({ query: "socks" }, signal);
     expect(products.map(({ offers }) => offers.map(({ available }) => available))).toEqual([[false]]);
     // An agent that sees nothing has to know that there was something.
-    expect(notices[0]).toMatch(/^2 of 3 results on this page were left out\. .*USD/);
+    expect(notices[0]).toMatch(/^2 of 3 results were left out\. .*USD/);
   });
 
   it("keeps to the price limits, which Shop only applies roughly, and refuses limits that cross", async () => {
     const [offer] = (product()["variants"] ?? []) as Record<string, unknown>[];
     shop.products = [product(), product({ variants: [{ ...offer, price: { amount: 1_300, currency: "USD" } }] })];
-    const catalog = createShopCatalog({ client: client(), market });
+    const catalog = createShopCatalog({ client: client(), market, trust: everyStore });
     expect((await catalog.search({ query: "mug", maxPrice: 1_200 }, signal)).products).toHaveLength(1);
     await expect(catalog.search({ query: "mug", minPrice: 2, maxPrice: 1 }, signal)).rejects.toThrow(/minPrice must not be above maxPrice/);
     await expect(catalog.search({ query: "mug", limit: 11 }, signal)).rejects.toThrow();
@@ -157,14 +161,14 @@ describe("searching", () => {
     shop.override = () => ({
       body: { result: { structuredContent: { products: [product({ variants: [{ ...offer, condition: ["secondhand"] }] })], messages: [{ type: "info", code: "pagination_limit_clamped", content: "Sign in for higher page limits." }, { type: "info", code: "pagination_depth_capped", content: "Sign in to paginate further." }] } } },
     });
-    const { products, notices } = await createShopCatalog({ client: client(), market }).search({ query: "switch" }, signal);
+    const { products, notices } = await createShopCatalog({ client: client(), market, trust: everyStore }).search({ query: "switch" }, signal);
     expect(products[0]?.offers[0]?.condition).toBe("secondhand");
     expect(notices).toEqual([expect.stringContaining("narrower search")]);
   });
 
   it("reads texts the way a browser shows them", async () => {
     shop.products = [product({ title: "Caf&eacute; &#x27;Noir&#39; &hellip;", description: { plain: `<style>${".a{color:red}".repeat(3_000)}</style><p>Gr&uuml;n &AMP; <b>gut</b></p><script>open(` } }), product({ title: `${"x".repeat(198)}\u{1f9e6}\u{1f9e6}` })];
-    const { products } = await createShopCatalog({ client: client(), market }).search({ query: "a" }, signal);
+    const { products } = await createShopCatalog({ client: client(), market, trust: everyStore }).search({ query: "a" }, signal);
     expect(products[0]).toMatchObject({ title: "Café 'Noir' …", description: "Grün & gut" });
     expect(products[1]?.title).toBe(`${"x".repeat(198)}…`);
   });
@@ -173,7 +177,7 @@ describe("searching", () => {
     const parts = ["<", "<!--", "<!-- --", "<script", "<script>", "</script", "<script></script ", "&", "&#", "&#x", "<a ", " ", "\u200b", "\u2800"];
     shop.products = parts.map((part) => product({ title: part.repeat(20_000), description: { plain: part.repeat(Math.ceil(300_000 / part.length)) } }));
     const started = process.cpuUsage();
-    expect((await createShopCatalog({ client: client(), market }).search({ query: "a" }, signal)).products).toHaveLength(parts.length);
+    expect((await createShopCatalog({ client: client(), market, trust: everyStore }).search({ query: "a" }, signal)).products).toHaveLength(parts.length);
     expect(process.cpuUsage(started).user / 1_000).toBeLessThan(3_000);
   });
 
@@ -181,7 +185,7 @@ describe("searching", () => {
     const [offer] = product()["variants"] as [{ seller: object }];
     const linkOf = async (url: string | null, seller: object = {}) => {
       shop.products = [product({ variants: [{ ...offer, url, seller: { ...offer.seller, ...seller } }] })];
-      return (await createShopCatalog({ client: client(), market }).search({ query: "a" }, signal)).products[0]?.offers[0]?.url;
+      return (await createShopCatalog({ client: client(), market, trust: everyStore }).search({ query: "a" }, signal)).products[0]?.offers[0]?.url;
     };
     const page = `${SITE}/products/socks`;
     expect(await linkOf(page)).toBe(page);
@@ -192,7 +196,7 @@ describe("searching", () => {
   });
 
   it("looks up one product with the wanted options", async () => {
-    const catalog = createShopCatalog({ client: client(), market });
+    const catalog = createShopCatalog({ client: client(), market, trust: everyStore });
     const options = [{ name: "Color", label: "White" }];
     expect((await catalog.lookup({ productId: PRODUCT, options }, signal)).offers).toHaveLength(1);
     expect(shop.received[0]?.args).toMatchObject({ catalog: { id: PRODUCT, selected: options } });
@@ -200,14 +204,14 @@ describe("searching", () => {
   });
 
   it("does not answer with other variants when the wanted one does not exist", async () => {
-    const lookup = createShopCatalog({ client: client(), market }).lookup({ productId: PRODUCT, options: [{ name: "Color", label: "Purple" }] }, signal);
+    const lookup = createShopCatalog({ client: client(), market, trust: everyStore }).lookup({ productId: PRODUCT, options: [{ name: "Color", label: "Purple" }] }, signal);
     await expect(lookup).rejects.toMatchObject({ code: "NOT_FOUND", message: "This product does not come in Color Purple. It comes in Color: White, Black." });
   });
 
   it("does not call a size sold out when that is only true for a color nobody asked for", async () => {
     const options = [{ name: "Color", values: [{ label: "White", available: true, exists: true }] }, { name: "Size", values: [{ label: "L", available: false, exists: true }, { label: "XXL", exists: false }] }];
     shop.products = [product({ options })];
-    const catalog = createShopCatalog({ client: client(), market });
+    const catalog = createShopCatalog({ client: client(), market, trust: everyStore });
     const sizes = async (chosen?: { name: string; label: string }[]) => (await catalog.lookup({ productId: PRODUCT, ...(chosen === undefined ? {} : { options: chosen }) }, signal)).choices[1]?.values.map(({ available }) => available);
     expect(await sizes()).toEqual([null, false]);
     expect(await sizes([{ name: "Color", label: "White" }])).toEqual([false, false]);
@@ -215,7 +219,7 @@ describe("searching", () => {
 });
 
 describe("the client", () => {
-  const search = () => createShopCatalog({ client: client(), market }).search({ query: "socks" }, signal);
+  const search = () => createShopCatalog({ client: client(), market, trust: everyStore }).search({ query: "socks" }, signal);
   const limited = (seconds: number) => ({ body: { result: { isError: true, content: [], _meta: { "com.shopify/error": { code: "rate_limited", retry_after: seconds } } } } });
 
   it("repeats a read that got no answer", async () => {
@@ -238,7 +242,7 @@ describe("the client", () => {
   });
 
   it("waits as long as the answer's header says", async () => {
-    const catalog = createShopCatalog({ client: client(), market });
+    const catalog = createShopCatalog({ client: client(), market, trust: everyStore });
     shop.override = () => ({ status: 429, headers: { "retry-after": "600" } });
     await expect(catalog.search({ query: "a" }, signal)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     shop.override = () => undefined;
@@ -255,7 +259,7 @@ describe("the client", () => {
   });
 
   it("does not ask again before Shop allows it", async () => {
-    const catalog = createShopCatalog({ client: client(), market });
+    const catalog = createShopCatalog({ client: client(), market, trust: everyStore });
     shop.override = () => limited(60);
     await expect(catalog.search({ query: "a" }, signal)).rejects.toMatchObject({ code: "RATE_LIMITED" });
     shop.override = () => undefined;
@@ -285,7 +289,7 @@ describe("the client", () => {
       stop.abort(new Error("stop"));
       return { status: 503 };
     };
-    await expect(createShopCatalog({ client: client(), market }).search({ query: "a" }, stop.signal)).rejects.toThrow("stop");
+    await expect(createShopCatalog({ client: client(), market, trust: everyStore }).search({ query: "a" }, stop.signal)).rejects.toThrow("stop");
   });
 });
 
@@ -1001,7 +1005,7 @@ describe("the Shop account", () => {
         if (tool === "create_checkout" && shop.calls(tool).length === 1) shop.tokens.clear();
         return undefined;
       };
-      const result = await createShopRoute({ client: client(), account: connection, country: "US" }).quote(context());
+      const result = await createShopRoute({ client: client(), account: connection, country: "US", trust: everyStore }).quote(context());
       expect(result).toMatchObject({ kind: "quoted" });
       expect(shop.calls("create_checkout")).toHaveLength(2);
       expect(await connection.status()).toMatchObject({ state: "connected" });
@@ -1009,7 +1013,7 @@ describe("the Shop account", () => {
 
     it("renews a refused token once for all purchases that find out at the same moment", async () => {
       const { connection } = await signIn();
-      const prices = createShopRoute({ client: client(), account: connection, country: "US" });
+      const prices = createShopRoute({ client: client(), account: connection, country: "US", trust: everyStore });
       for (let round = 1; round <= 5; round += 1) {
         now += 5 * MINUTE;
         shop.tokens.clear();
@@ -1028,7 +1032,7 @@ describe("the Shop account", () => {
       shop.override = ({ tool }) => (tool === "create_checkout" ? { body: { jsonrpc: "2.0", id: 1, result: { isError: true, content: [], _meta: { "com.shopify/error": { code: "sign_in_required" } } } } } : undefined);
       for (const { connection: used, wants } of [lasting, fromPhone]) {
         const before = shop.calls("create_checkout").length;
-        const result = await createShopRoute({ client: client(), account: used, country: "US" }).quote(context());
+        const result = await createShopRoute({ client: client(), account: used, country: "US", trust: everyStore }).quote(context());
         expect(result).toMatchObject({ kind: "failed", failure: { code: "MERCHANT_ERROR", message: expect.stringContaining("although Shop does") } });
         expect(shop.calls("create_checkout")).toHaveLength(before + 1);
         expect(await used.status()).toMatchObject({ state: "connected" });
@@ -1151,5 +1155,37 @@ describe("the Shop account", () => {
       expect(await connection.token()).toBeUndefined();
       expect(shop.forms).toHaveLength(0);
     });
+  });
+});
+
+describe("a store that BrowserNet does not trust", () => {
+  const checkout = () => shop.received.filter(({ tool }) => tool === "create_checkout");
+  const priced = (verdict: Verdict) => createShopRoute({ client: client(), account: account(), country: "US", trust: { check: async () => verdict } }).quote(context());
+
+  it("gets no checkout, also when an agent asks for it by its name", async () => {
+    expect(await priced({ kind: "refused", reason: "This store is too new." })).toMatchObject({ kind: "failed", failure: { code: "STORE_NOT_TRUSTED", message: "This store is too new." } });
+    expect(await priced({ kind: "unknown", reason: "Try again in a moment." })).toMatchObject({ kind: "failed", failure: { code: "MERCHANT_ERROR", message: "Try again in a moment." } });
+    expect(checkout()).toEqual([]);
+  });
+
+  it("gets no payment either when it was blocked after the owner had read the price", async () => {
+    let verdict: Verdict = { kind: "trusted", record: RECORD };
+    const asked: unknown[] = [];
+    const route = createShopRoute({ client: client(), account: account(), country: "US", trust: { check: async (seller, _, isBuying) => (asked.push([seller, isBuying]), verdict) } });
+    const quoted = await route.quote(context());
+    if (quoted.kind !== "quoted") throw new Error(JSON.stringify(quoted));
+    const never = { authorizePayment: () => Promise.reject(new Error("no")), commitSubmit: () => Promise.reject(new Error("no")), confirmHandoff: vi.fn(async () => undefined) };
+    for (const [refusal, code] of [[{ kind: "refused", reason: "BrowserNet does not buy from this store." }, "STORE_NOT_TRUSTED"], [{ kind: "unknown", reason: "Try again in a moment." }, "MERCHANT_ERROR"]] as const) {
+      verdict = refusal;
+      expect(await route.execute(context(), quoted.quote, quoted.routeState, never)).toMatchObject({ kind: "failed", failure: { code, message: refusal.reason } });
+    }
+    expect(never.confirmHandoff).not.toHaveBeenCalled();
+    expect(asked.slice(1)).toEqual(Array.from({ length: 2 }, () => [{ domain: STORE, url: SITE }, true]));
+    verdict = { kind: "trusted", record: RECORD };
+    expect(await route.execute(context(), quoted.quote, quoted.routeState, never)).toMatchObject({ kind: "handoff" });
+  });
+
+  it("is told from one that it trusts, with what speaks for that one", async () => {
+    expect(await priced({ kind: "trusted", record: RECORD })).toMatchObject({ kind: "quoted", store: RECORD });
   });
 });

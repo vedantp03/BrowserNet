@@ -44,8 +44,11 @@ export const ConnectRequestSchema = SignInOriginSchema.extend({
 });
 export type ConnectRequest = z.infer<typeof ConnectRequestSchema>;
 
+/** Whether it is to answer the owner's texts. Left out, that stays as it is. */
+const AnswersTextsSchema = z.boolean().optional();
+
 /** The owner's yes to a connect request: as a new agent under this name, or as an earlier one. */
-export const ConnectApprovalSchema = z.union([z.strictObject({ name: AgentNameSchema }), z.strictObject({ agentId: z.string().min(1).max(100) })]);
+export const ConnectApprovalSchema = z.union([z.strictObject({ name: AgentNameSchema, answersTexts: AnswersTextsSchema }), z.strictObject({ agentId: z.string().min(1).max(100), answersTexts: AnswersTextsSchema })]);
 export type ConnectApproval = z.infer<typeof ConnectApprovalSchema>;
 
 /** Where the owner's browser goes next, so that the app learns the decision. */

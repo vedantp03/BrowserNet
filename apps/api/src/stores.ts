@@ -1,6 +1,6 @@
 import type { AppInfo, Buyer, ProductCatalog, PurchaseService, Secret, StoreAccount, WalletAdapter } from "@browsernet/contracts";
 import { createPurchaseService, type Store } from "@browsernet/core";
-import { createShopAccount, createShopCatalog, createShopClient, createShopRoute, findPlayMerchant, findShopMerchant, type ShopRegistration, withPlayMoney } from "@browsernet/shop";
+import { createDomainAges, createShopAccount, createShopCatalog, createShopClient, createShopRoute, createStoreTrust, findPlayMerchant, findShopMerchant, type ShopRegistration, withPlayMoney } from "@browsernet/shop";
 import { createSandboxWallet } from "@browsernet/wallet";
 import type { Closer } from "./closers.ts";
 import type { SecretFile } from "@browsernet/contracts/secret-file";
@@ -26,8 +26,10 @@ export interface StoresOptions {
   /** BrowserNet's own registration with Shop, whose sign-ins it can renew. Without one, owners sign in every hour. */
   shopRegistration?: { clientId: string; clientSecret: Secret };
   timing?: ServiceDeps["timing"];
-  /** Where Shop is. Only tests change it. */
-  shop?: { url: string; authUrl: string };
+  /** Stores that nobody can buy from here, by their site or their name at Shopify. */
+  blockedStores?: readonly string[];
+  /** Where Shop is, and since when all the stores there have had their sites. Only tests change it, and no test asks a real registry. */
+  shop?: { url: string; authUrl: string; sitesSince: string };
 }
 
 /** What one owner needs to buy from real stores. */
@@ -61,9 +63,12 @@ const NO_BUYER: Buyer = {
 };
 
 /** Real stores, through Shop. BrowserNet prepares and checks the checkout, and the owner pays on the store's page, unless it is all with play money. */
-export function createStores({ country = "US", currency = "USD", perPurchaseCap = 200_000, dailyCap = 500_000, playMoney = false, shopRegistration, timing, shop }: StoresOptions, consoleUrl: string): Stores {
+export function createStores({ country = "US", currency = "USD", perPurchaseCap = 200_000, dailyCap = 500_000, playMoney = false, shopRegistration, timing, blockedStores, shop }: StoresOptions, consoleUrl: string): Stores {
   const client = createShopClient(shop && { url: shop.url });
-  const catalog = createShopCatalog({ client, market: { country, currency } });
+  const market = { country, currency };
+  // One for everybody, so that a store is only looked at once.
+  const trust = createStoreTrust({ client, market, ages: shop === undefined ? createDomainAges() : async () => Date.parse(shop.sitesSince), ...(blockedStores && { blocked: blockedStores }) });
+  const catalog = createShopCatalog({ client, market, trust });
   const registration: ShopRegistration | undefined = shopRegistration && { ...shopRegistration, redirectUri: `${consoleUrl}${SHOP_CALLBACK}` };
 
   return {
@@ -72,7 +77,7 @@ export function createStores({ country = "US", currency = "USD", perPurchaseCap 
     async open({ id, store, accountFile, closers }) {
       const account = createShopAccount({ client, secrets: accountFile, ...(registration && { registration }), ...(shop && { authUrl: shop.authUrl }) });
       closers.push(() => account.close());
-      const route = createShopRoute({ client, account, country });
+      const route = createShopRoute({ client, account, country, trust });
       const service = createPurchaseService({
         store,
         merchants: [],

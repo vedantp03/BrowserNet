@@ -280,7 +280,7 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   await capture(browser, app.origin, { textsnophoton: "/texts" });
 
   // Where people share a BrowserNet, their agents are somewhere else.
-  const agent = { kind: "agent" as const, problem: null };
+  const agent = { kind: "agent" as const, problem: null, canBeWoken: false, app: null, trouble: null };
   const available = [{ ...agent, id: "agt_a", name: "Codex, by text", isListening: true }, { ...agent, id: "agt_b", name: "Claude \u202e<b>with a name that goes on and on and on</b>", isListening: false }];
   api.info = { ...info, hasAccounts: true, stdio: null, mcpUrl: "https://browsernet.example/mcp" };
   api.helpers = { chosen: null, available };
@@ -289,6 +289,16 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   await capture(browser, app.origin, { answeragent: "/texts", connecttakes: "/connect/cr_texts" }, (page) => page.evaluate(() => document.querySelectorAll("details").forEach((more) => (more.open = true))));
   api.helpers = { chosen: "agt_b", available };
   await capture(browser, app.origin, { answeraway: "/texts" });
+  for (const app_ of ["claude", "chatgpt"] as const) {
+    api.helpers = { chosen: "agt_c", available: [{ ...agent, id: "agt_c", name: app_ === "claude" ? "Claude" : "ChatGPT", isListening: false, app: app_ }] };
+    await capture(browser, app.origin, { [`wake${app_}`]: "/texts" });
+  }
+  api.helpers = { chosen: "agt_c", available: [{ ...agent, id: "agt_c", name: "Claude", isListening: false, app: "claude", canBeWoken: true }] };
+  await capture(browser, app.origin, { wokenclaude: "/texts", connectsecond: "/connect/cr_local" });
+  for (const [app_, trouble] of [["claude", "refused"], ["claude", "limit"], ["chatgpt", "silent"]] as const) {
+    api.helpers = { chosen: "agt_c", available: [{ ...agent, id: "agt_c", name: app_ === "claude" ? "Claude" : "ChatGPT", isListening: false, app: app_, canBeWoken: true, trouble }] };
+    await capture(browser, app.origin, { [`${app_}${trouble}`]: "/texts" });
+  }
   Object.assign(api, { info, helpers: { ...helpers, chosen: null } });
 }
 
@@ -554,26 +564,30 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await page.getByLabel("Name for this agent").fill("Codex at home");
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.waitForURL("http://127.0.0.1:52001/callback?code=one-time&state=xyz");
-  check("a yes carries the chosen name and returns to the app", posts().at(-1)?.body === JSON.stringify({ name: "Codex at home" }));
+  check("a yes carries the chosen name and returns to the app", posts().at(-1)?.body === JSON.stringify({ name: "Codex at home", answersTexts: true }));
   await page.goto(`${app.origin}/connect/cr_local`);
   await page.getByLabel(/^Yes, it is Claude Code/).check();
   check("an agent that is already known needs no name", (await page.getByLabel("Name for this agent").count()) === 0);
+  await page.getByLabel(/^Let it answer my texts/).uncheck();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.waitForURL("http://localhost:52000/callback?code=one-time&state=xyz");
-  check("it comes back as the same agent", posts().at(-1)?.body === JSON.stringify({ agentId: "agt_old" }));
+  check("it comes back as the same agent", posts().at(-1)?.body === JSON.stringify({ agentId: "agt_old", answersTexts: false }));
   await page.goto(`${app.origin}/connect/cr_site`);
   check("a website is called one, and its name stays text", (await page.getByText("This is a website, not an app on this device.").isVisible()) && (await page.locator("h1 b").count()) === 0 && !(await page.locator("h1").innerText()).includes("\u202e"));
 
-  check("an app that only shops does not ask for the texts", (await page.getByText("Your texts", { exact: true }).count()) === 0);
+  check("nobody answers yet, so any app may, unless the owner says no", await page.getByLabel(/^Let it answer my texts/).isChecked());
   await page.goto(`${app.origin}/connect/cr_texts`);
   check("one that would answer the texts says so first", (await page.getByRole("heading", { level: 1 }).innerText()) === "Let Codex shop for you and answer your texts?" && (await page.getByText("Your YES or NO to a price goes to BrowserNet alone.").isVisible()));
 
   const { helpers } = api;
-  api.helpers = { chosen: "agt_old", available: [{ id: "agt_old", name: "Claude Code", kind: "agent", problem: null, isListening: true }] };
+  api.helpers = { chosen: "agt_old", available: [{ id: "agt_old", name: "Claude Code", kind: "agent", problem: null, isListening: true, canBeWoken: false, app: null, trouble: null }] };
   await page.reload();
   check("and who would not answer any more", await page.getByText("Claude Code answers your texts now. It stops once you connect this one").isVisible());
   await page.goto(`${app.origin}/connect/cr_posing`);
-  check("an app that would be taken for the agent that has the texts would get them, and is told apart from others", await page.getByText("This app would see everything that agent has asked for, and get what you text to BrowserNet.").isVisible());
+  const letAnswer = page.getByLabel(/^Let it answer my texts/);
+  check("no app takes the texts from the agent that has them by itself", !(await letAnswer.isChecked()) && (await page.getByText("Claude Code answers now, and would stop.").isVisible()));
+  await page.getByLabel(/^Yes, it is Claude Code/).check();
+  check("and that agent keeps them when it connects again", (await letAnswer.isChecked()) && (await page.getByText("answers now, and would stop.").count()) === 0);
   await page.screenshot({ path: join(SHOTS, "takes-texts.desktop-light.png"), fullPage: true });
   api.helpers = helpers;
   const onPhone = await signedIn(browser, { viewport: { width: 390, height: 844 }, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1" });

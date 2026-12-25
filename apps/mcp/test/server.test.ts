@@ -432,6 +432,22 @@ describe("finding products", () => {
     for (const part of ["gid://shopify/ProductVariant/1", 'next_cursor: "next"', "Showing close matches."]) expect(text).toContain(part);
   });
 
+  it("says what is known about a store, apart from the rating that all sellers of a product share", async () => {
+    const store = { site: "socks.example", since: "2013-05-01T00:00:00.000Z", ratings: { count: 342, value: 4.7 } };
+    const known = "socks.example, registered in 2013, 4.7 of 5 from 342 ratings of its own";
+    const [offer] = PRODUCT.offers;
+    const { call } = await connect(({ url }) => ok(url.includes("/products/") ? { products: [{ ...PRODUCT, offers: [{ ...offer, store }] }], nextCursor: null, notices: [] } : purchase({ store })));
+    expect((await call("search_products", { query: "socks" })).data).toMatchObject({ products: [{ rating: "4.5 of 5 from 12 ratings", offers: [{ store_record: known }] }] });
+    const asked = await call("get_purchase", { purchase_id: "pur_1" });
+    expect(asked.data).toMatchObject({ purchase: { store_record: known } });
+    expect(asked.text).toContain(`The store, as BrowserNet checked it: ${known}.`);
+  });
+
+  it("tells the agent why nothing is left", async () => {
+    const { call } = await connect(() => ok({ products: [], nextCursor: null, notices: ["Items from 3 stores were left out."] }));
+    expect((await call("search_products", { query: "socks" })).text).toMatch(/^Nothing was found\..*Items from 3 stores were left out\./s);
+  });
+
   it("looks one up with exact options", async () => {
     const { api, call } = await connect(() => ok(PRODUCT));
     const options = [{ name: "Size", label: "M" }];
@@ -526,9 +542,9 @@ describe("answering the owner's texts", () => {
   const TURN = { id: "text_1", text: "The owner texts: a mug", instructions: "Keep it short." };
 
   it("hands over a text with the rules for it, and sends the answer", async () => {
-    const { api, call } = await connect((request) => ok(request.url.endsWith("/next") ? { isChosen: true, turn: { ...TURN, expiresAt: new Date(Date.now() + 240_000).toISOString() }, isOver: false } : { isDelivered: true }));
+    const { api, call } = await connect((request) => ok(request.url.endsWith("/next") ? { isChosen: true, turn: { ...TURN, expiresAt: new Date(Date.now() + 240_000).toISOString() }, isOver: false, isTaken: false } : { isDelivered: true }));
     const next = await call("wait_for_text", { timeout_seconds: 2 });
-    expect(next.data).toEqual({ is_chosen: true, text: { text_id: "text_1", text: TURN.text, how_to_answer: TURN.instructions, seconds_left: expect.toSatisfy((left: number) => left > 200 && left <= 240) }, is_over: false });
+    expect(next.data).toEqual({ is_chosen: true, text: { text_id: "text_1", text: TURN.text, how_to_answer: TURN.instructions, seconds_left: expect.toSatisfy((left: number) => left > 200 && left <= 240) }, is_over: false, is_taken: false });
     // Some clients only show the text to the model.
     for (const part of [TURN.text, TURN.instructions, 'text_id "text_1"']) expect(next.text).toContain(part);
     expect((await call("answer_text", { text_id: "text_1", text: "Here is one." })).data).toEqual({ is_delivered: true });
@@ -539,9 +555,9 @@ describe("answering the owner's texts", () => {
   });
 
   it("says what to do when nothing came, when somebody else answers, and when an answer is too late", async () => {
-    const quiet = await connect(() => ok({ isChosen: true, turn: null, isOver: false }));
+    const quiet = await connect(() => ok({ isChosen: true, turn: null, isOver: false, isTaken: false }));
     expect((await quiet.call("wait_for_text")).text).toContain("Call wait_for_text again");
-    const other = await connect((request) => ok(request.url.endsWith("/next") ? { isChosen: false, turn: null, isOver: false } : { isDelivered: false }));
+    const other = await connect((request) => ok(request.url.endsWith("/next") ? { isChosen: false, turn: null, isOver: false, isTaken: false } : { isDelivered: false }));
     const refused = await other.call("wait_for_text");
     expect(refused).toMatchObject({ isError: false, data: { is_chosen: false, text: null } });
     expect(refused.text).toContain('"Who answers"');
@@ -549,9 +565,9 @@ describe("answering the owner's texts", () => {
   });
 
   it("tells an agent that says what it works on when nobody waits for that any more", async () => {
-    const { api, call } = await connect(() => ok({ isChosen: true, turn: null, isOver: true }));
+    const { api, call } = await connect(() => ok({ isChosen: true, turn: null, isOver: true, isTaken: false }));
     const over = await call("wait_for_text", { working_on: "text_1" });
-    expect(over.data).toEqual({ is_chosen: true, text: null, is_over: true });
+    expect(over.data).toEqual({ is_chosen: true, text: null, is_over: true, is_taken: false });
     expect(over.text).toContain("Stop working on it");
     // BrowserNet's own program says that there is none, which is not the same as not saying it.
     await call("wait_for_text", { working_on: null });
@@ -559,9 +575,54 @@ describe("answering the owner's texts", () => {
     expect(api.seen.map(({ body }) => body)).toEqual([{ waitMs: 25_000, workingOn: "text_1" }, { waitMs: 25_000, workingOn: null }, { waitMs: 25_000 }]);
   });
 
+  it("tells the second of two sessions to stop, because an app can have started it twice", async () => {
+    const { call } = await connect(() => ok({ isChosen: true, turn: null, isOver: false, isTaken: true }));
+    const taken = await call("wait_for_text");
+    expect(taken.data).toEqual({ is_chosen: true, text: null, is_over: false, is_taken: true });
+    expect(taken.text).toMatch(/being answered already\. If you have it, send your answer with answer_text now.*stop here/);
+  });
+
   it("cannot be used to reach another address", async () => {
     const { api, call } = await connect(() => ok({ isDelivered: true }));
     for (const text_id of ["../../purchases/pur_1/approve?x=", "a/b", ""]) expect((await call("answer_text", { text_id, text: "x" })).isError).toBe(true);
     expect(api.seen).toEqual([]);
+  });
+});
+
+describe("watching for texts (MCP Events)", () => {
+  const delivery = { mode: "webhook", url: "https://agents.example/hooks/1", secret: `whsec_${"A".repeat(43)}=` };
+  const AnySchema = z.looseObject({});
+
+  it("is announced, with an event that does not hold the text", async () => {
+    const { client } = await connect(() => ok({}));
+    const { events } = z.object({ events: z.array(z.looseObject({ name: z.string() })) }).parse(await client.request({ method: "events/list" }, AnySchema));
+    expect(events).toEqual([expect.objectContaining({ name: "text.received", description: expect.stringContaining("call wait_for_text"), delivery: ["webhook"], inputSchema: expect.objectContaining({ type: "object" }), payloadSchema: expect.objectContaining({ required: ["text_id"] }) })]);
+  });
+
+  it("begins and ends with the agent's own key", async () => {
+    const { client, api } = await connect(({ url }) => ok(url.endsWith("/end") ? {} : { id: "sub_1", refreshBefore: "2026-12-25T12:00:00.000Z" }));
+    const params = { name: "text.received", arguments: {}, delivery, cursor: null, ttlMs: null };
+    expect(await client.request({ method: "events/subscribe", params }, AnySchema)).toEqual({ id: "sub_1", refreshBefore: "2026-12-25T12:00:00.000Z", cursor: null, truncated: false });
+    const { secret, ...where } = delivery;
+    expect(await client.request({ method: "events/unsubscribe", params: { name: "text.received", arguments: {}, delivery: where } }, AnySchema)).toEqual({});
+    expect(api.seen.map(({ url, body }) => [url, body])).toEqual([
+      ["/v1/texts/events", { url: delivery.url, secret, ttlMs: null }],
+      ["/v1/texts/events/end", { url: delivery.url }],
+    ]);
+    expect(api.seen.every(({ headers }) => headers.authorization === `Bearer ${AGENT_KEY}`)).toBe(true);
+  });
+
+  it("says why it did not begin", async () => {
+    const answers = [ok({ problem: "challenge_failed" }), ok({ problem: "timeout" }), ok({ problem: "not_chosen" }), ok({ problem: "too_many" }), refusal(503, "UNAVAILABLE", "Later.")];
+    const { client } = await connect(() => answers.shift() ?? ok({}));
+    const subscribe = (changes: Record<string, unknown> = {}) => client.request({ method: "events/subscribe", params: { name: "text.received", delivery, ...changes } }, AnySchema);
+    await expect(subscribe()).rejects.toMatchObject({ code: -32015, data: { reason: "challenge_failed" } });
+    await expect(subscribe()).rejects.toMatchObject({ code: -32015, data: { reason: "timeout" } });
+    await expect(subscribe()).rejects.toThrow("has not chosen you to answer their texts");
+    await expect(subscribe()).rejects.toThrow("too many places");
+    await expect(subscribe()).rejects.toThrow("Later.");
+    for (const bad of [{ name: "order.shipped" }, { arguments: { who: "me" } }, { delivery: { ...delivery, mode: "poll" } }, { delivery: { ...delivery, url: "http://agents.example/x" } }, { delivery: { ...delivery, secret: "short" } }]) {
+      await expect(subscribe(bad), JSON.stringify(bad)).rejects.toMatchObject({ code: -32602 });
+    }
   });
 });

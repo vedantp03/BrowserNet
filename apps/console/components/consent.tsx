@@ -13,14 +13,16 @@ interface EarlierAgent {
   since: string;
   /** The app asks from somewhere this agent has never signed in from. */
   isNewPlace: boolean;
-  /** It gets the owner's texts now, and the app has not asked for those itself. */
-  answersTexts: boolean;
 }
 
-/** `appName` and the names of earlier agents are already cleaned. */
-export function Consent({ request }: { request: { id: string; appName: string; earlier: EarlierAgent[] } }) {
+/**
+ * All names are already cleaned. `answering` is who answers the owner's texts now. It is left out for an app
+ * that asks for the texts itself, because connecting it is a yes to that.
+ */
+export function Consent({ request, answering }: { request: { id: string; appName: string; earlier: EarlierAgent[] }; answering?: { id: string; name: string } | null }) {
   const [result, run, pending] = useAnswer(answer);
   const [choice, setChoice] = useState("new");
+  const [wantsAnswers, setWantsAnswers] = useState<boolean | null>(null);
   const isReady = useIsReady();
   const done = useRef<HTMLDivElement>(null);
   const outcome = result?.kind === "done" ? result.value : null;
@@ -55,14 +57,14 @@ export function Consent({ request }: { request: { id: string; appName: string; e
             <input type="radio" name="agent" value="new" checked={choice === "new"} onChange={() => setChoice("new")} />
             <span>No, it is a new one</span>
           </label>
-          {earlier.map(({ id, name, since, isNewPlace, answersTexts }) => (
+          {earlier.map(({ id, name, since, isNewPlace }) => (
             <label key={id}>
               {/* Choosing this one brings up a warning, which needs the scripts. */}
               <input type="radio" name="agent" value={id} checked={choice === id} onChange={() => setChoice(id)} disabled={isNewPlace && !isReady} />
               <span>
                 Yes, it is {name}
                 <span className="note">
-                  {since}. This app would see everything that agent has asked for{answersTexts && ", and get what you text to BrowserNet"}.
+                  {since}. This app would see everything that agent has asked for.
                 </span>
               </span>
             </label>
@@ -80,6 +82,27 @@ export function Consent({ request }: { request: { id: string; appName: string; e
           <input id="agent-name" name="name" type="text" defaultValue={request.appName} maxLength={60} required autoComplete="off" />
           <p className="note">You see it beside every purchase that this agent asks for.</p>
         </div>
+      )}
+      {answering !== undefined && (
+        <fieldset className="choices">
+          <legend>Your texts</legend>
+          <input type="hidden" name="asksAboutTexts" value="yes" />
+          <label>
+            <input type="checkbox" name="answersTexts" value="yes" checked={wantsAnswers ?? (answering === null || answering.id === choice)} onChange={(event) => setWantsAnswers(event.target.checked)} />
+            <span>
+              Let it answer my texts
+              <span className="note">
+                It gets what you text to BrowserNet, and answers questions about what it finds. Your YES or NO to a price goes to BrowserNet alone.
+                {answering !== null && answering.id !== choice && (
+                  <>
+                    {" "}
+                    <bdi>{answering.name}</bdi> answers now, and would stop.
+                  </>
+                )}
+              </span>
+            </span>
+          </label>
+        </fieldset>
       )}
       <div role="alert">{result?.kind === "refused" && <p className="callout">{result.message}</p>}</div>
       {/* Only a script can lead back to the app, and an answer that does not get there is lost. */}

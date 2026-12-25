@@ -88,6 +88,9 @@ A reviewer should try to break each one.
     A credential leads to one person's space before anything else about the request is looked at, and that space holds nothing of anybody else.
     Core takes nobody but the owner that it was made for as the owner.
     Somebody else's purchase is answered like one that does not exist.
+13. **BrowserNet only buys from stores that it could check.**
+    The check stands in the catalog and again in the route, before a checkout is opened and before the payment page is handed over, because an agent can ask for any store by its name.
+    What cannot be found out counts against a store, and nothing in a store's or an agent's words can change the result.
 
 ## Packages and their entry points
 
@@ -289,6 +292,24 @@ There are two ways to sign in:
 The registration's secret comes from `.env` or the environment, goes only to Shop's token and revoke addresses, and is kept from the console's process.
 
 - A merchant ID is the store's `*.myshopify.com` domain, and a SKU is the ID of one exact variant.
+- `trust.ts` decides which stores are shown and bought from.
+  A store needs a site of its own, whose domain has been registered for two years, and 20 ratings of its own offers with an average of 3.8 of 5.
+  A site below `myshopify.com`, or below another name that a provider hands out, does not count as its own.
+  Neither does a part of some other site, because free names can be had below many old domains.
+  So a subdomain has to look like the shop of its own site, such as `us` or `checkout`, and the site must not be served by a provider that lends out names below other people's domains.
+  The registry of the domain says when that was registered (RDAP, found through IANA's list), and it wants no key.
+  An old list is used when a new one cannot be had.
+  The ratings are the ones at each variant, which belong to the store's own offer.
+  The rating at the product is for everybody who sells it, so a store that was opened yesterday inherits thousands of them.
+  Shopify's documents do not say who can write the ones at a variant, so they are a sign and no proof, and the age of the domain is the harder half.
+  Ratings outside their own scale are ignored, and the same pair of count and average counts once, because a store may show one set at many items.
+  Shop was asked about 45 stores for this in December 2026, and two of them, 6 and 8 months old, had not one rating of their own.
+  A store is looked at once for everybody: again after a week when it is trusted, after a day when it is not, and after half a minute when that could not be found out.
+  It could not be found out either when Shop shows nothing at all from the store, because that says nothing about it.
+  At most 40 stores are looked at for one page of a search, checks that nobody waits for any more are dropped, and a purchase goes before a search.
+  This happens before an item is shown, before a checkout is opened and before the owner gets the payment page, where a refusal is a `STORE_NOT_TRUSTED`.
+  A search goes on to the next page, three at most, while stores are left out and it has fewer than five products.
+  What is known about a store comes with its offers and with each purchase, so that an agent and the owner can see why it is trusted.
 - Before a checkout is opened, the catalog says whether the variant exists, whether it is used, and whether it is only sold as a subscription, which is refused.
 - Quote: open a checkout, make sure that it delivers to the address in the owner's Shop account, take the cheapest delivery when none is chosen, and read the total.
   Stores usually have the address already, under an ID of their own, so addresses are compared by name and address lines and never by ID.
@@ -344,6 +365,7 @@ The owner's own agent answers when they have chosen one on the Texts page, and f
   A YES goes to the agent as well while BrowserNet is not asking anything, because then it answers something that the agent has said.
 - The agent shops with the same tools as any other, under a key of its own, and shows an item by requesting it.
   BrowserNet then asks the question with the exact total, so the agent cannot get a price or an address wrong.
+- A question about whether a store can be trusted is one that BrowserNet can answer itself, so the fixed rules do that too.
 - What the agent says comes with its name in front and without links, because stores write what it reads.
   Phones turn a bare name such as `shop.example` or `maps:` into a link as well, so `theirWords` breaks those up, in the words of stores and agents alike.
   A phone number stays, because a store's notice may need one and a phone asks before it calls.
@@ -352,9 +374,17 @@ The owner's own agent answers when they have chosen one on the Texts page, and f
 - When the agent has said something while a question is open, the question is repeated in short, so that a YES cannot be meant for what the agent said.
 - A NO turns the item down and lets the agent offer the next one.
   An item that gets no price goes back to the agent, at most three times before the owner has said something again.
-- When the agent fails or takes longer than 4 minutes, the owner is told why and the fixed rules answer, except about an item that the agent had picked.
+  The owner hears that their NO was understood when the agent does not answer it itself.
+- When the agent fails or takes longer than 4 minutes, or 6 and a half for one that has to be woken, the fixed rules answer, except about an item that the agent had picked.
+  The owner is told why, once for an agent that is not there, and again after every time that it was woken in vain.
+- What the fixed rules have offered meanwhile stays open when the agent is back, so the owner's YES or NO to it still goes to BrowserNet.
+  It is only dropped when the agent has requested something else, and so is an item that BrowserNet is still getting a price for.
+- A text that waited for an agent that did not come is worth nothing once the item that it was about is decided, unless it is clearly a new search.
+  Otherwise the fixed rules would search for "is it loud".
+- A slip such as "npo" that waited is a NO to an item that is still on offer, unless the owner has said YES since.
+  "Another one" is only a NO to what the fixed rules have offered, because about an item of its own only the agent knows what is meant.
 
-There are two ways to get a text to an agent.
+There are three ways to get a text to an agent.
 
 **BrowserNet starts it.**
 `packages/programs` starts Claude Code, Codex, OpenCode or OpenClaw once for each text.
@@ -382,10 +412,12 @@ Nothing can be started on somebody else's computer, so an agent there calls the 
   A new sign-in for texts ends the earlier one of the same agent, or two of them would take the texts from each other.
 - An agent listens while it waits, and for a minute after.
   A text for one that does not listen goes to the fixed rules at once, and the owner is told so the first time for each agent.
+- An agent that is heard of but does not take the text may be busy, or only another session of it is, so it gets 90 seconds more and no longer.
 - An agent can say with each wait which text it still works on.
   An open text that it does not name got lost on its way and is handed out again, because BrowserNet cannot know whether an answer has arrived.
   When nobody waits any more for the one that it names, it hears that at once and can stop, for example after a DONE.
-- An agent that does not say so, such as a chat, gets an open text again when it asks for the next one, unless several of its windows are waiting.
+- An agent that does not say so, such as a chat, gets an open text again only after nothing was heard from it for 90 seconds, because it could be a second window of the one that has the text.
+  An app can also start an agent twice, so one that BrowserNet can wake hears that the text is taken and stops.
 - One that has not picked a text up after 20 seconds counts as gone.
   So does one that has a text and has not been heard from in 90 seconds, or in 45 seconds when it says what it works on.
   Any request but a wait counts as a sign of life.
@@ -399,11 +431,37 @@ It signs in as any other app, and keeps its tokens in `~/.browsernet/<host>/acco
 New tokens are saved before they are used, because the old ones stop working then.
 It goes on waiting while the agent works, so the agent is stopped as soon as the owner has moved on.
 
-An app that wants to answer texts asks for the scope `texts` when it signs in.
+**BrowserNet wakes it.**
+An agent in a chat app only works while somebody talks to it, so `apps/api/src/wakers.ts` has its app start it.
+It then comes for the text in the second way, and goes on waiting for a while, so that the next text needs no waking.
+What is sent to wake it only names the text and never holds it, because the agent gets that with its own credentials.
+
+- Claude has cloud tasks with an address of their own (`POST /v1/claude_code/routines/{id}/fire`).
+  The owner makes one and gives BrowserNet its address and token on the Texts page.
+  The address has to be Anthropic's own, so that the token goes nowhere else, and the token can only start that one task.
+  It is kept with the owner's other secrets, encrypted where people share a BrowserNet, and is never shown again.
+  BrowserNet starts the task once before it keeps it, because nothing else shows whether it works.
+- ChatGPT asks for MCP Events, an extension that the SDK does not know yet: `events/list`, `events/subscribe` and `events/unsubscribe`, with signed messages after Standard Webhooks.
+  The only event is `text.received`.
+  Only the agent that the owner has chosen can begin to watch, at three addresses at most, and each has to repeat a random word first.
+  BrowserNet asks at most twelve addresses an hour for that, or an agent could have it write to strangers.
+  When a text comes, one address after the other is told until one takes it, so that no two agents are started.
+  A subscription lasts a day unless the app asks for something else between an hour and a week, and the app renews it.
+- An agent names that address, so `public-post.ts` treats it as a stranger's.
+  It has to be HTTPS with a name and the usual port, every address behind the name has to be on the public internet, the connection goes to the very address that was checked, and no redirect is followed.
+- An agent that listens is not woken, and one that was just there gets 10 seconds to come back by itself.
+  One that is being woken has two and a half minutes to come, and is not woken again in that time.
+- The owner is told that it is being woken once its app has agreed to that.
+- When it could not be woken or has not come, the fixed rules answer at once for ten minutes, or the owner would wait in vain with every text.
+  The Texts page shows what went wrong until the agent comes for a text again, and setting it up again ends the ten minutes.
+- Disconnecting the agent forgets the task and all subscriptions.
+
+An app that is only there for texts, such as `apps/agent`, asks for the scope `texts` when it signs in.
 The page where the owner decides then says so, and whom it would take over from, and a yes makes it the one that answers.
+For any other app, the same page has a choice "Let it answer my texts".
+It is ticked while nobody answers yet, and when the agent that answers now connects again, so that no app takes the texts from another one by itself.
 The metadata does not offer that scope, because some apps ask for all that is on offer.
 An agent that is already connected needs no new sign-in: the owner chooses it on the Texts page.
-An app can also ask to be taken for an agent that is already connected, and the page says so when that one gets the texts now.
 Disconnecting an agent ends its choice for good, so that it does not get the texts back by connecting again.
 A new choice takes effect once it is saved, and the agent before has no say any more about a text that it still works on.
 
@@ -425,6 +483,8 @@ A plan has a limited number of places, so disconnecting gives the place back.
 - A YES or a NO counts for a question only when Photon had sent the last text about that question at least 1.5 seconds before the answer came in, both by Photon's clock.
   Otherwise the two crossed, and the question is asked again.
   The same goes for a text that Photon reports as not delivered.
+- When one question takes the place of another, a YES in the first 5 seconds could still be for the one before, so BrowserNet asks for a second one.
+  That goes for the text that says that two texts crossed as well, because somebody in a hurry sends YES twice.
 - All modes share the phone and the agent that answers it, but each only sends what was said in its own conversation.
 - What was said before the phone was connected is not sent.
 
@@ -464,6 +524,7 @@ The owner is asked for their Shop account when a purchase is `on_hold`, whoever 
 - A text is an answer when it consists of nothing but known words, such as YES, NO, OPTIONS, DONE or STOP.
   While a question is open, a text that starts with a yes and goes on is never taken for one.
   Anything else is a search, from which fixed rules take the price limits.
+  "Is it loud?" and "when will it arrive?" name nothing to look for, so they never start one.
 - While an item of the owner's own search is on offer, a text can also be about that search.
   "Cheaper" looks for the same thing at least a fifth cheaper, "under $20" sets new limits, and "in blue" or "a bigger one" picks that option or adds it to the search.
   The shown item stays on offer until there is another one to show, and no product is shown twice.
@@ -800,6 +861,8 @@ Compare tokens in constant time.
 | `POST /v1/store-account/finish` | owner | `{ state, code }` or `{ state, error }`, what Shop sent back through the owner's browser |
 | `GET /v1/texts`, `POST /v1/texts` | owner | the conversation by text, `{ text, seen }` adds to it and returns 202. `seen` is the ID of the last message that was shown, or null |
 | `GET /v1/texts/helpers`, `POST /v1/texts/helpers` | owner | which agent answers, `{ id }` with null for the fixed rules |
+| `POST /v1/texts/helpers/task` | owner | `{ agentId, address, token }`, a task in Claude that wakes this agent. It is started once, and `problem` in the answer says why it was not kept |
+| `POST /v1/texts/events`, `POST /v1/texts/events/end` | agent | `{ url, secret, ttlMs }`, where its app wants to hear that a text has come in |
 | `POST /v1/texts/turns/next` | agent | `{ waitMs }`, long poll for the next text, at most 25 seconds. Only the agent that was chosen gets one |
 | `POST /v1/texts/turns/:id/answer` | agent | `{ text, isProblem }`. False in the answer when nobody waits for it any more |
 | `POST /v1/texts/phone`, `POST /v1/texts/phone/disconnect` | owner | `{ owner }`, the number or email that they text from |
@@ -814,6 +877,7 @@ Compare tokens in constant time.
 | `/.well-known/oauth-*`, `/oauth/register`, `/authorize`, `/token`, `/revoke` | anyone | sign-in for agent apps |
 
 MCP tools: `search_products`, `get_product`, `request_purchase`, `list_purchases`, `get_purchase`, `wait_for_purchase`, `get_receipt`, `cancel_purchase`, and for answering texts `wait_for_text` and `answer_text`.
+It also has MCP Events for the event `text.received`.
 The MCP server is a thin client of the HTTP API with an agent's credential.
 There is no approve tool, and `request_purchase` tells the agent that its owner has to approve.
 The same server also runs over stdio, for apps that can only start a program.

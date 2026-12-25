@@ -1,6 +1,6 @@
 import { CurrencySchema, LineSchema, TotalsSchema, totalsAddUp, type Failure, type ObservedCheckout, type Review, type Totals } from "@browsernet/contracts";
 import { z } from "zod";
-import { readable } from "./catalog.ts";
+import { readable } from "./readable.ts";
 import { MessagesSchema, type ShopMessage } from "./client.ts";
 import { siteHost } from "./store-domain.ts";
 import { plain, webUrl } from "./text.ts";

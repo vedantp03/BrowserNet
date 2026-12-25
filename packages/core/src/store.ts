@@ -95,7 +95,7 @@ export interface PurchaseRow {
   auditHead: ChainHead;
 }
 
-type PurchaseFields = Partial<Pick<Purchase, "hold" | "listing" | "quote" | "quoteHash" | "approval" | "walletApprovalUrl" | "walletMaxCharge" | "card" | "order" | "candidates" | "payableUntil" | "merchantName" | "cautions" | "review" | "failure" | "handoff">>;
+type PurchaseFields = Partial<Pick<Purchase, "hold" | "listing" | "store" | "quote" | "quoteHash" | "approval" | "walletApprovalUrl" | "walletMaxCharge" | "card" | "order" | "candidates" | "payableUntil" | "merchantName" | "cautions" | "review" | "failure" | "handoff">>;
 
 /** One atomic step: at most one state transition, the fields that go with it, and its audit events. */
 export interface Change {

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { type AccountInfo, AccountInfoSchema, NewInvitationSchema, PhoneCodeAnswerSchema, type PhoneSignIn, PhoneSignInAnswerSchema, PhoneSignInSchema, Secret, TextConversationSchema } from "@browsernet/contracts";
 import { type Database, openPglite, openPostgres } from "@browsernet/core";
 import { expect, onTestFinished, vi } from "vitest";
-import { FakeShop } from "../../../packages/shop/test/fake-shop.ts";
+import { LONG_AGO, FakeShop } from "../../../packages/shop/test/fake-shop.ts";
 import { PHOTON_KEY, PROJECT, startFakePhoton } from "../../../packages/texting/test/fake-photon.ts";
 import { newDatabase, POSTGRES_URL } from "../../../packages/core/test/real-postgres.ts";
 import { type SharedOptions, type Shared, startShared } from "../src/shared.ts";
@@ -53,7 +53,7 @@ export async function openWorld({ database: given, ...options }: Partial<SharedO
       photon: { projectId: PROJECT, apiKey: new Secret(PHOTON_KEY), baseUrl: photon.url },
       port: 0,
       playMoney: true,
-      shop: { url: shop.url, authUrl: shop.url },
+      shop: { url: shop.url, authUrl: shop.url, sitesSince: LONG_AGO },
       shopRegistration: { clientId: shop.registration.clientId, clientSecret: new Secret(shop.registration.clientSecret) },
       timing: { reconcileInitialMs: 20, reconcileMaxMs: 50, orderWatchIntervalMs: 50 },
       clock: () => Date.now() + time.ahead,

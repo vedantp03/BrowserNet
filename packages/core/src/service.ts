@@ -417,6 +417,7 @@ export function createPurchaseService(deps: PurchaseServiceDeps): PurchaseServic
         payer: merchant.payer,
         hold: null,
         listing: null,
+        store: null,
         quote: null,
         quoteHash: null,
         approval: null,

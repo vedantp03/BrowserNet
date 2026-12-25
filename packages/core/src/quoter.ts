@@ -3,6 +3,7 @@ import {
   CheckoutHalt,
   LineSchema,
   ListingSchema,
+  StoreRecordSchema,
   quoteHash,
   QuoteSchema,
   ReviewSchema,
@@ -123,7 +124,7 @@ function listingOf({ listing }: { listing?: Listing }): { listing?: Listing } {
 async function acceptQuote(kernel: Kernel, row: PurchaseRow, merchant: Merchant, route: RouteKind, result: Quoted): Promise<Change> {
   const { request } = row.purchase;
   const parsed = LooseQuoteSchema.safeParse(result.quote);
-  const extras = z.object({ review: ReviewSchema.nullable().default(null), cautions: z.array(CautionSchema).default([]) }).safeParse(result);
+  const extras = z.object({ review: ReviewSchema.nullable().default(null), cautions: z.array(CautionSchema).default([]), store: StoreRecordSchema.nullable().default(null) }).safeParse(result);
   if (!parsed.success || !extras.success) return failed({ code: "PROTOCOL_ERROR", message: "The merchant's quote could not be read." });
   const review = extras.data.review === null ? null : cleanReview(extras.data.review);
   if (review === null && extras.data.review !== null) {
@@ -163,7 +164,7 @@ async function acceptQuote(kernel: Kernel, row: PurchaseRow, merchant: Merchant,
   return {
     to: "quoted",
     actor: "merchant",
-    fields: { quote, quoteHash: hash, cautions, review, ...nameOfStore(result) },
+    fields: { quote, quoteHash: hash, cautions, review, store: extras.data.store, ...nameOfStore(result) },
     data: { route, quoteHash: hash, total: quote.totals.total, currency: quote.currency, ...(cautions.length > 0 && { cautions: cautions.map(({ code }) => code) }) },
     route,
     routeState,

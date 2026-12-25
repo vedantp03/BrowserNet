@@ -7,6 +7,8 @@ import {
   AppInfoSchema,
   type AuditEvent,
   AuditEventSchema,
+  ClaudeTaskAnswerSchema,
+  type ClaudeTaskSetup,
   type ConnectApproval,
   ConnectOutcomeSchema,
   type ConnectRequest,
@@ -95,6 +97,8 @@ export interface OwnerApi {
   connectPhone(setup: PhoneSetup): Promise<ApiResult<PhoneAnswer>>;
   disconnectPhone(): Promise<ApiResult<PhoneAnswer>>;
   chooseTextHelper(id: TextHelperId | null): Promise<ApiResult<TextHelpers>>;
+  /** Starts the task once, and keeps it when that worked. */
+  wakeByTask(setup: ClaudeTaskSetup): Promise<ApiResult<{ problem: string | null }>>;
   agents(): Promise<ApiResult<AgentConnection[]>>;
   createAgentKey(name: string): Promise<ApiResult<NewAgentKey>>;
   disconnectAgent(id: string): Promise<ApiResult<AgentConnection>>;
@@ -195,6 +199,8 @@ export function createOwnerApi({ apiUrl, ownerToken }: { apiUrl: string; ownerTo
   /** What is under way for the account ends first, and then its place at the phone service. */
   const deleteTimeoutMs = 40_000;
   const helperTimeoutMs = 20_000;
+  /** Claude may have to be asked twice. */
+  const taskTimeoutMs = 55_000;
 
   const agentPath = (id: string) => `/v1/agents/${AgentIdSchema.parse(id)}`;
   const connectPath = (id: string) => `/v1/connect-requests/${ConnectIdSchema.parse(id)}`;
@@ -225,6 +231,7 @@ export function createOwnerApi({ apiUrl, ownerToken }: { apiUrl: string; ownerTo
     // Both may first have to ask the agent's own program whether it is ready.
     textHelpers: () => call(TextHelpersSchema, "/v1/texts/helpers"),
     chooseTextHelper: (id) => call(TextHelpersSchema, "/v1/texts/helpers", { body: { id }, timeoutMs: helperTimeoutMs }),
+    wakeByTask: (setup) => call(ClaudeTaskAnswerSchema, "/v1/texts/helpers/task", { body: setup, timeoutMs: taskTimeoutMs }),
     agents: () => call(z.array(AgentConnectionSchema), "/v1/agents"),
     createAgentKey: (name) => call(NewAgentKeySchema, "/v1/agents", { body: { name } }),
     disconnectAgent: (id) => call(AgentConnectionSchema, `${agentPath(id)}/disconnect`, {}),

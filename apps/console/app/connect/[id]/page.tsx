@@ -36,15 +36,14 @@ export default async function ConnectPage({ params }: { params: Promise<{ id: st
   if (!loaded.ok) return loaded.problem.kind === "service" && loaded.problem.code === "NOT_FOUND" ? <Gone /> : <ProblemPage problem={loaded.problem} />;
 
   const { appName, returnsTo, local, earlier, wantsTexts } = loaded.data;
-  // It could also get them by being taken for the agent that has them now.
-  const helpers = wantsTexts || earlier.length > 0 ? await loadTextHelpers() : null;
-  if (helpers !== null && !helpers.ok) return <ProblemPage problem={helpers.problem} />;
-  const answering = helpers?.data.available.find(({ id: option }) => option === helpers.data.chosen);
+  const helpers = await loadTextHelpers();
+  if (!helpers.ok) return <ProblemPage problem={helpers.problem} />;
+  const answering = helpers.data.available.find(({ id: option }) => option === helpers.data.chosen);
   const app = plainText(appName, 60);
   const address = plainText(returnsTo, HOST_LENGTH);
   const { dayTime } = await localTimes();
   const isElsewhere = local && isPhone((await headers()).get("user-agent"));
-  const known = earlier.map((agent) => ({ id: agent.id, name: plainText(agent.name, 60), since: agent.disconnectedAt === null ? `Connected on ${dayTime(agent.connectedAt)}` : `Disconnected on ${dayTime(agent.disconnectedAt)}`, isNewPlace: isNewPlace({ returnsTo, local }, agent), answersTexts: !wantsTexts && agent.id === answering?.id }));
+  const known = earlier.map((agent) => ({ id: agent.id, name: plainText(agent.name, 60), since: agent.disconnectedAt === null ? `Connected on ${dayTime(agent.connectedAt)}` : `Disconnected on ${dayTime(agent.disconnectedAt)}`, isNewPlace: isNewPlace({ returnsTo, local }, agent) }));
   return (
     <>
       <header className="page-head">
@@ -88,7 +87,7 @@ export default async function ConnectPage({ params }: { params: Promise<{ id: st
         )}
         <Row label="Your decision">
           <p>Only connect it if you just asked for this in that app yourself.</p>
-          <Consent request={{ id: loaded.data.id, appName: app, earlier: known }} />
+          <Consent request={{ id: loaded.data.id, appName: app, earlier: known }} {...(!wantsTexts && { answering: answering === undefined ? null : { id: answering.id, name: plainText(answering.name, 60) } })} />
         </Row>
       </Sheet>
     </>

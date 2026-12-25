@@ -17,6 +17,7 @@ import { DEFAULT_API_PORT, DEFAULT_CONSOLE_URL, listenForAgents } from "./serve.
 import { createSignIn } from "./sign-in.ts";
 import { type Caller, openSpace, type OpenSpace, spaceUnavailable } from "./space.ts";
 import { createStores, type StoresOptions } from "./stores.ts";
+import type { TextHelperOptions } from "./text-helpers.ts";
 import { createVault } from "./vault.ts";
 
 /** At once while BrowserNet starts. Each opens a few files' worth of data and asks Shop about open orders. */
@@ -40,6 +41,8 @@ export interface SharedOptions extends StoresOptions {
   /** People sign in with their phones, so there is no way in without it. */
   photon: PhotonOptions;
   consoleUrl?: string;
+  /** How to reach the apps that wake agents. Only tests change it. */
+  helperReach?: TextHelperOptions["reach"];
   /** Where all of it is found when it is on the internet, the console too. */
   publicUrl?: string;
   port?: number;
@@ -143,6 +146,7 @@ export async function startShared({ key, database, photon, publicUrl, consoleUrl
           isShopLasting: options.shopRegistration !== undefined,
           holdsCode: (text) => desk.holdsCode(owner, text),
           openPhone: (texts) => openOwnPhone({ texts, service: hub.serviceFor(owner), files: phoneFiles, conversation: stores.mode, aside: (text) => desk.aside(owner, text), keepSeat: (phone) => people.keepSeat(id, phone) }),
+          ...(options.helperReach && { helperReach: options.helperReach }),
           closers: own,
         });
         return { space, closers: own };

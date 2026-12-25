@@ -14,6 +14,7 @@ Once it is set up, all of this works by text message: you say what you want, get
 - If the store's checkout no longer matches what you approved, BrowserNet stops before you pay. That covers the total, the item, the address, the delivery and the conditions of sale.
 - It never says that something was bought before the store has the order. When it cannot tell which order is yours, it asks you.
 - It keeps checking the order for 30 days and shows a cancellation, with the store's reason.
+- It only shows and buys from [stores that it could check](#which-stores-it-buys-from).
 
 It is built for Shopify stores that sell through [Shop](https://shop.app).
 `docs/ARCHITECTURE.md` has the design and the safety rules.
@@ -66,7 +67,12 @@ Choose it on that page, under **Who answers**.
   When [several people share one BrowserNet](#share-one-browsernet-with-others), the page has one command to run on your own computer instead, and your agent answers for as long as that runs.
   Ctrl+C stops it, and starting it again lets you choose another agent.
   With `--sign-out` it disconnects the agent and forgets the sign-in, and `--help` shows the rest.
-- **Any other agent that you have connected**, such as Claude or ChatGPT.
+- **Claude or ChatGPT**, when BrowserNet is [on the internet](#put-it-on-the-internet).
+  Connecting one there also lets it answer your texts, unless you untick that.
+  A chat app only works while somebody talks to it, so BrowserNet has to be able to wake it when you text, and the Texts page has the steps for that.
+  For Claude you make a task that BrowserNet can start, which needs a paid plan, and ChatGPT can watch for your texts by itself.
+  Waking can take a minute or two, and for a while after that the answers come faster.
+- **Any other agent that you have connected.**
   Choose it, and then tell it in its own app: "Answer my texts on BrowserNet".
   It answers for as long as it keeps listening, and a chat app may stop that by itself after a while.
 
@@ -97,6 +103,23 @@ Without a registration, that one ends after about an hour too.
 Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a browser, cannot reach this BrowserNet, because it is not on the internet.
 One that you [put there](#put-it-on-the-internet) shows how to connect them too.
 
+### Which stores it buys from
+
+Anybody can open a store on Shopify, and Shop does not say which ones can be trusted.
+So BrowserNet looks at every store itself before it shows anything from there, again before it opens a checkout, and once more before it hands you the payment page.
+A store has to have all of these:
+
+- a website of its own, whose domain was registered at least two years ago according to the domain's registry,
+- at least 20 ratings at Shop that belong to its own offers, with an average of 3.8 of 5 or better,
+- no entry in `BROWSERNET_BLOCKED_STORES`.
+
+The rating of a product is no help here, because Shop shows the same one for everybody who sells it, even for a store that opened yesterday.
+No agent can get around this, and the price that you are asked about says how old the store's web address is and what its ratings are.
+Some good stores are left out: young ones, ones that hardly anybody has rated yet, and ones whose registry does not publish the date, such as `.us`, `.co`, `.io`, `.de`, `.eu` and `.com.au`.
+A store that is only a part of somebody else's website is left out too.
+Nobody can promise you that a store is honest.
+Shopify does not say who may write the ratings, and somebody could buy an old domain, so look at the store's page before you pay.
+
 ### Settings
 
 | Variable | Default | |
@@ -105,6 +128,7 @@ One that you [put there](#put-it-on-the-internet) shows how to connect them too.
 | `BROWSERNET_CURRENCY` | `USD` | The currency of your limits. Offers in another one are left out |
 | `BROWSERNET_MAX_PURCHASE` | `2000` | The most one purchase may cost, in whole units of the currency |
 | `BROWSERNET_MAX_DAY` | `5000` | The most you can approve in 24 hours |
+| `BROWSERNET_BLOCKED_STORES` | none | Websites of stores that nobody can buy from here, with commas between them |
 | `SHOP_CLIENT_ID`, `SHOP_CLIENT_SECRET` | none | Your own registration with Shop. With it, Shop stays connected once you have connected it in the console |
 | `PHOTON_PROJECT_ID`, `PHOTON_API_KEY` | none | Your project at Photon. Without it, nobody can text from their phone |
 
@@ -318,8 +342,9 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 - You pay at real stores yourself.
   BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
 - BrowserNet answers texts and follows orders only while it runs.
-- With accounts, an agent only answers texts while it listens: while its program runs, or while its app keeps waiting for texts.
+- With accounts, an agent only answers texts while its program runs, while its app keeps waiting for texts, or when BrowserNet can wake it, which works for Claude and ChatGPT.
   At any other time the fixed rules answer, and say so once.
+  When an agent could not be woken, BrowserNet answers by itself for ten minutes before it tries again.
 - The program for answering texts runs on macOS and Linux.
   On Windows it needs WSL, with the agent installed there too.
 - With accounts, whoever has the phone has the account.

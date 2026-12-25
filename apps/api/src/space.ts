@@ -19,6 +19,8 @@ export interface Space {
   helpers: TextHelperChooser;
   /** The owner's texts, for an agent of theirs that comes for them. */
   turns: TextTurns;
+  /** Where the apps of such agents want to hear that a text has come in. */
+  events: TextHelperRegistry["events"];
   phone: PhoneConnector;
   agents: AgentRegistry;
 }
@@ -71,6 +73,8 @@ export interface SpaceOptions<P extends Phone> {
   isShopLasting?: boolean;
   /** How to start it. Only tests change it. */
   helperCommands?: TextHelperOptions["commands"];
+  /** How to reach the apps that wake agents. Only tests change it. */
+  helperReach?: TextHelperOptions["reach"];
   /** Whether a text holds a code that lets somebody into the owner's account. */
   holdsCode?: (text: string) => boolean;
   /** Connects the conversation to the owner's phone. */
@@ -104,15 +108,18 @@ async function callOff(service: PurchaseService, owner: Actor, isTheirs: (agentI
 }
 
 /** Opens what an owner has besides their purchases: agents, the conversation by text, and the phone that it goes to. */
-export async function openSpace<P extends Phone>({ service, catalog, storeAccount, owner, personId, mode, limits, files, helperHome, connectionsUrl, isShopLasting, helperCommands, holdsCode, openPhone, closers }: SpaceOptions<P>): Promise<OpenSpace<P>> {
+export async function openSpace<P extends Phone>({ service, catalog, storeAccount, owner, personId, mode, limits, files, helperHome, connectionsUrl, isShopLasting, helperCommands, helperReach, holdsCode, openPhone, closers }: SpaceOptions<P>): Promise<OpenSpace<P>> {
   let texts: TextShopper | null = null;
   let helpers: TextHelperRegistry | null = null;
   const agents = await openAgentRegistry({
     file: files.agents,
     ...(personId !== undefined && { personId }),
-    async onSignIn({ id, name }, { wantsTexts }) {
-      if (wantsTexts) await helpers?.welcome(id);
-      void texts?.announceAgent(wantsTexts ? spokenName(name) : name, wantsTexts);
+    async onSignIn({ id, name }, { wantsTexts, answersTexts }) {
+      const answers = answersTexts ?? wantsTexts;
+      if (answers) await helpers?.welcome(id);
+      else if (answersTexts === false && helpers?.isAnswering(id) === true) await helpers.choose(null);
+      // BrowserNet's own program begins to listen as soon as it is connected.
+      void texts?.announceAgent(wantsTexts ? spokenName(name) : name, !answers ? null : wantsTexts || helpers?.isReady(id) === true ? "now" : "asleep");
     },
     async onDisconnect({ id, name }, { isUnexpected }) {
       const answered = (await helpers?.forget(id)) === true;
@@ -123,7 +130,7 @@ export async function openSpace<P extends Phone>({ service, catalog, storeAccoun
   closers.push(() => agents.close());
   // BrowserNet may have stopped between the two halves of a disconnect.
   await callOff(service, owner, (agentId) => agents.isDisconnected(agentId));
-  const answering = await openTextHelpers({ agents, file: files.helper, home: helperHome, limits, mode, ...(helperCommands && { commands: helperCommands }) });
+  const answering = await openTextHelpers({ agents, file: files.helper, home: helperHome, limits, mode, onAwake: (id) => void texts?.announceAwake(spokenName(agents.list().find((agent) => agent.id === id)?.name ?? "")), ...(helperReach && { reach: helperReach }), ...(helperCommands && { commands: helperCommands }) });
   helpers = answering;
   let phone: P | null = null;
   const shopper = await openTextShopper({
@@ -144,5 +151,5 @@ export async function openSpace<P extends Phone>({ service, catalog, storeAccoun
   const opened = await openPhone(shopper);
   phone = opened;
   closers.push(opened.close);
-  return { service, catalog, storeAccount, texts: shopper, helpers: answering, turns: answering.turns, phone: opened, agents };
+  return { service, catalog, storeAccount, texts: shopper, helpers: answering, turns: answering.turns, events: answering.events, phone: opened, agents };
 }

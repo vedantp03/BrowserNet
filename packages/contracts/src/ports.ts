@@ -13,6 +13,7 @@ import type {
   Quote,
   Receipt,
   Review,
+  StoreRecord,
   RouteKind,
   Totals,
 } from "./entities.ts";
@@ -53,6 +54,7 @@ export type QuoteResult =
       merchantName?: string;
       review?: Review;
       cautions?: Caution[];
+      store?: StoreRecord;
     }
   /** The store's name and what it says about the item are given when they were found out before the failure. */
   | { kind: "failed"; failure: Failure; merchantName?: string; listing?: Listing }

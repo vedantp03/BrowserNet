@@ -26,6 +26,11 @@ import {
   TextAnswerSchema,
   TextConversationSchema,
   TextHelperChoiceSchema,
+  TextEventsAnswerSchema,
+  TextEventsEndSchema,
+  TextEventsSchema,
+  ClaudeTaskAnswerSchema,
+  ClaudeTaskSetupSchema,
   TextHelpersSchema,
   TextWaitResultSchema,
   TextWaitSchema,
@@ -420,6 +425,24 @@ export function createApi(options: ApiOptions): FastifyInstance {
     parseInput(NoQuerySchema, request.query, "query");
     const { id } = parseInput(TextHelperChoiceSchema, request.body, "body");
     return TextHelpersSchema.parse(await spaceOf(request).helpers.choose(id));
+  });
+
+  /** The task's token is a secret of the owner's. It goes in here and is never shown again. */
+  app.post("/v1/texts/helpers/task", { config: { access: "owner" } }, async (request) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    const { agentId, ...task } = parseInput(ClaudeTaskSetupSchema, request.body, "body");
+    return ClaudeTaskAnswerSchema.parse(await spaceOf(request).helpers.wakeByTask(agentId, task));
+  });
+
+  app.post("/v1/texts/events", { config: { access: "agent" } }, async (request) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    return TextEventsAnswerSchema.parse(await spaceOf(request).events.subscribe(actorOf(request).id, parseInput(TextEventsSchema, request.body, "body")));
+  });
+
+  app.post("/v1/texts/events/end", { config: { access: "agent" } }, async (request) => {
+    parseInput(NoQuerySchema, request.query, "query");
+    await spaceOf(request).events.unsubscribe(actorOf(request).id, parseInput(TextEventsEndSchema, request.body, "body").url);
+    return {};
   });
 
   /** For the one agent that the owner has chosen to answer. Any other learns that it is not the one, and nothing else. */

@@ -56,6 +56,11 @@ export async function QuoteRows({ purchase, agent }: { purchase: Purchase; agent
             {safeLink(quote.merchantOrigin)?.host}. {ROUTE_COPY[quote.route]}.
           </p>
         )}
+        {purchase.store !== null && (
+          <p>
+            Web address since {purchase.store.since.slice(0, 4)}, {purchase.store.ratings.value} of 5 from {purchase.store.ratings.count.toLocaleString("en-US")} ratings.
+          </p>
+        )}
         <ExternalLink url={review?.productUrl}>See it at the store</ExternalLink>
       </Row>
 

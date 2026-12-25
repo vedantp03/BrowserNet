@@ -126,6 +126,11 @@ export const FAILURE_COPY: Readonly<Record<FailureCode, OutcomeCopy>> = {
     sentence: "BrowserNet only buys from merchants that you have allowed.",
     next: "If you trust this merchant, add it to the allowed merchants in BrowserNet's configuration.",
   },
+  STORE_NOT_TRUSTED: {
+    title: "BrowserNet does not trust this store",
+    sentence: "BrowserNet looks at every store before you can buy there, and this one did not pass.",
+    next: "Have the agent look for the item at another store.",
+  },
   PAYMENT_ORIGIN_NOT_ALLOWED: {
     title: "The card form was on an unknown site",
     sentence: "The checkout wanted card details sent to a site that is not registered for this merchant, so BrowserNet stopped.",

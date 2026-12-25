@@ -183,6 +183,75 @@ describe("two people on one BrowserNet", () => {
     expect((await world.call(renewed.body.access_token, "GET", "/v1/purchases")).status).toBe(401);
   });
 
+  it("have their texts answered by an agent in a chat app, which is woken for them", async () => {
+    const started: string[] = [];
+    const world = await openWorld({ publicUrl: "https://browsernet.example", helperReach: { send: async (_url, init) => (started.push(String(init?.body)), new Response("{}")) } });
+    const ann = await world.signUp(ANN);
+    const last = () => world.photon.textsTo(ANN).at(-1);
+    const app = await appAsks(world);
+    const { returnTo } = z.object({ returnTo: z.string() }).parse((await world.call(ann, "POST", `/v1/connect-requests/${app.requestId}/approve`, { name: "Claude", answersTexts: true })).body);
+    const { access_token: token } = (await app.exchange(returnTo)).body;
+    await until(() => expect(last()).toMatch(/^Claude can shop for you now\. One thing is left to set up before it can answer your texts.*https:\/\/browsernet\.example\/texts\n.*https:\/\/browsernet\.example\/connections$/s));
+
+    const helpers = z.object({ chosen: z.string(), available: z.array(z.object({ canBeWoken: z.boolean() })) });
+    const { chosen } = helpers.parse((await world.call(ann, "GET", "/v1/texts/helpers")).body);
+    const task = { agentId: chosen, address: "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", token: `sk-ant-oat01-${"x".repeat(40)}` };
+    // No agent may say what is started for its owner.
+    expect((await world.call(token, "POST", "/v1/texts/helpers/task", task)).status).toBe(403);
+    expect((await world.call(ann, "POST", "/v1/texts/helpers/task", { ...task, address: "https://evil.example/fire" })).status).toBe(400);
+    expect((await world.call(ann, "POST", "/v1/texts/helpers/task", task)).body).toEqual({ problem: null });
+    await until(() => expect(last()).toMatch(/^Claude answers your texts from now on/));
+
+    world.photon.receive("Is that headset good for small heads?", { from: ANN });
+    await until(() => expect(last()).toBe("I am waking Claude for this, which can take a minute or two."));
+    await until(() => expect(started).toHaveLength(2));
+    expect(started.join()).not.toContain("headset");
+    const { turn } = z.object({ turn: z.object({ id: z.string(), text: z.string() }) }).parse((await world.call(token, "POST", "/v1/texts/turns/next", { waitMs: 5_000 })).body);
+    expect(started[1]).toContain(turn.id);
+    expect(turn.text).toContain("The owner texts: Is that headset good for small heads?");
+    await world.call(token, "POST", `/v1/texts/turns/${turn.id}/answer`, { text: "Yes, its band gets quite small." });
+    await until(() => expect(last()).toBe("Claude: Yes, its band gets quite small."));
+
+    // It listens for a while, so the next text needs no waking.
+    const next = world.call(token, "POST", "/v1/texts/turns/next", { waitMs: 10_000 });
+    world.photon.receive("And is the store real?", { from: ANN });
+    expect((await next).body).toMatchObject({ turn: { text: expect.stringContaining("And is the store real?") } });
+    expect(started).toHaveLength(2);
+  });
+
+  it("hear once why their agent could not be woken, and do not wait for it with every text", async () => {
+    let status = 200;
+    const started: string[] = [];
+    const world = await openWorld({ publicUrl: "https://browsernet.example", helperReach: { send: async (_url, init) => (started.push(String(init?.body)), new Response("{}", { status })) } });
+    const ann = await world.signUp(ANN);
+    const texts = () => world.photon.textsTo(ANN);
+    const app = await appAsks(world);
+    const { returnTo } = z.object({ returnTo: z.string() }).parse((await world.call(ann, "POST", `/v1/connect-requests/${app.requestId}/approve`, { name: "Claude", answersTexts: true })).body);
+    await app.exchange(returnTo);
+    const helpers = async () => z.object({ available: z.array(z.object({ id: z.string(), trouble: z.string().nullable() })) }).parse((await world.call(ann, "GET", "/v1/texts/helpers")).body).available[0];
+    const task = { agentId: (await helpers())?.id, address: "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", token: `sk-ant-oat01-${"x".repeat(40)}` };
+    expect((await world.call(ann, "POST", "/v1/texts/helpers/task", task)).body).toEqual({ problem: null });
+    await until(() => expect(texts().at(-1)).toMatch(/^Claude answers your texts from now on/));
+
+    status = 401;
+    world.photon.receive("hello there", { from: ANN });
+    const why = "Claude did not answer. Claude did not let BrowserNet start its task. BrowserNet's Texts page shows how to set it up again. Until it is back I answer myself, and I only know simple words.";
+    await until(() => expect(texts()).toContain(why));
+    expect([started.length, (await helpers())?.trouble]).toEqual([2, "refused"]);
+    const before = texts().length;
+    world.photon.receive("what can you do", { from: ANN });
+    await until(() => expect(texts().length).toBeGreaterThan(before));
+    expect([started.length, texts().filter((text) => text === why).length, texts().filter((text) => text.includes("waking")).length]).toEqual([2, 1, 0]);
+
+    // The page tells whoever sets it up again whether it works now.
+    expect((await world.call(ann, "POST", "/v1/texts/helpers/task", task)).body).toMatchObject({ problem: expect.stringContaining("did not accept these") });
+    status = 200;
+    expect((await world.call(ann, "POST", "/v1/texts/helpers/task", task)).body).toEqual({ problem: null });
+    expect((await helpers())?.trouble).toBeNull();
+    world.photon.receive("hello again", { from: ANN });
+    await until(() => expect(texts().at(-1)).toBe("I am waking Claude for this, which can take a minute or two."));
+  });
+
   it("does not lose an app that somebody is deciding about, however many others ask", async () => {
     const world = await openWorld();
     const ann = await world.signUp(ANN);

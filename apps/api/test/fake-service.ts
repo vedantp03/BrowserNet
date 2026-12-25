@@ -38,6 +38,7 @@ export const PURCHASE: Purchase = {
   merchantName: "Sandbox Store",
   hold: null,
   listing: null,
+  store: null,
   quote: QUOTE,
   payer: "browsernet",
   quoteHash: QUOTE_HASH,

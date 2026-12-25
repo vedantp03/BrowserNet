@@ -241,6 +241,17 @@ export type Hold = z.infer<typeof HoldSchema>;
 export const ListingSchema = z.object({ title: z.string().min(1).max(200), price: MinorUnitsSchema, currency: CurrencySchema });
 export type Listing = z.infer<typeof ListingSchema>;
 
+/** What speaks for a store, as BrowserNet found out itself. Not one word of it is the store's own. */
+export const StoreRecordSchema = z.object({
+  /** The host of the store's own website, without `www.`. */
+  site: z.string().min(1).max(253),
+  /** When the domain of that was registered. */
+  since: z.iso.datetime(),
+  /** Of what this store itself sells, of five. */
+  ratings: z.object({ count: z.number().int().min(0), value: z.number().min(0).max(5) }),
+});
+export type StoreRecord = z.infer<typeof StoreRecordSchema>;
+
 export const PurchaseSchema = z.object({
   id: z.string(),
   agentId: z.string(),
@@ -253,6 +264,8 @@ export const PurchaseSchema = z.object({
   hold: HoldSchema.nullable().default(null),
   /** For naming the item where there is no quote. Null when the store has not named it. */
   listing: ListingSchema.nullable().default(null),
+  /** Null where nobody checks stores, as in the practice shop. */
+  store: StoreRecordSchema.nullable().default(null),
   quote: QuoteSchema.nullable(),
   /** Present once quoted. The owner sends it back when approving. */
   quoteHash: z.string().nullable(),

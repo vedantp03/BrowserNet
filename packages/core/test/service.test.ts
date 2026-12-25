@@ -204,6 +204,8 @@ describe("quoting", () => {
     ["an expired quote", quoted((q) => (q.expiresAt = q.quotedAt)), "QUOTE_EXPIRED"],
     ["an absurd total", quoted((q) => (q.totals.total = q.totals.subtotal = 4111111111111111)), "PROTOCOL_ERROR"],
     ["a negative total", quoted((q) => (q.totals.total = -1)), "PROTOCOL_ERROR"],
+    // Whoever approves is shown why the store was trusted, so that must not get lost quietly.
+    ["an unreadable word about the store", { quote: (ctx) => ({ kind: "quoted", quote: quoteFor(ctx), routeState: {}, store: { site: "kiln.example", since: "long ago", ratings: { count: 400, value: 4.8 } } }) }, "PROTOCOL_ERROR"],
     ["card data in the route state", { quote: (ctx) => ({ kind: "quoted", quote: quoteFor(ctx), routeState: { pan: "4111-1111-1111-1111" } }) }, "INTERNAL"],
     ["no usable route", { quote: () => ({ kind: "unsupported", detail: "no" }) }, "MERCHANT_ERROR"],
   ])("fails on %s", async (_name, script, expected) => {

@@ -639,6 +639,31 @@ dd > .only-touch:first-child + .only-mouse {
   margin-top: 0.625rem;
 }
 
+.task-form {
+  display: grid;
+  gap: 1rem;
+  justify-items: start;
+}
+
+.task-form .field,
+.task-form [role] {
+  width: 100%;
+}
+
+.task-form [role]:empty {
+  display: none;
+}
+
+/* It belongs to the last of the steps above it. */
+.steps:has(+ .task-form) {
+  margin-bottom: 0;
+}
+
+.steps + .task-form {
+  margin-top: 0;
+  padding-left: 2rem;
+}
+
 .field-row {
   display: flex;
   flex-wrap: wrap;
@@ -662,6 +687,12 @@ dd > .only-touch:first-child + .only-mouse {
 
 .choices legend {
   padding: 0;
+}
+
+.field + .choices,
+.callout + .choices,
+.choices + .choices {
+  margin-top: 1.25rem;
 }
 
 .choices label {
@@ -1234,6 +1265,7 @@ dd > .external:not(.button) {
   .actions,
   .actions > *,
   .actions .button,
+  .task-form .button,
   dd > .button,
   dd > .action,
   dd > .action .button,
@@ -1274,12 +1306,22 @@ dd > .external:not(.button) {
     text-align: left;
   }
 
+  .timeline {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+  }
+
   .timeline li {
-    grid-template-columns: 7rem minmax(0, 1fr);
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
   }
 
   .timeline time {
-    padding-inline: 0;
+    padding-inline: 0 0.75rem;
+  }
+
+  .timeline li > div {
+    padding-inline: 0.75rem 0;
   }
 
   .timeline-day {

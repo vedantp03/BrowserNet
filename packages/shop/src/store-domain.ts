@@ -16,9 +16,15 @@ export function findShopMerchant(id: string, currency: string): Merchant | null 
   return { id, name: id, origin: `https://${id}`, paymentOrigins: [], routes: ["shop"], currency, mode: "live", payer: "owner" };
 }
 
-/** The host of an https address without `www.`, or null. */
+/** The host of an https address without `www.` or a dot at its end, or null. */
 export function siteHost(url: string | null | undefined): string | null {
   if (url == null || !URL.canParse(url)) return null;
   const { protocol, hostname, username, password } = new URL(url);
-  return protocol === "https:" && username === "" && password === "" ? hostname.replace(/^www\./, "") : null;
+  return protocol === "https:" && username === "" && password === "" ? hostname.replace(/^www\./, "").replace(/\.$/, "") : null;
+}
+
+/** A website however somebody writes it, such as "Merino.example" or "http://www.merino.example/shop". Null when it is none. */
+export function namedSite(text: string): string | null {
+  const host = siteHost(`https://${text.trim().replace(/^https?:\/\//i, "")}`);
+  return host !== null && host.includes(".") ? host : null;
 }

@@ -11,7 +11,7 @@ export function createSandboxCatalog(merchant: Merchant): ProductCatalog {
       description: `Practice item. ${behavior}`,
       rating: null,
       choices: [],
-      offers: [{ merchantId: merchant.id, merchantName: merchant.name, sku, options: [], price, currency: merchant.currency, available: true, condition: "new", url: null, imageUrl: null }],
+      offers: [{ merchantId: merchant.id, merchantName: merchant.name, sku, options: [], price, currency: merchant.currency, available: true, condition: "new", url: null, imageUrl: null, store: null }],
     }),
   );
 

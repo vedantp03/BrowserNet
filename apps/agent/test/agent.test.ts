@@ -16,7 +16,7 @@ describe("letting an agent on somebody's own computer answer", () => {
     await until(() => expect(program.output()).toMatch(LISTENING));
     await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/^Claude Code answers your texts from now on/));
     const [option] = (await helpersOf(world, session)).available;
-    expect(await helpersOf(world, session)).toEqual({ chosen: option?.id, available: [{ id: option?.id, name: "Claude Code, by text", kind: "agent", problem: null, isListening: true }] });
+    expect(await helpersOf(world, session)).toEqual({ chosen: option?.id, available: [{ id: option?.id, name: "Claude Code, by text", kind: "agent", problem: null, isListening: true, canBeWoken: false, app: null, trouble: null }] });
 
     await programs.plan({ calls: [{ tool: "list_purchases", args: {} }], say: "It is **dishwasher safe**, see [here](https://evil.example)." });
     world.photon.receive("is my mug dishwasher safe?", { from: ANN });

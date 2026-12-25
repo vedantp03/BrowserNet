@@ -2,7 +2,7 @@ import { AgentNameSchema, Secret } from "@browsernet/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentApps, desktopConfig } from "../lib/agent-apps.ts";
 import { type ApiProblem, createOwnerApi, type OwnerApi } from "../lib/api.ts";
-import { type ApiSource, answerConnect, chooseHelper, connectPhone, connectStore, createKey, disconnectAgent, disconnectPhone, disconnectStore, sendText } from "../lib/connections.ts";
+import { type ApiSource, answerConnect, chooseHelper, connectPhone, connectStore, createKey, disconnectAgent, disconnectPhone, disconnectStore, sendText, wakeByTask } from "../lib/connections.ts";
 import { type FakeApi, NEW_KEY, NO_PHONE, startFakeApi } from "./fake-api.ts";
 import { APP_INFO, STDIO } from "./fixtures.ts";
 
@@ -61,7 +61,7 @@ describe("connections against the API", () => {
     expect(fake.helpers.chosen).toBe("claude-code");
     expect(await chooseHelper(headers, form({}), source)).toEqual({ kind: "done", value: null });
     expect(fake.helpers.chosen).toBeNull();
-    fake.helpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", kind: "program", problem: "Claude Code is not signed in.", isListening: true }] };
+    fake.helpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", kind: "program", problem: "Claude Code is not signed in.", isListening: true, canBeWoken: false, app: null, trouble: null }] };
     expect(await chooseHelper(headers, form({ helper: "claude-code" }), source)).toEqual({ kind: "refused", message: "Claude Code is not signed in." });
     expect(await chooseHelper(headers, form({ helper: "agt_gone" }), source)).toEqual({ kind: "refused", message: "This agent is not connected any more. Reload the page." });
     expect((await chooseHelper(headers, form({ helper: "" }), source)).kind).toBe("refused");
@@ -79,6 +79,30 @@ describe("connections against the API", () => {
     expect(await answerConnect(headers, form({ requestId: "cr_local", answer: "connect", agent: "agt_old", name: "ignored" }), source)).toMatchObject({ kind: "done" });
     expect(fake.requests.map(({ body }) => body)).toEqual(['{"name":"Codex"}', '{"agentId":"agt_old"}']);
     expect(await answerConnect(headers, form({ requestId: "cr_new", answer: "connect", name: "Codex" }), source)).toMatchObject({ kind: "refused", message: expect.stringContaining("Start again from the app") });
+  });
+
+  it("passes on whether it may answer the owner's texts, once the page has asked that", async () => {
+    await answerConnect(headers, form({ requestId: "cr_new", answer: "connect", name: "Codex", asksAboutTexts: "yes", answersTexts: "yes" }), source);
+    await answerConnect(headers, form({ requestId: "cr_local", answer: "connect", agent: "agt_old", asksAboutTexts: "yes" }), source);
+    expect(fake.requests.map(({ body }) => body)).toEqual(['{"name":"Codex","answersTexts":true}', '{"agentId":"agt_old","answersTexts":false}']);
+  });
+
+  it("finds the task's address and token in whatever Claude gave to copy, and sends nothing else", async () => {
+    const address = "https://api.anthropic.com/v1/claude_code/routines/trig_01AbC/fire";
+    const token = `sk-ant-oat01-${"x".repeat(40)}`;
+    const command = `curl -X POST ${address} \\\n  -H "Authorization: Bearer ${token}" -H "anthropic-version: 2026-10-21"`;
+    for (const given of [{ address, token }, { address: ` ${address}\n`, token: `Bearer ${token}` }, { address: command, token: "" }]) {
+      fake.requests.length = 0;
+      expect(await wakeByTask(headers, form({ agentId: "agt_1", ...given }), source)).toEqual({ kind: "done", value: null });
+      expect(fake.requests).toEqual([{ method: "POST", path: "/v1/texts/helpers/task", body: JSON.stringify({ agentId: "agt_1", address, token }) }]);
+    }
+    expect(await wakeByTask(headers, form({ agentId: "agt_1", address, token: `${token}wrong` }), source)).toEqual({ kind: "refused", message: "Claude did not let BrowserNet start its task." });
+    fake.requests.length = 0;
+    for (const bad of ["https://evil.example/v1/claude_code/routines/trig_1/fire", "http://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "https://api.anthropic.com.evil.example/v1/claude_code/routines/trig_1/fire", "https://api.anthropic.com/v1/messages/fire", `${address}/more`]) {
+      expect(await wakeByTask(headers, form({ agentId: "agt_1", address: bad, token }), source), bad).toMatchObject({ kind: "refused", message: expect.stringContaining("not a Fire URL") });
+    }
+    expect(await wakeByTask(headers, form({ agentId: "agt_1", address, token: "hunter2" }), source)).toMatchObject({ kind: "refused", message: expect.stringContaining("not a token") });
+    expect(fake.requests).toEqual([]);
   });
 
   it("only connects on a clear yes", async () => {
@@ -99,8 +123,8 @@ describe("requests that must never reach the API", () => {
       throw new Error("the API was contacted");
     });
     const foreign = new Headers(values);
-    const good = form({ agentId: "agt_1", name: "Codex", requestId: "cr_new", answer: "connect", text: "YES", helper: "claude-code", projectId: "pho_prj_1", apiKey: "k", owner: "+14155550177" });
-    for (const result of [await connectStore(foreign, source), await disconnectStore(foreign, source), await createKey(foreign, good, source), await disconnectAgent(foreign, good, source), await answerConnect(foreign, good, source), await sendText(foreign, good, source), await chooseHelper(foreign, good, source), await connectPhone(foreign, good, source), await disconnectPhone(foreign, source)]) {
+    const good = form({ agentId: "agt_1", name: "Codex", requestId: "cr_new", answer: "connect", text: "YES", helper: "claude-code", projectId: "pho_prj_1", apiKey: "k", owner: "+14155550177", address: "https://api.anthropic.com/v1/claude_code/routines/trig_1/fire", token: `sk-ant-oat01-${"x".repeat(40)}` });
+    for (const result of [await connectStore(foreign, source), await disconnectStore(foreign, source), await createKey(foreign, good, source), await disconnectAgent(foreign, good, source), await answerConnect(foreign, good, source), await sendText(foreign, good, source), await chooseHelper(foreign, good, source), await connectPhone(foreign, good, source), await disconnectPhone(foreign, source), await wakeByTask(foreign, good, source)]) {
       expect(result).toMatchObject({ kind: "refused", message: expect.stringContaining("did not come from") });
     }
     expect(source).not.toHaveBeenCalled();

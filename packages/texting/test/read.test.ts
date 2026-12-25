@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isImpatient, readPlainWord, readText, type Reading, refined } from "../src/read.ts";
+import { isAboutItem, isAboutTrust, isImpatient, readPlainWord, readText, type Reading, refined } from "../src/read.ts";
 
 const read = (text: string, asked = false): Reading => readText(text, { asked, currency: "USD" });
 const search = (query: string, prices: { minPrice?: number; maxPrice?: number } = {}): Reading => ({ kind: "search", search: { query, ...prices } });
@@ -13,6 +13,12 @@ describe("answers", () => {
     for (const asked of [true, false]) expect(read(text, asked)).toEqual({ kind: asked && kind === "thanks" ? "unclear" : kind });
   });
   it.each(["great, yes", "Perfect, yes please", '"yes"', "yes, no", "ok, yes", "cool. buy it"])("asks again after %j, and does not look for it", (text) => expect(read(text, true)).toEqual({ kind: "unclear" }));
+  it.each([["NPO", "no"], ["noo", "no"], ["Nop.", "no"], ["cheeper", "cheaper"], ["chepaer", "cheaper"], ["yws", "unclear"], ["yea", "unclear"], ["YESS", "unclear"]])("sees the slip in %j while something is on offer", (text, kind) => expect(read(text, true)).toEqual({ kind }));
+  it.each(["box", "yeti", "nose", "lego", "toy"])("still looks for %j", (text) => expect(read(text, true)).toEqual(search(text)));
+  it("sees a slip of a no even when nothing is on offer, because nobody looks for that", () => {
+    expect(read("npo")).toEqual({ kind: "no" });
+    expect(read("cheeper")).toEqual(search("cheeper"));
+  });
   it("never takes a sentence with a yes in it for one", () => {
     for (const text of ["is it a yes", "say yes to the dress", "yesterday's news mug", "yes".repeat(3)]) expect(read(text, true).kind).not.toBe("yes");
   });
@@ -39,7 +45,7 @@ describe("follow-ups", () => {
     ["bigger", refine("bigger", "before")],
     ["no, something quieter", refine("quieter", "before")],
   ])("adds %j to the search", (text, expected) => expect(follow(text)).toEqual(expected));
-  it.each(["when does it arrive?", "is it dishwasher safe?", "what is it made of", "is it good quality?", "why?"])("knows that %j is a question", (text) => expect(follow(text)).toEqual({ kind: "question" }));
+  it.each(["when does it arrive?", "is it dishwasher safe?", "what is it made of", "is it good quality?", "why?", "is it loud?", "is it wireless", "and is that black?", "any reviews?", "whats the return policy", "tell me more about it"])("knows that %j is a question", (text) => expect(follow(text)).toEqual({ kind: "question" }));
   it.each(["not cheaper", "more expensive", "maybe", "not sure", "not yet", "thanks", "hello"])("does not guess what %j means", (text) => expect(follow(text)).toEqual({ kind: "unclear" }));
   it.each<[string, Reading]>([
     ["wireless keyboard", search("wireless keyboard")],
@@ -144,4 +150,14 @@ describe("searches", () => {
   it("starts a search with any words when nothing was asked", () => {
     expect(read("no sugar chocolate")).toEqual(search("no sugar chocolate"));
   });
+});
+
+describe("the store", () => {
+  it.each(["is this store legit?", "can I trust them?", "is it a scam", "never heard of them", "I don't trust that site", "is that a good store?", "are they a safe seller?", "is this fake?"])("is what %j is about", (text) => expect(isAboutTrust(text)).toBe(true));
+  it.each(["do you have a good shop vac under $90?", "good company gifts?", "is there a safe place mat for kids?", "is this fake leather?", "are these fake plants?", "a trusted brand of headset?"])("is not what %j is about", (text) => expect(isAboutTrust(text)).toBe(false));
+});
+
+describe("a question about one certain item", () => {
+  it.each(["is it loud?", "Is this wireless", "any reviews?", "what are the reviews like", "does it come in black?", "how big is it?", "when will it arrive?", "what are they made of", "tell me more about it"])("is seen in %j", (text) => expect(isAboutItem(text)).toBe(true));
+  it.each(["quiet keyboard", "is there a wireless keyboard?", "what is a good gift for my dad?", "do you have mugs?", "is it possible to get a mug under $20", "does this come in blue instead", "how about a teapot"])("is not seen in %j", (text) => expect(isAboutItem(text)).toBe(false));
 });

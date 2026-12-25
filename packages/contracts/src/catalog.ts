@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MerchantSchema, PurchaseRequestSchema } from "./entities.ts";
+import { MerchantSchema, PurchaseRequestSchema, StoreRecordSchema } from "./entities.ts";
 import { CurrencySchema, MinorUnitsSchema } from "./money.ts";
 
 /** One exact variant at one merchant. `merchantId` and `sku` are what a purchase request needs. */
@@ -17,6 +17,8 @@ export const OfferSchema = z.object({
   condition: z.enum(["new", "secondhand"]).nullable(),
   url: z.url().nullable(),
   imageUrl: z.url().nullable(),
+  /** Why BrowserNet trusts the store. Null where nobody checks stores, as in the practice shop. */
+  store: StoreRecordSchema.nullable(),
 });
 export type Offer = z.infer<typeof OfferSchema>;
 
@@ -24,6 +26,7 @@ export const ProductSchema = z.object({
   id: z.string().min(1).max(200),
   title: z.string().min(1).max(200),
   description: z.string().max(1_000),
+  /** For the product, whoever sells it. The store's own ratings are in `store`. */
   rating: z.object({ value: z.number(), scale: z.number(), count: z.number().int() }).nullable(),
   /**
    * Everything the product comes in. `available` is for the value together with the options that were asked for,
@@ -84,7 +87,7 @@ export class CatalogError extends Error {
   }
 }
 
-/** Finds products. Titles and descriptions are merchant text. Throws CatalogError. */
+/** Finds products, from stores that BrowserNet trusts only. Titles and descriptions are merchant text. Throws CatalogError. */
 export interface ProductCatalog {
   search(search: ProductSearch, signal: AbortSignal): Promise<ProductPage>;
   lookup(lookup: ProductLookup, signal: AbortSignal): Promise<Product>;

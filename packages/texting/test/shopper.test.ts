@@ -1,5 +1,6 @@
 import { CatalogError, ServiceError } from "@browsernet/contracts";
 import { describe, expect, it, vi } from "vitest";
+import { isAboutTrust } from "../src/read.ts";
 import { CLAUDE, OWNER, PAY, World, offer, open, order, product } from "./world.ts";
 
 describe("shopping by text", () => {
@@ -48,6 +49,36 @@ describe("shopping by text", () => {
     await text("too expensive");
     // $30.00 with delivery is $5.00 over, which is more than the fifth that cheaper means otherwise.
     expect(world.searches.at(-1)).toEqual({ query: "mug", maxPrice: 1_900, limit: 10 });
+  });
+
+  it("shows the next one after a mistyped no, and does not look for the typo", async () => {
+    const { world, text, purchases } = await open();
+    await text("keyboard");
+    const [first] = await purchases();
+    await text("NPO");
+    expect(world.searches).not.toContainEqual(expect.objectContaining({ query: expect.stringMatching(/npo/i) }));
+    expect((await purchases()).find(({ id }) => id === first?.id)?.state).toBe("abandoned");
+  });
+
+  it("says why it trusts the store, with every price and to whoever asks", async () => {
+    const world = new World();
+    world.storeRecord = { site: "keys.example", since: "2013-05-01T00:00:00.000Z", ratings: { count: 1_082, value: 4.9 } };
+    const { text } = await open(world);
+    expect((await text("quiet keyboard")).at(-1)).toContain("\nThe store: web address since 2013, 4.9 of 5 from 1,082 ratings\n");
+    for (const asked of ["Is this a trusted site?", "is it legit", "can I trust this store?", "is this a scam", "never heard of them", "I don't trust that site", "looks like a scam", "seems sketchy"]) {
+      expect(await text(asked), asked).toEqual([expect.stringMatching(/has a web address that was registered in 2013, and what it sells has 4\.9 of 5 from 1,082 ratings\. That is a good sign, but no guarantee\./)]);
+    }
+    // Words like these can also be part of what somebody wants.
+    expect(isAboutTrust("a trusted brand of keyboard")).toBe(false);
+    // About the item, which only an agent can look into.
+    expect(await text("is it reliable for gaming?")).toEqual([expect.stringContaining("I cannot answer questions about an item")]);
+    expect(world.searches).toHaveLength(1);
+  });
+
+  it("does not vouch for a store that nobody has checked", async () => {
+    const { text } = await open(new World());
+    expect((await text("quiet keyboard")).at(-1)).not.toContain("The store:");
+    expect(await text("is this a trusted site?")).toEqual([expect.stringContaining("I know nothing about")]);
   });
 
   it("keeps the shown item on offer when nothing cheaper is found", async () => {

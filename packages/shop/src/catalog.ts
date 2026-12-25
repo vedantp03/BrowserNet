@@ -11,21 +11,10 @@ import {
 } from "@browsernet/contracts";
 import { z } from "zod";
 import { MessagesSchema, ShopError, type ShopClient } from "./client.ts";
+import { readable } from "./readable.ts";
 import { isStoreDomain, siteHost } from "./store-domain.ts";
 import { decodeEntities, htmlToText, plain, webUrl } from "./text.ts";
-
-/** Skips what cannot be read, because one odd entry must not hide the others. */
-export const readable = <T extends z.ZodType>(item: T) =>
-  z
-    .array(z.unknown())
-    .nullish()
-    .catch([])
-    .transform((entries) =>
-      (entries ?? []).flatMap((entry) => {
-        const parsed = item.safeParse(entry);
-        return parsed.success ? [parsed.data] : [];
-      }),
-    );
+import type { StoreTrust, Verdict } from "./trust.ts";
 
 const OptionSchema = z.object({ name: z.string(), label: z.string() });
 const MediaSchema = z.object({ type: z.string(), url: z.string() });
@@ -92,6 +81,7 @@ function toOffer(variant: Variant, product: ProductDocument, currency: string): 
     condition: conditionOf(variant),
     url: itemPage(variant),
     imageUrl: image(variant.media) ?? image(product.media),
+    store: null,
   };
 }
 
@@ -155,46 +145,98 @@ export interface Market {
   currency: string;
 }
 
-export function createShopCatalog({ client, market }: { client: ShopClient; market: Market }): ProductCatalog {
+/** A search goes on to the next page until it has this many, because most of a page can be from stores that nobody should buy from. */
+const ENOUGH = 5;
+const MAX_PAGES = 3;
+/** On one page. The rest of the stores is not looked at, because everybody shares the checks. */
+const MAX_STORES = 40;
+
+export function createShopCatalog({ client, market, trust }: { client: ShopClient; market: Market; trust: StoreTrust }): ProductCatalog {
   // Always signed out: what the owner bought before should not shape what an agent gets to see.
   const context = { address_country: market.country, currency: market.currency };
   const shipsHere = { ships_to: { country: market.country } };
   const sold = (product: Product): boolean => product.offers.length > 0;
 
+  /** Only what comes from stores that BrowserNet trusts, and what became of the others. */
+  async function vetted(documents: ProductDocument[], products: Product[], signal: AbortSignal): Promise<{ products: Product[]; refused: Map<string, Verdict> }> {
+    const sellers = new Map(documents.flatMap(({ variants }) => variants.map(({ seller }) => [seller.domain, seller] as const)));
+    const needed = new Set(products.flatMap(({ offers }) => offers.map(({ merchantId }) => merchantId)));
+    const verdicts = new Map(await Promise.all([...needed].slice(0, MAX_STORES).map(async (domain) => [domain, await trust.check(sellers.get(domain) ?? { domain }, signal)] as const)));
+    return {
+      products: products
+        .map((product) => ({
+          ...product,
+          offers: product.offers.flatMap((offer) => {
+            const verdict = verdicts.get(offer.merchantId);
+            if (verdict?.kind !== "trusted") return [];
+            // Shop could name another site for the same store beside another item, and only one of them was looked at.
+            const isItsOwn = [verdict.record.site, offer.merchantId].includes(siteHost(offer.url) ?? "");
+            return [{ ...offer, url: isItsOwn ? offer.url : null, store: verdict.record }];
+          }),
+        }))
+        .filter(sold),
+      refused: new Map([...verdicts].filter(([, { kind }]) => kind !== "trusted")),
+    };
+  }
+
+  /** For an answer with nothing in it, which must not look as if there were no such things. */
+  function checkWorked(refused: Map<string, Verdict>): void {
+    if ([...refused.values()].some(({ kind }) => kind === "unknown")) throw new CatalogError("UNAVAILABLE", "BrowserNet could not check the stores that sell this just now. Try again in a moment.");
+  }
+
   return {
     async search(input, signal) {
       const { query, minPrice, maxPrice, merchantId, condition, limit, cursor } = ProductSearchSchema.parse(input);
       const price = { ...(minPrice === undefined ? {} : { min: minPrice }), ...(maxPrice === undefined ? {} : { max: maxPrice }) };
+      const found: Product[] = [];
+      const notices = new Set<string>();
+      const refused = new Map<string, Verdict>();
+      let next = cursor ?? null;
+      let seen = 0;
+      let unsuitable = 0;
       try {
-        const answer = SearchAnswerSchema.parse(
-          await client.call(
-            "search_catalog",
-            {
-              catalog: {
-                query,
-                context,
-                filters: {
-                  ...shipsHere,
-                  available: true,
-                  ...(Object.keys(price).length === 0 ? {} : { price }),
-                  ...(merchantId === undefined ? {} : { shops: [merchantId] }),
-                  ...(condition === undefined ? {} : { condition: [condition] }),
+        for (let page = 1; page === 1 || (page <= MAX_PAGES && refused.size > 0 && next !== null && found.length < Math.min(ENOUGH, limit)); page += 1) {
+          const answer = SearchAnswerSchema.parse(
+            await client.call(
+              "search_catalog",
+              {
+                catalog: {
+                  query,
+                  context,
+                  filters: {
+                    ...shipsHere,
+                    available: true,
+                    ...(Object.keys(price).length === 0 ? {} : { price }),
+                    ...(merchantId === undefined ? {} : { shops: [merchantId] }),
+                    ...(condition === undefined ? {} : { condition: [condition] }),
+                  },
+                  pagination: { limit, ...(next === null ? {} : { cursor: next }) },
                 },
-                pagination: { limit, ...(cursor === undefined ? {} : { cursor }) },
               },
-            },
-            { signal },
-          ),
-        );
-        const { pagination, messages } = answer;
-        const products = answer.products.map((product) => toProduct(product, { currency: market.currency, minPrice, maxPrice, optionsChosen: false })).filter(sold);
-        const leftOut = answer.products.length - products.length;
-        const notices = messages.map(({ code = "", content }) => (code in ABOUT_SIGNING_IN ? (ABOUT_SIGNING_IN[code] ?? "") : plain(content ?? "", 500)));
-        if (leftOut > 0) notices.unshift(`${leftOut} of ${answer.products.length} results on this page were left out. They are not sold in ${market.currency}, are outside the price limits, or come from a store that BrowserNet cannot buy from.`);
+              { signal },
+            ),
+          );
+          const products = answer.products.map((product) => toProduct(product, { currency: market.currency, minPrice, maxPrice, optionsChosen: false })).filter(sold);
+          seen += answer.products.length;
+          unsuitable += answer.products.length - products.length;
+          const checked = await vetted(answer.products, products, signal);
+          found.push(...checked.products.filter(({ id }) => !found.some((product) => product.id === id)));
+          for (const [domain, verdict] of checked.refused) refused.set(domain, verdict);
+          for (const { code = "", content } of answer.messages) notices.add(code in ABOUT_SIGNING_IN ? (ABOUT_SIGNING_IN[code] ?? "") : plain(content ?? "", 500));
+          next = answer.pagination?.has_next_page === true && answer.pagination.cursor ? answer.pagination.cursor : null;
+        }
+        if (found.length === 0) checkWorked(refused);
+        const [only] = refused.values();
         return {
-          products,
-          nextCursor: pagination?.has_next_page === true && pagination.cursor ? pagination.cursor : null,
-          notices: notices.filter((notice) => notice !== "").slice(0, 10),
+          products: found,
+          nextCursor: next,
+          notices: [
+            ...(only === undefined || only.kind === "trusted" ? [] : [merchantId === undefined ? `Items from ${refused.size} ${refused.size === 1 ? "store" : "stores"} were left out, because BrowserNet only shows stores that it could check: with a web address that has existed for years and good ratings of their own.` : only.reason]),
+            ...(unsuitable === 0 ? [] : [`${unsuitable} of ${seen} results were left out. They are not sold in ${market.currency}, are outside the price limits, or come from a store that BrowserNet cannot buy from.`]),
+            ...notices,
+          ]
+            .filter((notice) => notice !== "")
+            .slice(0, 10),
         };
       } catch (error) {
         throw error instanceof z.ZodError ? new CatalogError("UNAVAILABLE", "Shop's catalog gave an answer that could not be read.") : toCatalogError(error);
@@ -209,7 +251,12 @@ export function createShopCatalog({ client, market }: { client: ShopClient; mark
         checkOptions(answer.product, options);
         const product = toProduct(answer.product, { currency: market.currency, optionsChosen: options !== undefined && options.length > 0 });
         if (!sold(product)) throw new CatalogError("NOT_FOUND", "No store that BrowserNet can buy from sells this product.");
-        return product;
+        const { products, refused } = await vetted([answer.product], [product], signal);
+        const [checked] = products;
+        if (checked !== undefined) return checked;
+        checkWorked(refused);
+        const [only, ...others] = refused.values();
+        throw new CatalogError("NOT_FOUND", only === undefined || only.kind === "trusted" || others.length > 0 ? "No store that BrowserNet trusts sells this product." : only.reason);
       } catch (error) {
         throw error instanceof z.ZodError ? new CatalogError("UNAVAILABLE", "Shop's catalog gave an answer that could not be read.") : toCatalogError(error);
       }

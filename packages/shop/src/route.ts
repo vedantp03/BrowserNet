@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type Caution, CheckoutHalt, type Failure, type InspectResult, type Listing, type Order, type OrderCandidate, type QuoteResult, type RouteAdapter, type RouteContext } from "@browsernet/contracts";
+import { type Caution, CheckoutHalt, type Failure, type InspectResult, type Listing, type Order, type OrderCandidate, type QuoteResult, type RouteAdapter, type RouteContext, type StoreRecord } from "@browsernet/contracts";
 import { z } from "zod";
 import { conditionOf, itemPage, ProductAnswerSchema } from "./catalog.ts";
 import { addressKey, amountPaid, asksMore, CheckoutSchema, deliversElsewhere, isUnexplained, nextUpdate, observe, obstacle, paymentPage, problemCodes, reviewOf, UnreadableCheckout, type Checkout, type Destination } from "./checkout.ts";
@@ -7,6 +7,7 @@ import { ShopError, type ShopClient, wait } from "./client.ts";
 import { isFromStore, OrderSearchSchema, placedSince, toOrder, type OrderRecord } from "./orders.ts";
 import { siteHost } from "./store-domain.ts";
 import { plain, webUrl } from "./text.ts";
+import type { StoreTrust, Verdict } from "./trust.ts";
 
 /** What the route needs from the owner's Shop account. */
 export interface DeliveryAccount {
@@ -52,7 +53,10 @@ interface Item {
   productUrl: string | null;
   secondhand: boolean;
   listing: Listing | null;
+  store: StoreRecord;
 }
+
+const distrusted = ({ kind, reason }: Exclude<Verdict, { kind: "trusted" }>): Failure => ({ code: kind === "refused" ? "STORE_NOT_TRUSTED" : "MERCHANT_ERROR", message: reason });
 
 /** With the names of the store and the item once they are known, because the owner hears of some failures. */
 const failed = (failure: Failure, item: Item | null = null): QuoteResult & { kind: "failed" } => ({
@@ -77,7 +81,7 @@ function toFailure(error: unknown): Failure {
   return { code: "MERCHANT_ERROR", message: "The store refused the checkout.", ...details };
 }
 
-export function createShopRoute({ client, account, country, clock = Date.now, secondLookMs = SECOND_LOOK_MS }: { client: ShopClient; account: DeliveryAccount; country: string; clock?: () => number; secondLookMs?: number }): RouteAdapter {
+export function createShopRoute({ client, account, country, trust, clock = Date.now, secondLookMs = SECOND_LOOK_MS }: { client: ShopClient; account: DeliveryAccount; trust: StoreTrust; country: string; clock?: () => number; secondLookMs?: number }): RouteAdapter {
   const searches = new Map<string, { count: number; last: number }>();
 
   /** For calls that can do without a sign-in, also while it cannot be renewed. */
@@ -125,6 +129,9 @@ export function createShopRoute({ client, account, country, clock = Date.now, se
     const variant = product.variants.find(({ id, seller }) => id === request.sku && seller.domain === merchant.id);
     if (variant === undefined) return { code: "OUT_OF_STOCK", message: "The store does not sell this item to your country any more." };
     if (variant.requires?.selling_plan === true) return { code: "MERCHANT_ERROR", message: "The store only sells this item as a subscription, and BrowserNet only buys things once." };
+    // An agent can ask for any store by its name, also for one that no search would have shown it.
+    const verdict = await trust.check(variant.seller, signal, true);
+    if (verdict.kind !== "trusted") return distrusted(verdict);
     const title = plain(product.title, 200);
     const { amount: price, currency } = variant.price;
     return {
@@ -133,6 +140,7 @@ export function createShopRoute({ client, account, country, clock = Date.now, se
       productUrl: itemPage(variant),
       secondhand: conditionOf(variant) === "secondhand",
       listing: title === "" ? null : { title, price, currency },
+      store: verdict.record,
     };
   }
 
@@ -279,6 +287,7 @@ export function createShopRoute({ client, account, country, clock = Date.now, se
         },
         routeState: state,
         merchantName: item.name,
+        store: item.store,
         review: reviewOf(checkout, item.productUrl),
         cautions: [...cautionsFor(checkout), ...(item.secondhand ? [{ code: "SECONDHAND" } as const] : [])],
       };
@@ -313,6 +322,9 @@ export function createShopRoute({ client, account, country, clock = Date.now, se
       let page: string | null;
       try {
         const state = StateSchema.parse(routeState);
+        // A price stays open for hours. The store may have been blocked since, or be from before stores were checked.
+        const verdict = await trust.check({ domain: state.shop, url: state.site === null ? null : `https://${state.site}` }, signal, true);
+        if (verdict.kind !== "trusted") return failed(distrusted(verdict));
         const checkout = await lookTwice(ctx, state.shop, await readCheckout(state, signal));
         const expired = Date.parse(checkout.expires_at ?? "") <= clock();
         const problem = expired ? ({ code: "QUOTE_EXPIRED", message: "The store's checkout has expired." } as const) : obstacle(checkout);

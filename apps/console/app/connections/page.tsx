@@ -1,14 +1,14 @@
-import type { AgentConnection } from "@browsernet/contracts";
+import { type AgentConnection, BY_TEXT, type TextHelpers } from "@browsernet/contracts";
 import type { Metadata } from "next";
 import { ActionButton } from "@/components/action-button.tsx";
-import { CopyText } from "@/components/copy-text.tsx";
 import { KeyMaker } from "@/components/key-maker.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
 import { ProblemPage } from "@/components/problem.tsx";
+import { Steps } from "@/components/steps.tsx";
 import { StoreAccountSheet } from "@/components/store-account.tsx";
 import { agentApps, isOnInternet } from "@/lib/agent-apps.ts";
 import { connectionsVersion } from "@/lib/purchases.ts";
-import { loadAgents, loadInfo, loadStoreAccount } from "@/lib/server.ts";
+import { loadAgents, loadInfo, loadStoreAccount, loadTextHelpers } from "@/lib/server.ts";
 import { signInPlaces } from "@/lib/sign-ins.ts";
 import { plainText } from "@/lib/text.ts";
 import { localTimes } from "@/lib/times.ts";
@@ -18,7 +18,13 @@ export const metadata: Metadata = { title: "Connections" };
 
 const listOf = (items: string[]) => new Intl.ListFormat("en-US").format(items);
 
-async function AgentList({ agents }: { agents: AgentConnection[] }) {
+/** The agent that answers the owner's texts. One that BrowserNet starts by itself is only known by its name here. */
+function answeringAgent({ chosen, available }: TextHelpers, agents: AgentConnection[]): string | null {
+  const program = available.find(({ id, kind }) => id === chosen && kind === "program");
+  return program === undefined ? chosen : (agents.find(({ name }) => name === `${program.name}${BY_TEXT}`)?.id ?? null);
+}
+
+async function AgentList({ agents, answering = null }: { agents: AgentConnection[]; answering?: string | null }) {
   const { dayTime } = await localTimes();
   return (
     <ul className="ledger ledger-plain">
@@ -40,7 +46,7 @@ async function AgentList({ agents }: { agents: AgentConnection[] }) {
               {(via === "key" || places.length > 0) && <p className="note">{via === "key" ? "Uses a key." : `Signed in from ${listOf(places)}.`}</p>}
             </div>
             {disconnectedAt === null && (
-              <ActionButton action={removeAgent} busy="Disconnecting" fields={{ agentId: id }} label={`Disconnect ${shown}`} confirm={`Disconnect ${shown}? It has to ask you again before it can use BrowserNet.`}>
+              <ActionButton action={removeAgent} busy="Disconnecting" fields={{ agentId: id }} label={`Disconnect ${shown}`} confirm={`Disconnect ${shown}? It has to ask you again before it can use BrowserNet.${id === answering ? " BrowserNet then answers your texts by simple rules." : ""}`}>
                 Disconnect
               </ActionButton>
             )}
@@ -52,7 +58,7 @@ async function AgentList({ agents }: { agents: AgentConnection[] }) {
 }
 
 export default async function ConnectionsPage() {
-  const [info, agents, account] = await Promise.all([loadInfo(), loadAgents(), loadStoreAccount()]);
+  const [info, agents, account, helpers] = await Promise.all([loadInfo(), loadAgents(), loadStoreAccount(), loadTextHelpers()]);
   if (!info.ok) return <ProblemPage problem={info.problem} />;
   if (!agents.ok) return <ProblemPage problem={agents.problem} />;
   if (!account.ok) return <ProblemPage problem={account.problem} />;
@@ -77,7 +83,7 @@ export default async function ConnectionsPage() {
 
       <section className="block" aria-labelledby="agents-heading">
         <h2 id="agents-heading">Your agents</h2>
-        {connected.length > 0 ? <AgentList agents={connected} /> : <p>No agent is connected yet. Choose your app below.</p>}
+        {connected.length > 0 ? <AgentList agents={connected} answering={helpers.ok ? answeringAgent(helpers.data, connected) : null} /> : <p>No agent is connected yet. Choose your app below.</p>}
         {past.length > 0 && (
           <details className="past">
             <summary>Disconnected agents</summary>
@@ -97,19 +103,7 @@ export default async function ConnectionsPage() {
                   <span className="lead">{name}</span> <span className="note">{hint}</span>
                 </span>
               </summary>
-              <ol className="steps">
-                {steps.map(({ text, copy, link }) => (
-                  <li key={text}>
-                    <p>{text}</p>
-                    {copy !== undefined && <CopyText text={copy} label={`${name}: ${text.replace(/:$/, "")}`} />}
-                    {link !== undefined && (
-                      <a className="button" href={link.href} {...(link.href.startsWith("https://") && { target: "_blank", rel: "noopener noreferrer" })}>
-                        {link.label}
-                      </a>
-                    )}
-                  </li>
-                ))}
-              </ol>
+              <Steps steps={steps} of={name} />
               {key !== undefined && <KeyMaker kind={key} appName={key === "desktop" ? name : "My agent"} />}
             </details>
           ))}

@@ -131,6 +131,13 @@ describe("signing in as an agent app", () => {
     }
   });
 
+  it("reports whether the owner lets it answer their texts, whatever the app has asked for", async () => {
+    const heard: unknown[] = [];
+    const api = await openApi(undefined, async ({ name }, allowed) => void heard.push([name, allowed]));
+    for (const answersTexts of [true, false, undefined]) expect((await signIn(api, { name: `Claude ${answersTexts}`, ...(answersTexts !== undefined && { answersTexts }) })).tokens).toMatchObject({ scope: "purchases" });
+    expect(heard).toEqual([true, false, undefined].map((answersTexts) => [`Claude ${answersTexts}`, { wantsTexts: false, answersTexts }]));
+  });
+
   it("registers no address that could run a script or belongs to an unprotected site", async () => {
     const app = appFor(await openApi());
     for (const uri of ["http://evil.example/cb", "javascript:alert(1)", "data:text/html,x", "file:///etc/passwd", "ftp://a.b/c", "about:blank", "https://user:pw@a.example/", "https://a.example/#x", "http://localhost.evil.example/", `https://claude.ai.${"a".repeat(60)}.${"b".repeat(60)}.${"c".repeat(60)}.${"d".repeat(60)}.example/`, "nonsense", ""]) {
@@ -558,6 +565,18 @@ describe("MCP over HTTP", () => {
     const purchase = await client.callTool({ name: "get_purchase", arguments: { purchase_id: "pur_1" } });
     expect(purchase.isError ?? false).toBe(false);
     expect(api.service.calls.at(-1)?.args[0]).toEqual({ kind: "agent", id: api.parts.agents.list()[0]?.id });
+  });
+
+  it("says when an app connects that it can tell about texts", async () => {
+    const api = await openApi();
+    const { key } = await api.parts.agents.createKey("ChatGPT");
+    const port = await listen(api.app);
+    for (const protocolVersion of ["2025-03-26", "2025-11-25"]) {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion, capabilities: {}, clientInfo: { name: "test", version: "1" } } });
+      const { body: answer } = await rawRequest(port, "/mcp", { host: `localhost:${port}`, "content-type": "application/json", accept: "application/json, text/event-stream", authorization: `Bearer ${key}` }, "POST", body);
+      // The SDK's own client would leave out what it does not know.
+      expect(JSON.parse(answer)).toMatchObject({ result: { protocolVersion, capabilities: { tools: {}, events: {} } } });
+    }
   });
 
   it("is closed to the owner's token, to web pages, and to other methods", async () => {

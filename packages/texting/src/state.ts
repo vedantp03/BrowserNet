@@ -35,6 +35,15 @@ const SearchStateSchema = z.object({
 export type SearchState = z.infer<typeof SearchStateSchema>;
 
 /** All that a restart must not lose. It holds the owner's address and payment links, so it is as private as a password. */
+const UnansweredSchema = z.object({
+  from: z.enum(["owner", "browsernet"]),
+  text: z.string(),
+  /** The purchase that the owner was being asked about. Empty once they have said yes since, so that this cannot take it back. */
+  about: z.string().nullable().default(null),
+  /** Whether the owner has turned something down and not heard that this was understood. */
+  isNo: z.boolean().default(false),
+});
+
 export const StateSchema = z.object({
   messages: z.array(TextMessageSchema),
   muted: z.boolean(),
@@ -45,8 +54,10 @@ export const StateSchema = z.object({
       /** Of the quote that was in the text. A YES approves this one and no other. */
       quoteHash: z.string(),
       askedAt: z.number(),
-      /** Set when a YES came so soon that the owner was asked to repeat it. */
+      /** The owner has been asked once more, because their answer could have been meant for something else. */
       repeated: z.boolean(),
+      /** They have read that it takes a second YES. */
+      isChecked: z.boolean().default(false),
       /** The text that last put it to the owner. A YES or a NO has to come after it. */
       messageId: z.string().default(""),
       /** The full question, or the text that asked for a second YES. How fast a YES came is counted from here. */
@@ -70,14 +81,16 @@ export const StateSchema = z.object({
   /** The keys of the news that the owner has had, by purchase. */
   told: z.array(z.tuple([z.string(), z.array(z.string())])),
   /** What the owner's agent has been given and not answered yet, or still has to be given. */
-  unanswered: z.array(z.object({ from: z.enum(["owner", "browsernet"]), text: z.string() })).default([]),
+  unanswered: z.array(UnansweredSchema).default([]),
+  /** What the agent had asked for before its turn began. Null between two turns. After a restart, the same turn goes on. */
+  before: z.array(z.string()).nullable().default(null),
   /** What the agent hears along with the next text, because it is no reason to say something by itself. */
   notes: z.array(z.string()).default([]),
-  /** Whether the owner has heard that their agent is not there, since it last answered. */
+  /** The agent of which the owner has heard that it is not there, since it last answered or was woken. */
   awaySaid: z.string().nullable().default(null),
   /** The latest texts from the phone that were dealt with. The service may deliver one twice. */
   taken: z.array(z.string()).default([]),
 });
 export type State = z.infer<typeof StateSchema>;
 
-export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, linkUntil: null, connectedAt: null, connection: null, shopText: "", wanted: null, lastEndedAt: null, isAnswerDue: false, told: [], unanswered: [], notes: [], awaySaid: null, taken: [] };
+export const NEW_STATE: State = { messages: [], muted: false, search: null, question: null, linkUntil: null, connectedAt: null, connection: null, shopText: "", wanted: null, lastEndedAt: null, isAnswerDue: false, told: [], unanswered: [], before: null, notes: [], awaySaid: null, taken: [] };

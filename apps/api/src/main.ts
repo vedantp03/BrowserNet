@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { CurrencySchema, minorDigits, OriginSchema, Secret } from "@browsernet/contracts";
+import { namedSite } from "@browsernet/shop";
 import { z } from "zod";
 import { type Bucket, bucketFrom } from "./object-store.ts";
 import { type Internet, runUntilSignal } from "./run.ts";
@@ -25,6 +26,12 @@ const EnvironmentSchema = z.object({
   BROWSERNET_CURRENCY: CurrencySchema.default("USD"),
   BROWSERNET_MAX_PURCHASE: LimitSchema.default(2_000),
   BROWSERNET_MAX_DAY: LimitSchema.default(5_000),
+  /** Stores that nobody can buy from here, by their site or their name at Shopify, with commas between them. */
+  BROWSERNET_BLOCKED_STORES: z
+    .string()
+    .default("")
+    .transform((stores) => stores.split(",").map((store) => store.trim()).filter((store) => store !== ""))
+    .refine((stores) => stores.every((store) => namedSite(store) !== null), "must be websites with commas between them, such as shop.example, other.example"),
   /** BrowserNet's own Agent Identity at Shopify. */
   SHOP_CLIENT_ID: z.string().trim().min(1).optional(),
   SHOP_CLIENT_SECRET: z
@@ -105,10 +112,10 @@ if (args === null) {
   console.error("BrowserNet did not start. Only one with accounts and its console can be on the internet: npm run accounts");
   process.exitCode = 1;
 } else {
-  const { BROWSERNET_WALLET: wallet, BROWSERNET_LINK_CLI: linkCli, BROWSERNET_COUNTRY: country, BROWSERNET_CURRENCY: currency, BROWSERNET_MAX_PURCHASE: maxPurchase, BROWSERNET_MAX_DAY: maxDay, SHOP_CLIENT_ID: clientId, SHOP_CLIENT_SECRET: clientSecret, PHOTON_PROJECT_ID: projectId, PHOTON_API_KEY: apiKey, BROWSERNET_SECRET_KEY: key, BROWSERNET_DATABASE_URL: databaseUrl, BROWSERNET_PUBLIC_URL: publicUrl, BROWSERNET_PUBLIC_PORT: publicPort, BROWSERNET_VISITOR_HEADER: visitorHeader = null, BROWSERNET_MAX_DAILY_MB: maxDailyMb } = environment.data;
+  const { BROWSERNET_WALLET: wallet, BROWSERNET_LINK_CLI: linkCli, BROWSERNET_COUNTRY: country, BROWSERNET_CURRENCY: currency, BROWSERNET_MAX_PURCHASE: maxPurchase, BROWSERNET_MAX_DAY: maxDay, BROWSERNET_BLOCKED_STORES: blockedStores, SHOP_CLIENT_ID: clientId, SHOP_CLIENT_SECRET: clientSecret, PHOTON_PROJECT_ID: projectId, PHOTON_API_KEY: apiKey, BROWSERNET_SECRET_KEY: key, BROWSERNET_DATABASE_URL: databaseUrl, BROWSERNET_PUBLIC_URL: publicUrl, BROWSERNET_PUBLIC_PORT: publicPort, BROWSERNET_VISITOR_HEADER: visitorHeader = null, BROWSERNET_MAX_DAILY_MB: maxDailyMb } = environment.data;
   const internet: Internet | undefined = publicUrl === undefined ? undefined : { url: publicUrl, port: publicPort, visitorHeader, maxDailyBytes: maxDailyMb === undefined ? null : maxDailyMb * 1_000_000 };
   const photon = projectId !== undefined && apiKey !== undefined && { photon: { projectId, apiKey } };
-  const stores = { playMoney: args.playMoney, country, currency, perPurchaseCap: minorUnits(maxPurchase, currency), dailyCap: minorUnits(maxDay, currency), ...(clientId !== undefined && clientSecret !== undefined && { shopRegistration: { clientId, clientSecret } }) };
+  const stores = { playMoney: args.playMoney, country, currency, perPurchaseCap: minorUnits(maxPurchase, currency), dailyCap: minorUnits(maxDay, currency), blockedStores, ...(clientId !== undefined && clientSecret !== undefined && { shopRegistration: { clientId, clientSecret } }) };
   await runUntilSignal({
     dataDir: resolve(import.meta.dirname, "../../../.data"),
     consolePort: args.ownConsole ? CONSOLE_PORT : null,

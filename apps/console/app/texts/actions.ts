@@ -2,7 +2,7 @@
 
 import { refresh } from "next/cache";
 import { headers } from "next/headers";
-import { type ActionResult, chooseHelper, connectPhone, disconnectPhone, sendText } from "@/lib/connections.ts";
+import { type ActionResult, chooseHelper, connectPhone, disconnectPhone, sendText, wakeByTask } from "@/lib/connections.ts";
 import { connect } from "@/lib/server.ts";
 
 export async function textBrowserNet(_previous: ActionResult | null, form: FormData): Promise<ActionResult> {
@@ -13,6 +13,12 @@ export async function textBrowserNet(_previous: ActionResult | null, form: FormD
 
 export async function chooseWhoAnswers(_previous: ActionResult | null, form: FormData): Promise<ActionResult> {
   const result = await chooseHelper(await headers(), form, connect);
+  refresh();
+  return result;
+}
+
+export async function wakeAgentByTask(_previous: ActionResult | null, form: FormData): Promise<ActionResult> {
+  const result = await wakeByTask(await headers(), form, connect);
   refresh();
   return result;
 }

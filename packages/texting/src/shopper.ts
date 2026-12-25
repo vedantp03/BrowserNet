@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { type Actor, CatalogError, formatMoney, isPlayMoney, type PhoneStatus, type Product, type ProductCatalog, type Purchase, type PurchaseService, type PurchaseState, ServiceError, type StoreAccount, type StoreAccountEvent, type StoreAccountStatus, TEXT_AGENT, type TextLine, untilAborted } from "@browsernet/contracts";
 import { HelperError, type TextHelper } from "./helper.ts";
-import { isImpatient, isClearlySearch, isPlainTrait, isQuestion, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
+import { isAboutItem, isAboutTrust, isImpatient, isClearlySearch, isPlainTrait, isQuestion, isSlipOfNo, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
 import { type Candidate, NEW_STATE, type SearchState, type State, StateSchema } from "./state.ts";
-import { accountContext, agentConnectedText, agentLostText, agentNamed, agentsReason, connectedText, doneText, droppedText, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, lastingText, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, pickedText, nextContext, pricingContext, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, waitingText, welcomeText, withdrawnText } from "./wording.ts";
+import { accountContext, agentAwakeText, type AgentAnswers, agentConnectedText, agentLostText, agentNamed, agentsReason, connectedText, doneText, droppedText, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, lastingText, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, ownSearchContext, pickedText, nextContext, pricingContext, questionForAgent, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, trustText, wakingText, waitingText, welcomeText, withdrawnText } from "./wording.ts";
 
 export interface TextShopperOptions {
   service: PurchaseService;
@@ -49,7 +49,9 @@ export interface TextShopper extends TextLine {
   /** The first text to somebody new. */
   welcome(): Promise<void>;
   /** Tells the owner that an agent can shop for them from now on, and whether it answers their texts as well. */
-  announceAgent(name: string, answersTexts?: boolean): Promise<void>;
+  announceAgent(name: string, answers?: AgentAnswers | null): Promise<void>;
+  /** This agent can be woken from now on, so it answers. */
+  announceAwake(name: string): Promise<void>;
   /** That an agent is not connected any more, for an owner who has not ended that. */
   announceLoss(name: string, answeredTexts: boolean): Promise<void>;
   /** Calls back after every change that has been saved. */
@@ -179,10 +181,11 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
 
   function ask(purchase: Purchase): void {
     if (purchase.quoteHash === null) return;
+    isQuoting = false;
     const mine = state.search?.current?.purchaseId === purchase.id ? state.search : null;
     const candidate = mine?.current?.candidate;
     const isHelpers = purchase.agentId === helper()?.agentId;
-    state.question = { purchaseId: purchase.id, quoteHash: purchase.quoteHash, askedAt: clock(), repeated: false, messageId: "", askedIn: "" };
+    state.question = { purchaseId: purchase.id, quoteHash: purchase.quoteHash, askedAt: clock(), repeated: false, isChecked: false, messageId: "", askedIn: "" };
     sayQuestion(
       state.question,
       questionText(purchase, {
@@ -278,7 +281,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     }
     if (takeBack(search)) return;
     state.search = null;
-    say(known ?? (search.failures > 0 ? SAY.noPrice : `I found nothing more for ${searchText(search.search, limit.currency)}. Try other words.`));
+    say(known ?? (search.failures > 0 ? SAY.noPrice : `I found nothing more for ${searchText(search.search, limit.currency)} from a store that I could check. Try other words.`));
   }
 
   /** The owner has answered, so the next items are held against their limit anew. */
@@ -453,13 +456,15 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
 
   async function yes(shownFor: ShownFor): Promise<void> {
     const { question, lastEndedAt, isAnswerDue } = state;
+    if (question !== null) for (const earlier of state.unanswered) if (earlier.about !== null) earlier.about = "";
     if (question === null) return say((await isOnIt()) ? SAY.onIt : state.search === null ? SAY.nothingAsked : SAY.stillLooking);
     const purchase = await service.getPurchase(owner, question.purchaseId);
     const canBeForAnother = isAnswerDue || (lastEndedAt !== null && question.askedAt - lastEndedAt < JUST_ENDED_MS);
     const isTooFast = canBeForAnother && (shownFor(question, "askedIn") ?? 0) < TOO_FAST_MS;
     // While the agent is looking for something else, a YES could be for that. With a link out, it could be for Shop.
-    if (!question.repeated && (isTooFast || turn !== null || isLinkOut()) && purchase.quote !== null) {
-      question.repeated = true;
+    // Somebody in a hurry sends two for the question before, so "our texts crossed" does not make the second one count.
+    if (((isTooFast && !question.isChecked) || (!question.repeated && (turn !== null || isLinkOut()))) && purchase.quote !== null) {
+      Object.assign(question, { repeated: true, isChecked: true });
       const { totals, currency } = purchase.quote;
       sayQuestion(question, `${isTooFast ? "That came right after my last text, so to" : "To"} be sure: reply YES again to buy ${itemOf(purchase)} for ${formatMoney(totals.total, currency)}.`);
       question.askedIn = question.messageId;
@@ -666,7 +671,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     await remind();
     if (state.question === null) return;
     state.question.askedIn = state.question.messageId;
-    state.question.repeated = false;
+    Object.assign(state.question, { repeated: false, isChecked: false });
   }
 
   /** `linkUntil` is the link that the owner had when it happened. */
@@ -837,7 +842,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     const current = new AbortController();
     turn = current;
     const given = state.unanswered.length;
-    const signal = AbortSignal.any([closing.signal, current.signal, AbortSignal.timeout(HELPER_TIMEOUT_MS)]);
+    const signal = AbortSignal.any([closing.signal, current.signal, AbortSignal.timeout(agentOfOwner.answerMs ?? HELPER_TIMEOUT_MS)]);
     const before = turnDone;
     const known = new Set<string>();
     knownToTurn = known;
@@ -846,7 +851,10 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       // An agent cannot be in two turns of one conversation, and the one that was called off may still be ending.
       await before;
       const theirs = await openPurchasesOf(agentOfOwner.agentId);
-      for (const { id } of theirs) known.add(id);
+      state.before ??= theirs.map(({ id }) => id);
+      for (const id of state.before) known.add(id);
+      // Kept, so that what it finds from here on is not lost with a restart.
+      void inTurn("could not note that a turn has begun", async () => undefined);
       const others = (await openPurchases()).filter((purchase) => purchase.agentId !== agentOfOwner.agentId && purchase.state === "on_hold" && wasHeld(purchase));
       const { question, linkUntil } = state;
       const isConnected = (await account?.status())?.state === "connected";
@@ -856,11 +864,21 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       const context = [
         ...(account === null ? [] : [accountContext(isConnected, linkUntil !== null && isLinkOut() ? minutesUntil(linkUntil) : null)]),
         ...state.notes.slice(0, notes).map((text) => `[BrowserNet: ${text}]`),
-        ...(open === null ? [] : [helperContext(open, open.agentId === agentOfOwner.agentId)]),
+        ...(state.search === null || isSearchOnHold || isSearchAsked() ? [] : [ownSearchContext(state.search.search, limit.currency)]),
+        ...(open === null ? [] : [helperContext(open, open.agentId === agentOfOwner.agentId ? "theirs" : isSearchAsked() ? "browsernet" : "another")]),
         ...theirs.filter(({ id }) => id !== open?.id).map((purchase) => (purchase.state === "on_hold" ? holdContext(purchase.id, isConnected) : purchase.state === "awaiting_approval" ? nextContext(purchase) : pricingContext(purchase.id))),
         ...others.map((purchase) => otherHoldContext(purchase, pickerOf(purchase))),
       ];
-      return agentOfOwner.answer([...context, ...lines].join("\n"), signal);
+      return agentOfOwner.answer([...context, ...lines].join("\n"), signal, () => {
+        void inTurn("could not say that the agent is being woken", async () => {
+          if (turn !== current) return;
+          const texts = state.unanswered.slice(0, given);
+          say(`${texts.some(({ isNo }) => isNo) ? `${SAY.turnedDown} ` : ""}${wakingText(agentOfOwner.name)}`);
+          for (const waiting of texts) waiting.isNo = false;
+          // Should it not come, the owner has to hear that, whatever they heard before.
+          state.awaySaid = null;
+        });
+      });
     };
     turnDone = said()
       .then(
@@ -872,6 +890,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
           if (turn === current) turn = null;
           // The owner called it off, and has been told so.
           if (current.signal.aborted) return;
+          state.before = null;
           if ("error" in outcome && outcome.error instanceof HelperError && outcome.error.isReplaced) {
             await handOver();
             await progress();
@@ -882,10 +901,11 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
           if ("text" in outcome) {
             state.notes.splice(0, notes);
             state.awaySaid = null;
-            // From here on the conversation is about what the agent found. What the owner has a link for stays.
-            if (state.search !== null && !isSearchOnHold) await endSearch();
             const text = helperText(agentOfOwner.name, outcome.text.replace(CARD_NUMBER, "[removed]"));
             if (text !== "") say(text);
+            // What BrowserNet itself is looking for has been promised, so only something else in its place ends that.
+            const hasFound = (await openPurchasesOf(agentOfOwner.agentId)).some(({ id }) => !known.has(id));
+            if (hasFound && !isSearchOnHold) await giveWay();
           } else {
             await failTurn(agentOfOwner, outcome.error, texts, known);
           }
@@ -896,34 +916,69 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       });
   }
 
+  /** The agent has found something, so BrowserNet's own search ends. */
+  async function giveWay(): Promise<void> {
+    const current = state.search?.current ?? null;
+    const isAsked = isSearchAsked();
+    const purchase = current === null ? null : await service.getPurchase(owner, current.purchaseId);
+    await endSearch();
+    // Their answer can still come, and must not meet the next question.
+    if (isAsked) state.isAnswerDue = true;
+    else if (purchase !== null && wasHeld(purchase)) say(`I dropped ${itemOf(purchase)} for that.`);
+  }
+
+  /** Whether fixed rules can still make something of a text that has waited for the agent. */
+  function isStale({ text, about }: State["unanswered"][number]): boolean {
+    return about !== null && about !== state.question?.purchaseId && !isClearlySearch(text);
+  }
+
   /** Whoever answers now gets what the one before has left. */
   async function handOver(): Promise<void> {
+    const saidNo = state.unanswered.some(({ isNo }) => isNo);
     // What only the one before was told is about its own purchases.
-    state.notes = [];
-    state.unanswered = state.unanswered.filter(({ from }) => from === "owner");
-    if (helper() !== null) return;
+    Object.assign(state, { notes: [], before: null, unanswered: state.unanswered.filter(({ from }) => from === "owner") });
     const last = state.unanswered.at(-1);
+    if (saidNo) say(last === undefined ? `${SAY.turnedDown} Text me what you want instead.` : SAY.turnedDown);
+    if (helper() !== null) return;
     state.unanswered = [];
-    if (last !== undefined) await answerByRules(last.text, () => null);
+    if (last === undefined) return;
+    if (isStale(last)) say(SAY.sayAgain);
+    else await answerByRules(last.text, () => null);
   }
+
+  /** Whether the owner is being asked about what BrowserNet itself has found. */
+  const isSearchAsked = (): boolean => state.question !== null && state.search?.current?.purchaseId === state.question.purchaseId;
 
   async function failTurn({ name, agentId }: TextHelper, error: unknown, texts: State["unanswered"], known: ReadonlySet<string>): Promise<void> {
     if (!(error instanceof HelperError)) report("the agent did not answer", error);
     const reason = error instanceof HelperError ? (error.isTheirs ? agentsReason(error.message) : theirWords(error.message, 300)) : error instanceof Error && error.name === "TimeoutError" ? "It took too long." : "Something went wrong between us.";
-    const last = texts.findLast(({ from }) => from === "owner")?.text;
+    const lastText = texts.findLast(({ from }) => from === "owner");
+    const last = lastText?.text;
+    const isAway = error instanceof HelperError && error.isAway;
+    const saidNo = texts.some(({ isNo }) => isNo) ? `${SAY.turnedDown} ` : "";
     const open = await openPurchasesOf(agentId);
+    const hasFound = open.some(({ id }) => !known.has(id));
+    // What the owner has texted since then gets the answer.
+    if (!hasFound && saidNo === "" && lastText !== undefined && isStale(lastText) && state.unanswered.length > 0) return;
+    // Why it is not there is only news once.
+    const isKnown = isAway && state.awaySaid === agentId;
+    state.awaySaid = isAway ? agentId : null;
     // With a purchase on its way, a second search would only confuse.
-    if (open.some(({ id }) => !known.has(id))) return say(helperTrouble(name, reason, "found"));
+    if (hasFound) return say(saidNo + helperTrouble(name, reason, "found"));
+    // It waited all this time, but it was about the very item that they are still being asked about. A no buys nothing.
+    // "Another one" is a no to what BrowserNet itself has found, and only the agent knows what it means for its own.
+    if (last !== undefined && state.question !== null && lastText?.about === state.question.purchaseId && (isSlipOfNo(last) || (isSearchAsked() && readText(last, { asked: true, currency: limit.currency }).kind === "no"))) {
+      if (!isKnown) say(saidNo + helperTrouble(name, reason, "found"));
+      return no();
+    }
     // Only the agent can say more about an item that it picked. A new search is another matter.
     const isAsked = open.some(({ id }) => id === state.question?.purchaseId);
     const isSearch = last !== undefined && readText(last, { asked: true, currency: limit.currency }).kind === "search" && (isAsked || isClearlySearch(last));
     const onHold = open.filter(({ state: at }) => at === "on_hold");
     // The owner can still drop it or get a link, and need not wait for the agent for that.
-    if (account !== null && onHold.length > 0 && !isAsked && !isSearch) return sayWaiting(account, onHold, { before: `${helperTrouble(name, reason, "found")} ` });
-    if (last === undefined || (open.length > 0 && !isSearch)) return say(helperTrouble(name, reason, "again"));
-    const isAway = error instanceof HelperError && error.isAway;
-    if (!isAway || state.awaySaid !== agentId) say(helperTrouble(name, reason, "rules"));
-    state.awaySaid = isAway ? agentId : null;
+    if (account !== null && onHold.length > 0 && !isAsked && !isSearch) return sayWaiting(account, onHold, { before: `${saidNo}${isKnown ? "" : `${helperTrouble(name, reason, "found")} `}` });
+    if (last === undefined || (lastText !== undefined && isStale(lastText)) || (open.length > 0 && !isSearch)) return say(saidNo + helperTrouble(name, isKnown ? "" : reason, "again"));
+    if (!isKnown) say(saidNo + helperTrouble(name, reason, isAway ? "away" : "rules"));
     // It waited for the agent all this time, so it cannot be an answer to anything new.
     await answerByRules(last, () => null);
   }
@@ -936,19 +991,19 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     sayQuestion(question, reminderText(await service.getPurchase(owner, question.purchaseId)));
   }
 
-  function hand(from: "owner" | "browsernet", text: string): void {
+  function hand(from: "owner" | "browsernet", text: string, isNo = false): void {
+    if (from === "owner" || isNo) nudges = 0;
     if (from === "owner") {
-      nudges = 0;
-      if (state.question !== null) state.question.repeated = false;
-    } else if ((nudges += 1) > MAX_NUDGES) return;
-    state.unanswered.push({ from, text });
+      if (state.question !== null) Object.assign(state.question, { repeated: false, isChecked: false });
+    } else if (!isNo && (nudges += 1) > MAX_NUDGES) return;
+    state.unanswered.push({ from, text, about: state.question?.purchaseId ?? null, isNo });
     startTurn();
   }
 
   function callOffTurn(): void {
     turn?.abort();
     turn = null;
-    state.unanswered = [];
+    Object.assign(state, { unanswered: [], before: null });
   }
 
   async function answer(text: string, shownFor: ShownFor): Promise<void> {
@@ -980,7 +1035,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       endQuestion();
       state.connectedAt = null;
       await drop(purchase.id);
-      return hand("browsernet", `the owner said NO to your purchase ${purchase.id} (${JSON.stringify(itemWords(purchase))}), so it is called off. Offer them the next best thing, or ask what they want instead.`);
+      return hand("browsernet", `the owner said NO to your purchase ${purchase.id} (${JSON.stringify(itemWords(purchase))}), so it is called off. Offer them the next best thing, or ask what they want instead.`, true);
     }
     // While a question is open, "ok" could be meant as a yes, so the agent has to look at it.
     if (word === "thanks" && question === null && turn === null) return say(SAY.thanks);
@@ -1007,6 +1062,10 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     if (question !== null && (reading.kind === "yes" || reading.kind === "no") && (await hasCrossed(question, shownFor))) return;
     if (question === null && account !== null && (await answerWhileWaiting(account, text, reading))) return;
     if (said === "later") return say(SAY.takeYourTime);
+    // Whoever picked the item, BrowserNet itself has checked the store.
+    if (question !== null && (reading.kind === "question" || reading.kind === "search") && isAboutTrust(text)) return say(trustText(await service.getPurchase(owner, question.purchaseId)));
+    // Nobody looks for "is it loud". They mean what they have just bought or turned down.
+    if (question === null && (reading.kind === "search" || reading.kind === "refine") && isAboutItem(text)) return say(search !== null && !isSearchOnHold ? SAY.stillLooking : questionForAgent(helper()?.name ?? null, false));
     switch (reading.kind) {
       case "yes":
         return yes(shownFor);
@@ -1026,7 +1085,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       case "refine": {
         if (question !== null && !isMine) return say(tellTheAgent(agentName((await service.getPurchase(owner, question.purchaseId)).agentId)));
         if (search === null) return say(SAY.empty);
-        if (reading.kind === "question") return say(SAY.question);
+        if (reading.kind === "question") return say(questionForAgent(helper()?.name ?? null, question !== null));
         sayNotThere(reading.elsewhere);
         if (reading.kind === "cheaper") return cheaper(search);
         return reading.kind === "price" ? changePrices(search, reading.prices) : refine(search, reading);
@@ -1263,7 +1322,8 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
   return {
     conversation,
     welcome: () => announce(welcomeText()),
-    announceAgent: (name, answersTexts = false) => announce(agentConnectedText(name, connectionsUrl, answersTexts)),
+    announceAgent: (name, answers = null) => announce(agentConnectedText(name, connectionsUrl, answers ?? (helper() === null ? "rules" : "another"))),
+    announceAwake: (name) => announce(agentAwakeText(name)),
     announceLoss: (name, answeredTexts) => announce(agentLostText(name, connectionsUrl, answeredTexts)),
     async receive({ text, seen: latest }) {
       const sentAt = clock();

@@ -282,7 +282,7 @@ export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }
         throw invalid;
       }
       // Used up by a wrong attempt as well, so that nobody can try again.
-      code.issued = fits ? code.agents.signIn(code.client, code.approval, { origin: describeReturn(code.redirectUri), at: code.approvedAt, wantsTexts: code.wantsTexts }) : Promise.resolve(null);
+      code.issued = fits ? code.agents.signIn(code.client, code.approval, { origin: describeReturn(code.redirectUri), at: code.approvedAt, wantsTexts: code.wantsTexts, answersTexts: code.approval.answersTexts }) : Promise.resolve(null);
       const tokens = await code.issued;
       if (tokens === null) throw invalid;
       return answer(tokens);

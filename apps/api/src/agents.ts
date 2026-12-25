@@ -65,6 +65,13 @@ export interface Tokens {
   forTexts: boolean;
 }
 
+export interface TextPermission {
+  /** Whether the app is only there for that, as BrowserNet's own program is. */
+  wantsTexts: boolean;
+  /** Whether the owner wants the agent to answer. Undefined to leave that as it is. */
+  answersTexts?: boolean | undefined;
+}
+
 /** Who may shop for the owner. Keys and tokens are only kept as hashes. */
 export interface AgentRegistry {
   /** The agent that this key or access token belongs to, or null. */
@@ -87,7 +94,7 @@ export interface AgentRegistry {
    * Tokens for a new agent, or for an earlier one that signs in again. Null when that one is gone, or was
    * disconnected after the owner had said yes.
    */
-  signIn(client: AppClient, agent: { name: string } | { agentId: string }, approved: { origin: SignInOrigin; at: number; wantsTexts: boolean }): Promise<Tokens | null>;
+  signIn(client: AppClient, agent: { name: string } | { agentId: string }, approved: { origin: SignInOrigin; at: number } & TextPermission): Promise<Tokens | null>;
   /** Null when the refresh token is not valid for this app. */
   refresh(clientId: string, refreshToken: string): Promise<Tokens | null>;
   /** Ends the sign-in that this token belongs to. */
@@ -102,7 +109,7 @@ export interface AgentRegistryOptions {
   /** Part of every key and token, for finding this registry among those of other people. Letters and digits. */
   personId?: string;
   /** Called when an agent has signed in, for the first time or again, and with what the owner has allowed it. */
-  onSignIn?: (agent: AgentConnection, allowed: { wantsTexts: boolean }) => Promise<void>;
+  onSignIn?: (agent: AgentConnection, allowed: TextPermission) => Promise<void>;
   /**
    * Called when an agent has lost its last way in, whoever ended that. The change is saved before, and is only
    * reported as done after. `isUnexpected` when it was not the owner who wanted that.
@@ -264,7 +271,7 @@ export async function openAgentRegistry({ file, personId, onSignIn = async () =>
 
     earlier: (appName) => newestFirst(state.agents.filter((agent) => agent.via === "sign_in" && agent.appName === appName)),
 
-    async signIn(client, wanted, { origin, at, wantsTexts }) {
+    async signIn(client, wanted, { origin, at, wantsTexts, answersTexts }) {
       let agent: Agent | undefined;
       if ("name" in wanted) agent = addAgent({ name: AgentNameSchema.parse(wanted.name), via: "sign_in", appName: client.appName });
       else {
@@ -279,7 +286,7 @@ export async function openAgentRegistry({ file, personId, onSignIn = async () =>
       agent.origins = [{ ...origin, at: iso(clock()) }, ...agent.origins].slice(0, MAX_ORIGINS_SHOWN);
       const tokens = issue(agent, signIn, null);
       await commit();
-      await onSignIn(shown(agent), { wantsTexts });
+      await onSignIn(shown(agent), { wantsTexts, answersTexts });
       return tokens;
     },
 

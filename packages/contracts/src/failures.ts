@@ -7,6 +7,8 @@ export const FAILURE_CODES = [
   "TERMS_CHANGED",
   "OVER_CAP",
   "MERCHANT_NOT_ALLOWED",
+  /** BrowserNet looked at the store itself and does not trust it. Nobody can allow it for one purchase. */
+  "STORE_NOT_TRUSTED",
   "PAYMENT_ORIGIN_NOT_ALLOWED",
   "AGENT_REFUSED",
   "LOGIN_REQUIRED",

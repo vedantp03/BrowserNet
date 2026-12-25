@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
 import { onTestFinished } from "vitest";
 import { CatalogError, type PhoneConnector, type Product, type ProductCatalog, type StoreAccount, type StoreAccountStatus, type TextConversation, type TextHelperChooser, type TextHelpers, type TextLine, type TextTurns } from "@browsernet/contracts";
-import { type AgentRegistry, openAgentRegistry } from "../src/agents.ts";
+import { type AgentRegistry, openAgentRegistry, type AgentRegistryOptions } from "../src/agents.ts";
 import { type ApiOptions, createApi } from "../src/api.ts";
 import { createAppClients } from "../src/app-clients.ts";
 import { createSecretMemory } from "@browsernet/contracts/secret-file";
@@ -26,17 +26,17 @@ export const PRODUCT: Product = {
   description: "Warm.",
   rating: null,
   choices: [{ name: "Size", values: [{ label: "M", available: true }] }],
-  offers: [{ merchantId: "socks.myshopify.com", merchantName: "Socks", sku: "gid://shopify/ProductVariant/1", options: [{ name: "Size", label: "M" }], price: 999, currency: "USD", available: true, condition: "new", url: null, imageUrl: null }],
+  offers: [{ merchantId: "socks.myshopify.com", merchantName: "Socks", sku: "gid://shopify/ProductVariant/1", options: [{ name: "Size", label: "M" }], price: 999, currency: "USD", available: true, condition: "new", url: null, imageUrl: null, store: null }],
 };
 
 const STATUS: StoreAccountStatus = { state: "connected", signIn: null, connectedAt: "2026-01-01T00:00:00.000Z", expiresAt: null, deliverTo: "1 Test Street", manageUrl: null, problem: null };
 
 const CONVERSATION: TextConversation = { messages: [{ id: "t1", at: "2026-01-01T00:00:00.000Z", from: "owner", text: "socks" }], working: true, answeredBy: null, phone: null };
 
-const HELPERS: TextHelpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", kind: "program", problem: null, isListening: true }] };
+const HELPERS: TextHelpers = { chosen: null, available: [{ id: "claude-code", name: "Claude Code", kind: "program", problem: null, isListening: true, canBeWoken: false, app: null, trouble: null }] };
 
 /** Everything the API needs besides the service. `calls` names what was used of the catalog and the store account. */
-export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, "identify"> & { calls: string[]; agents: AgentRegistry; space: Omit<Space, "service"> }> {
+export async function fakeParts(clock?: () => number, onSignIn?: AgentRegistryOptions["onSignIn"]): Promise<Omit<ApiOptions, "identify"> & { calls: string[]; agents: AgentRegistry; space: Omit<Space, "service"> }> {
   const calls: string[] = [];
   const answer = <T>(name: string, value: T) => async (): Promise<T> => {
     calls.push(name);
@@ -58,14 +58,15 @@ export async function fakeParts(clock?: () => number): Promise<Omit<ApiOptions, 
     },
     receive: answer("receive", CONVERSATION),
   };
-  const helpers: TextHelperChooser = { list: answer("helpers", HELPERS), choose: answer("choose", HELPERS) };
-  const turns: TextTurns = { next: answer("next text", { isChosen: true, turn: null, isOver: false }), answer: () => (calls.push("answer text"), true), heard: () => undefined };
+  const helpers: TextHelperChooser = { list: answer("helpers", HELPERS), choose: answer("choose", HELPERS), wakeByTask: answer("task", { problem: null }) };
+  const events: Space["events"] = { subscribe: answer("events", { id: "sub_1", refreshBefore: "2026-01-02T00:00:00.000Z" }), unsubscribe: async () => void calls.push("no events") };
+  const turns: TextTurns = { next: answer("next text", { isChosen: true, turn: null, isOver: false, isTaken: false }), answer: () => (calls.push("answer text"), true), heard: () => undefined };
   const phone: PhoneConnector = { connect: answer("phone", { problem: null }), disconnect: answer("no phone", { problem: null }) };
-  const agents = await openAgentRegistry({ file: createSecretMemory(), ...(clock && { clock }) });
+  const agents = await openAgentRegistry({ file: createSecretMemory(), ...(clock && { clock }), ...(onSignIn && { onSignIn }) });
   return {
     calls,
     agents,
-    space: { catalog, storeAccount, texts, helpers, turns, phone, agents },
+    space: { catalog, storeAccount, texts, helpers, turns, events, phone, agents },
     signIn: createSignIn({ clients: createAppClients({ key: OWNER_TOKEN }), agentsOf: async () => agents, consoleUrl: CONSOLE_URL, ...(clock && { clock }) }),
     accounts: null,
     info: { mode: "live", canTextPhones: true, limits: { perPurchase: 200_000, perDay: 500_000, currency: "USD" }, stdio: { command: "node", args: ["mcp.ts"], keyVariable: "BROWSERNET_AGENT_KEY" } },
@@ -79,9 +80,9 @@ export interface TestApi {
   log: string[];
 }
 
-export async function openApi(clock?: () => number): Promise<TestApi> {
+export async function openApi(clock?: () => number, onSignIn?: AgentRegistryOptions["onSignIn"]): Promise<TestApi> {
   const service = createFakeService();
-  const parts = await fakeParts(clock);
+  const parts = await fakeParts(clock, onSignIn);
   const log: string[] = [];
   const identify = onlyOwner({ ...AUTH, findAgent: (credential) => parts.agents.identify(credential) }, { ...parts.space, service });
   const app = createApi({ ...parts, identify, log: (line) => log.push(line) });

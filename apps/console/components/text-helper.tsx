@@ -1,11 +1,14 @@
-import { BY_TEXT, type TextHelperOption, type TextHelpers } from "@browsernet/contracts";
+import { BY_TEXT, type TextHelperOption, type TextHelpers, type WakeTrouble } from "@browsernet/contracts";
 import { chooseWhoAnswers } from "../app/texts/actions.ts";
-import { PROGRAMS, TELL_AGENT } from "../lib/agent-apps.ts";
+import { PROGRAMS, TELL_AGENT, WAKE_STEPS } from "../lib/agent-apps.ts";
 import { plainText } from "../lib/text.ts";
 import { ActionButton } from "./action-button.tsx";
 import { CopyText } from "./copy-text.tsx";
 import { Row } from "./sheet.tsx";
+import { Steps } from "./steps.tsx";
+import { TaskForm } from "./task-form.tsx";
 
+const isThere = ({ isListening, canBeWoken }: TextHelperOption): boolean => isListening || canBeWoken;
 const nameOf = ({ name }: TextHelperOption): string => plainText(name, 60);
 /** Whether BrowserNet's own program connected it, which has nothing to be told in. The owner may have changed the name. */
 const isFromProgram = ({ name }: TextHelperOption): boolean => name.endsWith(BY_TEXT);
@@ -38,8 +41,10 @@ function Choices({ options, command }: { options: TextHelperOption[]; command: s
       {agents.length > 0 && (
         <div className="way">
           <h3>An agent that is already connected</h3>
-          {agents.every(({ isListening }) => isListening) ? (
-            <p>{agents.length === 1 ? "It is" : "They are"} listening, and can answer at once.</p>
+          {agents.every(isThere) ? (
+            <p>{agents.length === 1 ? "It is" : "They are"} ready, and can answer from now on.</p>
+          ) : agents.some(({ app }) => app !== null) ? (
+            <p>Choose it here. This page then shows what is left to do, so that it can answer whenever you text.</p>
           ) : command !== null && agents.every(isFromProgram) ? (
             <p>Choose it here, and start it again with the command above.</p>
           ) : (
@@ -58,6 +63,34 @@ function Choices({ options, command }: { options: TextHelperOption[]; command: s
   );
 }
 
+/** What the owner should know about the last time, and whether the steps help. */
+const TROUBLE: Record<NonNullable<TextHelperOption["app"]>, Record<WakeTrouble, { text: string; needsSteps: boolean }>> = {
+  claude: {
+    refused: { text: "Claude did not let BrowserNet start its task when you last texted. Turn the task on again if you have paused it, or set it up again here.", needsSteps: true },
+    limit: { text: "Claude had reached its limit for one hour when you last texted. BrowserNet tries again by itself.", needsSteps: false },
+    failed: { text: "Claude could not start its task when you last texted. BrowserNet tries again by itself.", needsSteps: false },
+    not_told: { text: "Claude could not be reached when you last texted. Set up its task here.", needsSteps: true },
+    silent: { text: "Claude started its task when you last texted, but the task has not fetched your text. Open its last run in Claude to see why. BrowserNet has to be among the connectors of the task.", needsSteps: true },
+  },
+  chatgpt: {
+    refused: { text: "ChatGPT could not be woken when you last texted. Send it the message below again.", needsSteps: true },
+    limit: { text: "ChatGPT could not be woken when you last texted. BrowserNet tries again by itself.", needsSteps: false },
+    failed: { text: "ChatGPT could not be woken when you last texted. BrowserNet tries again by itself.", needsSteps: false },
+    not_told: { text: "ChatGPT could not be told about your last text. Send it the message below again.", needsSteps: true },
+    silent: { text: "ChatGPT was told about your last text, but has not come for it. Open that chat in ChatGPT to see why, or send the message below in a new one.", needsSteps: true },
+  },
+};
+const AGAIN = { claude: "Set up the task in Claude again", chatgpt: "Have ChatGPT watch for your texts again" } as const;
+
+function WakeSetup({ option, app }: { option: TextHelperOption; app: NonNullable<TextHelperOption["app"]> }) {
+  return (
+    <div className="way">
+      <Steps steps={WAKE_STEPS[app]} of={nameOf(option)} />
+      {app === "claude" && <TaskForm agentId={option.id} />}
+    </div>
+  );
+}
+
 function Chosen({ option, command }: { option: TextHelperOption; command: string | null }) {
   if (option.kind === "program") {
     return (
@@ -68,13 +101,30 @@ function Chosen({ option, command }: { option: TextHelperOption; command: string
       </>
     );
   }
+  const trouble = option.app !== null && option.trouble !== null && !option.isListening ? TROUBLE[option.app][option.trouble] : null;
   return (
     <>
       <p className="lead">
         <bdi>{nameOf(option)}</bdi>
       </p>
-      {option.isListening ? (
-        <p>It is listening. Your YES or NO to a price goes to BrowserNet alone, so it can never approve a purchase.</p>
+      {isThere(option) ? (
+        <>
+          {trouble !== null && <p className="callout">{trouble.text}</p>}
+          <p>
+            {option.canBeWoken ? "BrowserNet wakes it when you text, which can take a minute or two. After that it answers faster for a while." : "It is listening."} Your YES or NO to a price goes to BrowserNet alone, so it can never approve a purchase.
+          </p>
+          {option.app !== null && option.canBeWoken && (
+            <details className="more" open={trouble?.needsSteps === true}>
+              <summary>{AGAIN[option.app]}</summary>
+              <WakeSetup option={option} app={option.app} />
+            </details>
+          )}
+        </>
+      ) : option.app !== null ? (
+        <>
+          <p className="callout">One thing is left to set up. This agent only works while somebody talks to it in its app, so BrowserNet has to be able to wake it when you text. Until then BrowserNet answers by simple rules.</p>
+          <WakeSetup option={option} app={option.app} />
+        </>
       ) : (
         <>
           <p className="callout">It is not listening right now, so BrowserNet answers by simple rules until it is back.</p>
