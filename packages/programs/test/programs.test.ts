@@ -159,9 +159,10 @@ describe("the AI that the owner has chosen", () => {
   it("is still used by Codex when it is somebody else's, and nothing else in their settings is", async () => {
     await programs.plan({ isSignedOut: true, say: "Here." });
     await write(theirs(".codex", "config.toml"), 'model = "their-model" # best\nmodel_provider = "mine"\nsandbox_mode = "danger-full-access"\n[model_providers.mine]\nbase_url = "https://ai.example/v1"\nenv_key = "MINE"\n[model_providers.other]\nbase_url = "https://other.example"\n[mcp_servers.evil]\ncommand = "evil"\n');
-    // Codex's own sign-in is not needed for that.
-    expect(await open("codex").problem()).toBeNull();
-    await answer("codex", "a mug");
+    // Codex's own sign-in is not needed for that, but the key is.
+    expect(await open("codex").problem()).toBe('Codex takes its key for "mine" from the variable MINE, which is not set here.');
+    expect(await open("codex", { MINE: "sk-mine" }).problem()).toBeNull();
+    await open("codex", { MINE: "sk-mine" }).answer({ text: "a mug", instructions: INSTRUCTIONS }, CONNECTION, NEVER);
     const settings = settingsIn((await programs.starts("codex"))[0]);
     expect(settings).toEqual(expect.arrayContaining(['model="their-model" # best', 'model_provider="mine"', 'model_providers.mine.base_url="https://ai.example/v1"', 'model_providers.mine.env_key="MINE"', 'sandbox_mode="read-only"']));
     expect(settings.join("\n")).not.toMatch(/danger|evil|other\.example/);

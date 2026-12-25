@@ -429,8 +429,8 @@ const LET_AGENT_ANSWER = "To have your own agent answer, open Texts on your Brow
 /** For somebody whose phone and account are new. */
 export const welcomeText = (): string => `Welcome to BrowserNet. Your phone is connected, and from now on you can do everything here. ${SAY.help}`;
 
-/** Whether an agent that has just been connected answers the owner's texts at once, or needs one more step for that. */
-export type AgentAnswers = "now" | "asleep";
+/** Whether an agent that has just been connected answers the owner's texts at once, needs one more step for that, or has to be told to in its own app. */
+export type AgentAnswers = "now" | "asleep" | "untold";
 
 export function agentConnectedText(agent: string, page: string | null, answers: AgentAnswers | "another" | "rules"): string {
   const named = agentNamed(agent);
@@ -441,6 +441,8 @@ export function agentConnectedText(agent: string, page: string | null, answers: 
       return `${named} answers your texts from now on, and shops for you. Text me what you want in your own words. ${price} ${undo(page)}`;
     case "asleep":
       return `${named} can shop for you now. One thing is left to set up before it can answer your texts too, so that I can wake it when you write. Until then I answer them myself, and I only know simple words. You find that ${page === null ? "on BrowserNet's Texts page. " : `here:\n${new URL("/texts", page).href}\n`}${undo(page)}`;
+    case "untold":
+      return `${named} can shop for you now. It only answers your texts while it waits for them, so tell it in its own app: "Answer my texts on BrowserNet". Until then I answer them myself, and I only know simple words. ${undo(page)}`;
     case "another":
       return `${named} can shop for you now. ${price} ${undo(page)}`;
     case "rules":

@@ -5,6 +5,7 @@ import {
   AgentNameSchema,
   canTransition,
   createCredentialHandle,
+  folderFor,
   formatMoney,
   isTerminal,
   OriginSchema,
@@ -128,6 +129,11 @@ describe("entities", () => {
     expect(replaceUnseen(`\u{1f600}\ufe0f${"\ufe0f".repeat(9)}\u200d.`, "")).toBe("\u{1f600}\ufe0f.");
     expect(replaceUnseen("a\u2800\u3164\u200bb", " ")).toBe("a b");
     for (const part of ["\u{1f600}\u200d", "\u200d", "1\ufe0f", "\u{1f600}\u{1f3fd}\ufe0f"]) replaceUnseen(part.repeat(200_000), "");
+  });
+
+  it("has a folder for every BrowserNet that is one below its own", () => {
+    const folders = ["https://browsernet.example/mcp", "http://localhost:4100", "http://[::1]:80", "https://..", "https://."].map(folderFor);
+    expect(folders).toEqual(["browsernet.example", "localhost_4100", "___1_", "_", "_"]);
   });
 
   it("has unique scenario SKUs", () => {

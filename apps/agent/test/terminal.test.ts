@@ -29,7 +29,7 @@ async function sitDown(world: Awaited<ReturnType<typeof openWorld>>, ids: readon
     const output = Object.assign(new PassThrough(), { isTTY: true, columns: 200 });
     output.setEncoding("utf8").on("data", (chunk: string) => (shown += chunk));
     const stop = new AbortController();
-    const ended = run({ args, defaultUrl: world.running().apiUrl, env: { HOME: home, PATH: join(home, "bin") + delimiter + "/usr/bin:/bin" }, signal: stop.signal, say: (line) => void (shown += `${line}\n`), open: () => undefined, input, output });
+    const ended = run({ args, defaultUrl: world.running().apiUrl, file: "", env: { HOME: home, PATH: join(home, "bin") + delimiter + "/usr/bin:/bin" }, signal: stop.signal, say: (line) => void (shown += `${line}\n`), open: () => undefined, input, output });
     onTestFinished(async () => {
       stop.abort();
       await ended.catch(() => undefined);

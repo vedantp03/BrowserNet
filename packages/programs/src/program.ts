@@ -23,8 +23,8 @@ export interface AgentProgram {
   name: string;
   /** What stands in the way of using it, as a sentence for the owner. Null when nothing does. */
   problem(): Promise<string | null>;
-  /** Starts it for one text and returns what it says. Rejects with a `ProgramError` when it cannot. */
-  answer(turn: Turn, connection: Connection, signal: AbortSignal): Promise<string>;
+  /** Starts it for one text and returns what it says. Rejects with a `ProgramError` when it cannot. Without a connection, it has no tools at all. */
+  answer(turn: Turn, connection: Connection | null, signal: AbortSignal): Promise<string>;
 }
 
 /** The message is a full sentence for the owner. */
@@ -52,7 +52,8 @@ export interface Reply {
 
 export interface Ask {
   turn: Turn;
-  connection: Connection;
+  /** Null when it is only to say something. */
+  connection: Connection | null;
   /** Null for a new conversation. */
   session: string | null;
   /** The program has this to itself, so that no project's instructions get into the conversation. */

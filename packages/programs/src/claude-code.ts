@@ -50,7 +50,7 @@ export const claudeCode: Adapter = {
     const [configPath, settingsPath] = [join(home, "claude-code-mcp.json"), join(home, "claude-code-settings.json")];
     // Without any tool it still puts a file into the conversation when a text names one after an at sign, unless reading is denied.
     await createSecretFile(settingsPath).save({ ...signIn, permissions: { deny: ["Read"] } });
-    await createSecretFile(configPath).save({ mcpServers: { browsernet: { type: "http", url: connection.mcpUrl, headers: { Authorization: `Bearer ${connection.key}` } } } });
+    await createSecretFile(configPath).save({ mcpServers: connection === null ? {} : { browsernet: { type: "http", url: connection.mcpUrl, headers: { Authorization: `Bearer ${connection.key}` } } } });
     const id = session ?? randomUUID();
     const { stdout } = await run(
       [

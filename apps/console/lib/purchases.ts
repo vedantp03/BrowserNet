@@ -175,8 +175,11 @@ export function versionOf(value: Purchase[] | { purchase: Purchase; audit: Audit
 export const textsVersion = (conversation: TextConversation, account: StoreAccountStatus | null, helpers: TextHelpers): string => sha256Canonical({ conversation, account: account?.state ?? null, helpers }).slice(0, 32);
 
 /** The list of all purchases, with what stands above it. When an agent was last used is not shown there. */
-export function listVersion(purchases: Purchase[], account: StoreAccountStatus | null, agents: AgentConnection[]): string {
-  return sha256Canonical({ purchases: versionOf(purchases), account: account && { state: account.state, signIn: account.signIn }, agents: agents.map(({ id, name, disconnectedAt }) => ({ id, name, isConnected: disconnectedAt === null })) }).slice(0, 32);
+/** Whether the agent that is to answer the texts still has to be made wakeable, without which it never does. */
+export const needsWaking = ({ chosen, available }: TextHelpers): boolean => available.some(({ id, app, isListening, canBeWoken }) => id === chosen && app !== null && !isListening && !canBeWoken);
+
+export function listVersion(purchases: Purchase[], account: StoreAccountStatus | null, agents: AgentConnection[], needsWaking: boolean): string {
+  return sha256Canonical({ needsWaking, purchases: versionOf(purchases), account: account && { state: account.state, signIn: account.signIn }, agents: agents.map(({ id, name, disconnectedAt }) => ({ id, name, isConnected: disconnectedAt === null })) }).slice(0, 32);
 }
 
 /** Without when each browser was last used, which would change by asking. */

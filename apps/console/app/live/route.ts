@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { PurchaseIdSchema } from "@/lib/api.ts";
 import type { Problem } from "@/lib/copy.ts";
-import { accountVersion, connectionsVersion, listVersion, textsVersion, versionOf } from "@/lib/purchases.ts";
+import { accountVersion, connectionsVersion, listVersion, needsWaking, textsVersion, versionOf } from "@/lib/purchases.ts";
 import { loadAccount, loadAgents, loadPurchase, loadPurchases, loadStoreAccount, loadTextHelpers, loadTexts } from "@/lib/server.ts";
 
 const answer = (body: string, status = 200) =>
@@ -25,8 +25,8 @@ export async function GET(request: NextRequest): Promise<Response> {
   }
   const requested = request.nextUrl.searchParams.get("purchase");
   if (requested === null) {
-    const [loaded, account, agents] = await Promise.all([loadPurchases(), loadStoreAccount(), loadAgents()]);
-    return loaded.ok && account.ok && agents.ok ? answer(listVersion([...loaded.data.open, ...loaded.data.finished], account.data, agents.data)) : failed([loaded, account, agents]);
+    const [loaded, account, agents, helpers] = await Promise.all([loadPurchases(), loadStoreAccount(), loadAgents(), loadTextHelpers()]);
+    return loaded.ok && account.ok && agents.ok && helpers.ok ? answer(listVersion([...loaded.data.open, ...loaded.data.finished], account.data, agents.data, needsWaking(helpers.data))) : failed([loaded, account, agents, helpers]);
   }
   const id = PurchaseIdSchema.safeParse(requested);
   if (!id.success) return answer("unknown", 404);

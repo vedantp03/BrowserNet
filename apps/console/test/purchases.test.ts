@@ -2,7 +2,7 @@ import { PURCHASE_STATES, type Purchase } from "@browsernet/contracts";
 import { describe, expect, it } from "vitest";
 import { stateSentence } from "../lib/copy.ts";
 import { timesIn } from "../lib/format.ts";
-import { cautionCopy, connectionsVersion, explanation, FINISHED_STATES, groupOpen, headline, inProgress, itemSummary, listVersion, OPEN_STATES, paymentFact, splitCancelled, textsVersion, versionOf } from "../lib/purchases.ts";
+import { cautionCopy, connectionsVersion, explanation, FINISHED_STATES, groupOpen, headline, inProgress, itemSummary, listVersion, needsWaking, OPEN_STATES, paymentFact, splitCancelled, textsVersion, versionOf } from "../lib/purchases.ts";
 import { toTimeline } from "../lib/timeline.ts";
 import { auditFor, makeAgents, makeFixtures, STORE_ACCOUNTS, TEXTS } from "./fixtures.ts";
 
@@ -141,10 +141,14 @@ describe("a purchase that waits for the Shop account", () => {
 
   it("changes the pages that ask for the account once that is connected", () => {
     const list = [find("pur_hold")];
-    expect(listVersion(list, STORE_ACCOUNTS.disconnected, [])).not.toBe(listVersion(list, STORE_ACCOUNTS.connected, []));
+    expect(listVersion(list, STORE_ACCOUNTS.disconnected, [], false)).not.toBe(listVersion(list, STORE_ACCOUNTS.connected, [], false));
     const helpers = { chosen: "agt_1", available: [{ id: "agt_1", name: "Codex", kind: "agent" as const, problem: null, isListening: true, canBeWoken: false, app: null, trouble: null }] };
     expect(textsVersion(TEXTS, STORE_ACCOUNTS.disconnected, helpers)).not.toBe(textsVersion(TEXTS, STORE_ACCOUNTS.connected, helpers));
     expect(textsVersion(TEXTS, null, helpers)).toBe(textsVersion(TEXTS, null, structuredClone(helpers)));
+    // The first page says what is left to do before an agent can answer.
+    const asleep = { ...helpers, available: helpers.available.map((option) => ({ ...option, isListening: false, app: "claude" as const })) };
+    expect([helpers, asleep, { ...asleep, chosen: null }, { ...asleep, available: asleep.available.map((option) => ({ ...option, canBeWoken: true })) }].map(needsWaking)).toEqual([false, true, false, false]);
+    expect(listVersion(list, null, [], true)).not.toBe(listVersion(list, null, [], false));
     // The page says when the agent that answers has gone away.
     expect(textsVersion(TEXTS, null, { ...helpers, available: helpers.available.map((option) => ({ ...option, isListening: false })) })).not.toBe(textsVersion(TEXTS, null, helpers));
   });

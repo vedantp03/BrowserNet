@@ -2,7 +2,7 @@ import { AgentProgramIdSchema } from "@browsernet/contracts";
 import { createSecretFile } from "@browsernet/contracts/secret-file";
 import { z } from "zod";
 import { pause } from "./network.ts";
-import { refresh, revoke, type SignInOptions, SignedOut, signIn, type Tokens } from "./sign-in.ts";
+import { refresh, revoke, SignedOut, type Tokens } from "./sign-in.ts";
 
 /** An answer may take four minutes, and the agent uses the same key all along. */
 const LEAST_MS = 10 * 60_000;
@@ -15,7 +15,8 @@ export type Saved = z.infer<typeof SavedSchema>;
 export interface Account {
   /** What was used here the last time. */
   saved(): Saved | null;
-  signIn(program: Saved["program"], options: SignInOptions): Promise<void>;
+  /** Takes over a new sign-in, and ends the one before. */
+  adopt(program: Saved["program"], tokens: Tokens): Promise<void>;
   /** A key that is good for a while. Rejects with `SignedOut` when there is none to be had. */
   key(isRefused: boolean): Promise<string>;
   forget(): Promise<void>;
@@ -53,10 +54,10 @@ export async function openAccount(path: string, url: string, signal: AbortSignal
 
   return {
     saved: () => saved,
-    async signIn(program, options) {
+    async adopt(program, tokens) {
       const earlier = saved?.tokens ?? null;
-      saved = { program, tokens: await signIn(options) };
-      await file.save(saved);
+      await file.save({ program, tokens });
+      saved = { program, tokens };
       // Nobody could use or end that one any more, and the owner would go on seeing it.
       if (earlier !== null) await revoke(url, earlier, signal).catch(() => undefined);
     },

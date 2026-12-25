@@ -3,12 +3,13 @@
  * and MCP server, an MCP client that signs in as any agent app would, and the installed Chrome as the
  * owner. Run it with `npm run check:e2e`. It builds the console when that is needed.
  */
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import type { OAuthClientProvider } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -18,6 +19,7 @@ import { CONSOLE_USER, consolePassword } from "@browsernet/contracts/console-key
 import { TOO_MUCH_AT_ONCE } from "@browsernet/contracts/entrance";
 import { type Browser, type BrowserContextOptions, chromium, devices, type Page, type Route } from "playwright";
 import { z } from "zod";
+import { installFakeSystem } from "../../agent/test/fake-system.ts";
 import type { RunOptions } from "../../api/src/run.ts";
 import { installFakePrograms } from "../../../packages/programs/test/fake-programs.ts";
 import { LONG_AGO, ADDRESS, FakeShop, KEY, STORE } from "../../../packages/shop/test/fake-shop.ts";
@@ -164,9 +166,8 @@ async function connect(app: App, page: Page, name: string, agent: AgentApp, befo
   await page.goto(address);
   await page.getByRole("heading", { name: `Let ${name} shop for you?` }).waitFor();
   const answersTexts = page.getByLabel(/^Let it answer my texts/);
-  check(`${name}: it would answer the owner's texts too, unless they say no`, await answersTexts.isChecked());
   // This one is only there for shopping.
-  await answersTexts.uncheck();
+  check(`${name}: it does not get the texts by itself, because nothing can wake it`, !(await answersTexts.isChecked()));
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.waitForURL((url) => url.href.startsWith(agent.redirectUrl));
   await first.finishAuth(await agent.code);
@@ -439,7 +440,7 @@ async function holdScripts(page: Page): Promise<() => void> {
 /** The name of the test's own address leads nowhere, except in Chrome and in this. */
 const FINDS_IT = `--import=data:text/javascript,${encodeURIComponent(`import dns from "node:dns"; const { lookup } = dns; dns.lookup = (name, ...rest) => lookup(name === "${PUBLIC_NAME}" ? "127.0.0.1" : name, ...rest);`)}`;
 
-/** Somebody's own computer: they copy the command from the page, say yes in the browser, and only text from then on. */
+/** Somebody's own computer: they run the line from the page once, say yes in the browser, and only text from then on. */
 async function answeredByOwnAgent(page: Page, app: App, photon: FakePhoton, phone: string, label: string): Promise<void> {
   const address = app.front?.url ?? app.apiUrl;
   const home = await mkdtemp(join(tmpdir(), "browsernet-own-"));
@@ -447,13 +448,15 @@ async function answeredByOwnAgent(page: Page, app: App, photon: FakePhoton, phon
   await programs.plan({ calls: [{ tool: "list_purchases", args: {} }], say: "Yes, they are **warm**." });
   await page.goto(`${app.consoleUrl}/texts`);
   await page.getByText("BrowserNet, by simple rules.").waitFor();
-  check(`${label}: the page has the command that lets an own agent answer`, (await page.locator(".copy").innerText()).includes(`curl -fsSL ${address}/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs`));
+  check(`${label}: the page has the line that lets an own agent answer`, (await page.locator(".copy").innerText()).includes(`curl -fsSL ${address}/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs --stay`));
   await look(page, `${label}-answers-1-rules`);
 
   const file = join(home, "browsernet-agent.mjs");
   await writeFile(file, await (await (app.front?.fetch ?? fetch)(`${address}/agent.mjs`)).text());
   await writeFile(join(home, "front.pem"), app.front?.certificate ?? "");
-  const child = spawn(process.execPath, [file], { cwd: home, env: { NODE_ENV: "production", HOME: home, PATH: `${join(home, "bin")}:/usr/bin:/bin`, NODE_OPTIONS: FINDS_IT, ...(app.front && { NODE_EXTRA_CA_CERTS: join(home, "front.pem") }) }, stdio: ["ignore", "pipe", "pipe"] });
+  const system = await installFakeSystem(join(home, "bin"), { NODE_OPTIONS: FINDS_IT });
+  const options = { cwd: home, env: { NODE_ENV: "production" as const, HOME: home, PATH: `${join(home, "bin")}:/usr/bin:/bin`, NODE_OPTIONS: FINDS_IT, ...(app.front && { NODE_EXTRA_CA_CERTS: join(home, "front.pem") }) } };
+  const child = spawn(process.execPath, [file, "--stay"], { ...options, stdio: ["ignore", "pipe", "pipe"] });
   const ended = new Promise((resolve) => child.once("close", resolve));
   let output = "";
   for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
@@ -473,17 +476,19 @@ async function answeredByOwnAgent(page: Page, app: App, photon: FakePhoton, phon
     await asked.getByText("You can close this page").waitFor();
     await look(asked, `${label}-answers-3-done`);
     await asked.close();
-    await says(/answers your texts now/);
+    await says(/Done\. Codex answers your texts from now on, also after a restart/);
+    await ended;
+    check(`${label}: the line has done its work, and the terminal can be closed`, child.exitCode === 0, output);
     await until(photon, phone, /^Codex answers your texts from now on/);
     await page.getByText("It is listening.").waitFor();
     await look(page, `${label}-answers-4-listening`);
     photon.receive("are the socks warm?", { from: phone });
     await until(photon, phone, /^Codex: Yes, they are warm\.$/);
-    const [start] = await programs.starts("codex");
+    const [trial, start] = await programs.starts("codex");
+    check(`${label}: it was tried first, without any tools`, trial?.mcp === null);
     // An agent only ever sees what it has asked for itself.
     check(`${label}: somebody's own agent answers their texts, and can use BrowserNet's tools`, start?.input.endsWith("The owner texts: are the socks warm?") === true && start.results.join().includes("You have not requested any purchases"), `${start?.input} ${start?.results.join()}`);
-    child.kill("SIGINT");
-    await ended;
+    await promisify(execFile)(process.execPath, [file, "--stop"], options);
     await page.getByText("It is not listening right now").waitFor();
     await look(page, `${label}-answers-5-away`);
     await page.getByRole("button", { name: "Use simple rules instead" }).click();
@@ -492,7 +497,8 @@ async function answeredByOwnAgent(page: Page, app: App, photon: FakePhoton, phon
   } finally {
     child.kill("SIGKILL");
     await ended;
-    await rm(home, { recursive: true, force: true });
+    await system.endAll();
+    await rm(home, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -560,7 +566,8 @@ async function people(browser: Browser, app: App, shop: FakeShop, photon: FakePh
   // Left open while everything else happens in other windows.
   const start = await page.context().newPage();
   await start.goto(app.consoleUrl);
-  await start.getByRole("link", { name: "Choose your agent" }).waitFor();
+  await start.getByRole("link", { name: app.front === null ? "Another agent" : "Claude, ChatGPT or another" }).waitFor();
+  check(`${label}: the first page has the line that connects an own agent`, (await start.locator(".copy").innerText()).includes("/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs --stay"));
 
   const agent = new AgentApp("Ann's Agent", await freePort());
   const { tools, close } = await connect(app, page, "Ann's Agent", agent, async (address) => {

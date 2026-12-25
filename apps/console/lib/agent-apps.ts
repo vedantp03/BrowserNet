@@ -1,4 +1,4 @@
-import type { AppInfo, TextHelperOption } from "@browsernet/contracts";
+import { type AppInfo, folderFor, type TextHelperOption } from "@browsernet/contracts";
 
 export interface SetupStep {
   text: string;
@@ -14,6 +14,8 @@ export interface AgentApp {
   /** One line that tells the owner what this will take. */
   hint: string;
   steps: SetupStep[];
+  /** What it takes, for whoever would otherwise find out halfway. */
+  note?: string;
   /** Apps that cannot sign in need a key, which the page makes on request. */
   key?: "desktop" | "bearer";
 }
@@ -39,51 +41,56 @@ const EVENT_INSTRUCTIONS =
 /** What is left to do in an app before BrowserNet can wake the agent there. For Claude, the last step is the form below the list. */
 export const WAKE_STEPS: Record<NonNullable<TextHelperOption["app"]>, SetupStep[]> = {
   claude: [
-    { text: "Open Claude’s tasks in your browser, and choose New task. If a menu opens, choose Set up manually. This needs a paid Claude plan.", link: { href: "https://claude.ai/code/routines", label: "Open Claude’s tasks" } },
+    { text: "Open Claude’s tasks, and choose New task. If a menu opens, choose Set up manually. This needs a paid Claude plan.", link: { href: "https://claude.ai/code/routines", label: "Open Claude’s tasks" } },
     { text: "Name it BrowserNet texts, and give it these instructions:", copy: TASK_INSTRUCTIONS },
-    { text: "Under Trigger, choose API. Leave Repository empty. Under Advanced settings, then Connectors, keep BrowserNet and remove the others." },
-    { text: "Choose Create. Claude shows a token this one time. Copy it, and put it in below." },
-    { text: "On the task’s page, look under Triggers and choose the copy icon next to API. That copies the Fire URL, which ends in /fire. Should the token be lost, choose Edit there, and Regenerate makes a new one." },
-    { text: "Put both in here:" },
+    { text: "Under Trigger, choose API. Leave Repository empty. Under Advanced settings, then Connectors, keep BrowserNet and remove the others. Then choose Create." },
+    { text: "Claude shows a token this one time. Copy it into the first field here. The Fire URL goes into the second one. Choose the copy icon next to API on the task’s page, or open the menu next to the task’s name, choose Edit, and look at API under Trigger:" },
   ],
   chatgpt: [
-    { text: "Start a new chat in ChatGPT that runs in the cloud, which ChatGPT calls Work. Type @ and choose BrowserNet.", link: { href: "https://chatgpt.com/", label: "Open ChatGPT" } },
+    { text: "Open ChatGPT on the web. Go to Work, and start a new chat there. Type @ and choose BrowserNet.", link: { href: "https://chatgpt.com/", label: "Open ChatGPT" } },
     { text: "Send it this:", copy: EVENT_INSTRUCTIONS },
     { text: "Allow it to use BrowserNet if it asks. This page changes as soon as ChatGPT watches for your texts." },
   ],
 };
 
-/** Gets the program for letting one's own agent answer texts, or its newest version, and starts it. */
-export const answerCommand = (mcpUrl: string): string => `curl -fsSL ${new URL("agent.mjs", mcpUrl).href} -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs`;
+/** Gets the program for letting one's own agent answer texts, or its newest version, and keeps it running from then on. */
+export const answerCommand = (mcpUrl: string): string => `curl -fsSL ${new URL("agent.mjs", mcpUrl).href} -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs --stay`;
+export const NEEDS = "On a Mac or Linux with Node 22 or newer.";
+/** What it takes to undo that. */
+export const stopCommand = (mcpUrl: string): string => `node ~/.browsernet/${folderFor(mcpUrl)}/agent.mjs --stop`;
 
 const base64 = (value: unknown): string => Buffer.from(JSON.stringify(value), "utf8").toString("base64");
 
 /** Whether apps that run on somebody else's servers can reach this BrowserNet. */
 export const isOnInternet = (mcpUrl: string): boolean => mcpUrl.startsWith("https://");
 
+/** Opens Claude's own form with both fields filled in. Nothing is added before the owner has confirmed it there. */
+const claudeForm = (mcpUrl: string): string => `https://claude.ai/customize/connectors?${new URLSearchParams({ modal: "add-custom-connector", connectorName: "BrowserNet", connectorUrl: mcpUrl })}`;
+
 const elsewhere = (mcpUrl: string, signIn: string): AgentApp[] => [
   {
     id: "claude",
     name: "Claude",
     hint: "On the web, your computer and your phone",
+    note: "A free Claude account can have one connector of this kind, and answering texts needs a paid plan. On a Team or Enterprise plan, an owner adds BrowserNet for everybody, and you only choose Connect next to it in your connectors.",
     steps: [
-      { text: "Open Claude’s connectors in your browser. Choose Add, then “Add custom connector”. A free account can have one of these. On a Team or Enterprise plan, an owner of it has to add BrowserNet first.", link: { href: "https://claude.ai/customize/connectors", label: "Open Claude" } },
-      { text: "Give it this address, and the name BrowserNet if it asks for one. Then choose Continue:", copy: mcpUrl },
-      { text: "Leave what Claude has detected as it is, and choose Add. If it then shows Connect, choose that too." },
+      { text: "Open Claude’s form for it, which is filled in already. Leave everything as it is, and confirm with Continue and Add. If it then shows Connect, choose that too.", link: { href: claudeForm(mcpUrl), label: "Add BrowserNet to Claude" } },
+      { text: "If the form is empty, give it the name BrowserNet and this address:", copy: mcpUrl },
       { text: signIn },
-      { text: "In a chat, choose the plus sign, then Connectors, and turn BrowserNet on." },
+      { text: "Claude can shop for you now when you ask it in a chat. If BrowserNet is off there, choose the plus sign, then Connectors, and turn it on. So that it answers your texts too, BrowserNet has to be able to wake it. The Texts page shows how.", link: { href: "/texts", label: "Go to Texts" } },
     ],
   },
   {
     id: "chatgpt",
     name: "ChatGPT",
     hint: "On the web",
+    note: "OpenAI describes this for Business, Enterprise and Edu plans, where an admin has to do or allow it. You may not find it on others.",
     steps: [
       { text: "Open ChatGPT’s plugins in your browser. Choose the plus sign, then “Add custom MCP server”.", link: { href: "https://chatgpt.com/plugins", label: "Open ChatGPT" } },
       { text: "Name it BrowserNet, and write what it is for, such as: Shops for me. Give it this address as the server URL:", copy: mcpUrl },
       { text: "Choose OAuth to sign in, tick “I understand and want to continue”, and choose “Create as a plugin”. Then install it." },
       { text: signIn },
-      { text: "Start a new chat, type @ and choose BrowserNet." },
+      { text: "So that it answers your texts too, go to Work in ChatGPT on the web, and start a new chat there. Type @, choose BrowserNet, and send this:", copy: EVENT_INSTRUCTIONS },
     ],
   },
 ];
@@ -91,14 +98,17 @@ const elsewhere = (mcpUrl: string, signIn: string): AgentApp[] => [
 /** How each app is connected, in the words and commands of its own documentation. */
 export function agentApps({ mcpUrl, stdio, hasAccounts }: Pick<AppInfo, "mcpUrl" | "stdio" | "hasAccounts">): AgentApp[] {
   const signIn = "Your browser opens a BrowserNet page. Choose Connect there.";
+  // Whoever looks for one of these by its name is to find the first card and not one that leaves the texts out.
+  const twoCommands = hasAccounts ? "Two commands. Does not answer your texts" : "Two commands";
   const byText: AgentApp = {
     id: "by-text",
-    name: "Your agent answers your texts",
-    hint: PROGRAMS,
+    name: PROGRAMS,
+    hint: "One line, once. Shops for you and answers your texts",
+    note: NEEDS,
     steps: [
-      { text: "Let your agent answer your texts. Run this in a terminal on your computer, on a Mac or Linux with Node 22 or newer:", copy: answerCommand(mcpUrl) },
+      { text: "Run this line in a terminal on your computer:", copy: answerCommand(mcpUrl) },
       { text: signIn },
-      { text: "Text what you want. Your agent answers for as long as that terminal stays open. It gets BrowserNet’s tools and nothing else." },
+      { text: "Text what you want. Your agent answers whenever that computer is awake and you are logged in there. It gets BrowserNet’s tools and nothing else. The same line again brings the newest version, or another agent. To stop it one day, run this:", copy: stopCommand(mcpUrl) },
     ],
   };
   const apps: AgentApp[] = [
@@ -108,7 +118,7 @@ export function agentApps({ mcpUrl, stdio, hasAccounts }: Pick<AppInfo, "mcpUrl"
     {
       id: "claude-code",
       name: "Claude Code",
-      hint: "Two commands",
+      hint: twoCommands,
       steps: [
         { text: "Add BrowserNet. Run this in a terminal:", copy: `claude mcp add --transport http --scope user ${NAME} ${mcpUrl}` },
         { text: "Sign in:", copy: `claude mcp login ${NAME}` },
@@ -118,7 +128,7 @@ export function agentApps({ mcpUrl, stdio, hasAccounts }: Pick<AppInfo, "mcpUrl"
     {
       id: "codex",
       name: "Codex",
-      hint: "Two commands",
+      hint: twoCommands,
       steps: [
         { text: "Add BrowserNet. Run this in a terminal:", copy: `codex mcp add ${NAME} --url ${mcpUrl}` },
         { text: "Sign in, if Codex has not already asked you to:", copy: `codex mcp login ${NAME}` },

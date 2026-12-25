@@ -102,6 +102,9 @@ describe("connections against the API", () => {
       expect(await wakeByTask(headers, form({ agentId: "agt_1", address: bad, token }), source), bad).toMatchObject({ kind: "refused", message: expect.stringContaining("not a Fire URL") });
     }
     expect(await wakeByTask(headers, form({ agentId: "agt_1", address, token: "hunter2" }), source)).toMatchObject({ kind: "refused", message: expect.stringContaining("not a token") });
+    expect(await wakeByTask(headers, form({ agentId: "agt_1", address: "", token }), source)).toMatchObject({ kind: "refused", message: expect.stringMatching(/^The Fire URL is missing\./) });
+    // The first field first.
+    for (const given of [{ address, token: " " }, { address: "", token: "" }]) expect(await wakeByTask(headers, form({ agentId: "agt_1", ...given }), source)).toMatchObject({ kind: "refused", message: expect.stringMatching(/^The token is missing\./) });
     expect(fake.requests).toEqual([]);
   });
 
@@ -158,16 +161,16 @@ describe("setup steps", () => {
     const mcpUrl = "https://browsernet.example/mcp";
     const [claude, chatgpt] = agentApps({ mcpUrl, stdio: null, hasAccounts: false });
     expect([claude?.steps, chatgpt?.steps].map((steps) => steps?.flatMap(({ copy, link }) => copy ?? link?.href ?? []))).toEqual([
-      ["https://claude.ai/customize/connectors", mcpUrl],
-      ["https://chatgpt.com/plugins", mcpUrl],
+      ["https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=BrowserNet&connectorUrl=https%3A%2F%2Fbrowsernet.example%2Fmcp", mcpUrl, "/texts"],
+      ["https://chatgpt.com/plugins", mcpUrl, expect.stringContaining("text.received")],
     ]);
     expect(apps.map(({ id }) => id)).not.toContain("claude");
   });
 
   it("begin with the one command after which everything happens by text, where BrowserNet does not start agents itself", () => {
     const [first] = agentApps({ mcpUrl: "https://browsernet.example/mcp", stdio: null, hasAccounts: true });
-    expect(first).toMatchObject({ name: "Your agent answers your texts", hint: "Claude Code, Codex, OpenCode or OpenClaw" });
-    expect(first?.steps[0]?.copy).toBe("curl -fsSL https://browsernet.example/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs");
+    expect(first).toMatchObject({ name: "Claude Code, Codex, OpenCode or OpenClaw", hint: "One line, once. Shops for you and answers your texts" });
+    expect(first?.steps[0]?.copy).toBe("curl -fsSL https://browsernet.example/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs --stay");
     expect(apps.map(({ id }) => id)).not.toContain("by-text");
   });
 

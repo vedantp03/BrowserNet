@@ -131,6 +131,16 @@ describe("signing in as an agent app", () => {
     }
   });
 
+  it("says whether the app is one that can be woken, by the address that it returns to alone", async () => {
+    const api = await openApi();
+    const app = appFor(api);
+    for (const [address, wakeable] of [["https://claude.ai/api/mcp/auth_callback", "claude"], ["https://chatgpt.com/connector/oauth/1", "chatgpt"], ["https://claude.ai.evil.example/", null], ["https://constructor/", null], ["http://localhost:33418/claude.ai", null]] as const) {
+      const clientId = String((await app.register([address], "Claude")).body["client_id"]);
+      const id = requestIdIn((await app.authorize(clientId, { redirect_uri: address })).headers.location);
+      expect((await api.app.inject({ url: `/v1/connect-requests/${id}`, headers: owner })).json(), address).toMatchObject({ app: wakeable });
+    }
+  });
+
   it("reports whether the owner lets it answer their texts, whatever the app has asked for", async () => {
     const heard: unknown[] = [];
     const api = await openApi(undefined, async ({ name }, allowed) => void heard.push([name, allowed]));

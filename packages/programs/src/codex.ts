@@ -52,11 +52,13 @@ async function theirSettings(env: NodeJS.ProcessEnv): Promise<Theirs> {
   const isElsewhere = provider !== "openai";
   const used = Object.entries(settings).filter(([name]) => !name.startsWith("model_providers.") || (isElsewhere && name.startsWith(`model_providers.${provider}.`)));
   const holdsKey = used.some(([name]) => HOLDS_KEY.test(name));
+  const variable = /^["'](.+?)["']/.exec(settings[`model_providers.${provider}.env_key`] ?? "")?.[1];
+  const isMissing = isElsewhere && variable !== undefined && !env[variable];
   return {
     // Its own choice is right for a chat, unless somebody else's service knows no other model.
     settings: Object.fromEntries(used.filter(([name]) => name !== "model" || isElsewhere || settings["openai_base_url"] !== undefined)),
     isElsewhere,
-    problem: holdsKey ? `Codex has the key for ${JSON.stringify(provider)} in its settings, where BrowserNet cannot use it safely. Put the key into a variable, name that as env_key in ${path}, and try again.` : null,
+    problem: holdsKey ? `Codex has the key for ${JSON.stringify(provider)} in its settings, where BrowserNet cannot use it safely. Put the key into a variable, name that as env_key in ${path}, and try again.` : isMissing ? `Codex takes its key for ${JSON.stringify(provider)} from the variable ${variable}, which is not set here.` : null,
   };
 }
 
@@ -96,11 +98,13 @@ export const codex: Adapter = {
       developer_instructions: toml(turn.instructions),
       project_doc_max_bytes: "0",
       "skills.include_instructions": "false",
-      "mcp_servers.browsernet.url": toml(connection.mcpUrl),
-      "mcp_servers.browsernet.bearer_token_env_var": toml(KEY_VARIABLE),
-      "mcp_servers.browsernet.enabled_tools": toml(SHOPPING_TOOLS),
-      "mcp_servers.browsernet.default_tools_approval_mode": toml("approve"),
-      "mcp_servers.browsernet.required": "true",
+      ...(connection !== null && {
+        "mcp_servers.browsernet.url": toml(connection.mcpUrl),
+        "mcp_servers.browsernet.bearer_token_env_var": toml(KEY_VARIABLE),
+        "mcp_servers.browsernet.enabled_tools": toml(SHOPPING_TOOLS),
+        "mcp_servers.browsernet.default_tools_approval_mode": toml("approve"),
+        "mcp_servers.browsernet.required": "true",
+      }),
     };
     const { stdout, stderr } = await run(
       [
@@ -117,7 +121,7 @@ export const codex: Adapter = {
         ...(session === null ? [] : [session]),
         "-",
       ],
-      { cwd: folder, env: { [KEY_VARIABLE]: connection.key }, input: turn.text, signal },
+      { cwd: folder, env: connection === null ? {} : { [KEY_VARIABLE]: connection.key }, input: turn.text, signal },
     );
     const events = parseLines(EventSchema, stdout);
     const thread = events.find((event) => event.type === "thread.started")?.thread_id;

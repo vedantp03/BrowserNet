@@ -53,7 +53,8 @@ export function createProgram(id: AgentProgramId, { home, env = process.env, com
   /** For whoever looks at the computer that it runs on. */
   let lastErrors = "";
   const run: Runner = async (args, options) => {
-    const finished = await start(args, options);
+    // Version managers go by the folder, and what holds for the owner's project does not hold where the texts are answered.
+    const finished = await start(args, { cwd: home, ...options });
     lastErrors = finished.stderr;
     // Shells and version managers end like this when something is missing that the program needs, such as Node.
     if (finished.code === 126 || finished.code === 127) throw doesNotStart(finished.stderr);
@@ -65,10 +66,15 @@ export function createProgram(id: AgentProgramId, { home, env = process.env, com
 
   function doesNotStart(said = ""): ProgramError {
     const reason = said.trim().split("\n").at(-1)?.slice(0, 200) ?? "";
-    return new ProgramError(`${adapter.name} is on this computer, but it does not start from here${reason === "" ? "" : `: "${reason}"`}. Run ${adapter.command} in this same window to see why.`);
+    return new ProgramError(`${adapter.name} is on this computer, but it does not start from here${reason === "" ? "" : `: "${reason}"`}. Run ${adapter.command} in a terminal there to see why.`);
   }
 
   async function problem(): Promise<string | null> {
+    try {
+      await mkdir(home, { recursive: true, mode: 0o700 });
+    } catch {
+      return `BrowserNet cannot write to ${home}. Make room there, or give yourself access to it.`;
+    }
     try {
       return await adapter.problem(run, own);
     } catch (error) {
@@ -83,7 +89,7 @@ export function createProgram(id: AgentProgramId, { home, env = process.env, com
     name: adapter.name,
     problem,
     async answer(turn, connection, signal) {
-      if (!KEY.test(connection.key)) throw new ProgramError("BrowserNet sent a key that cannot be one.");
+      if (connection !== null && !KEY.test(connection.key)) throw new ProgramError("BrowserNet sent a key that cannot be one.");
       await mkdir(folder, { recursive: true, mode: 0o700 });
       const last = SessionSchema.safeParse(await sessions.load()).data;
       const isOpen = last !== undefined && last.texts < MAX_TEXTS_PER_SESSION && clock() - last.lastAt < SESSION_IDLE_MS;
@@ -96,7 +102,7 @@ export function createProgram(id: AgentProgramId, { home, env = process.env, com
           texts = 0;
           reply = await ask(null);
         }
-        if (reply === null) throw new ProgramError(`${adapter.name} ended without an answer. Open it once to see that it works, or update it.`, { details: lastErrors });
+        if (reply === null || reply.text.trim() === "") throw new ProgramError(`${adapter.name} ended without an answer. Open it once to see that it works, or update it.`, { details: lastErrors });
         await sessions.save({ id: reply.session, texts: texts + 1, lastAt: clock() });
         return reply.text;
       } catch (error) {

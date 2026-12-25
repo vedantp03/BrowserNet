@@ -40,19 +40,21 @@ export const openClaw: Adapter = {
     // It reads this file at the start of every turn, and has no other place for instructions.
     await writeFile(join(folder, "AGENTS.md"), turn.instructions, { mode: 0o600 });
     const configPath = join(home, "openclaw.json");
+    // A list of tools that are all missing would count as none, and give it every one of its own.
+    const which = connection === null ? { deny: ["*"] } : { allow: SHOPPING_TOOLS.map((tool) => `${SERVER}__${tool}`) };
     // Theirs, for the AI that they use, and one more agent that can only shop. Their own agents and channels do not run here.
     // It needs what they may have taken from all agents: a sandbox would have no way to BrowserNet, and a small set of tools would not hold its own.
     await createSecretFile(configPath).save({
       $include: theirs,
-      agents: { ownership: "explicit", entries: { [AGENT]: { workspace: folder, skills: [], sandbox: { mode: "off" }, tools: { profile: "full", allow: SHOPPING_TOOLS.map((tool) => `${SERVER}__${tool}`), codeMode: false, fs: { workspaceOnly: true } } } } },
+      agents: { ownership: "explicit", entries: { [AGENT]: { workspace: folder, skills: [], sandbox: { mode: "off" }, tools: { profile: "full", ...which, codeMode: false, fs: { workspaceOnly: true } } } } },
       // It would bring tools for finding and calling other tools.
       tools: { toolSearch: false },
-      mcp: { servers: { [SERVER]: { url: connection.mcpUrl, transport: "streamable-http", headers: { Authorization: `Bearer \${${KEY_VARIABLE}}` } } } },
+      ...(connection !== null && { mcp: { servers: { [SERVER]: { url: connection.mcpUrl, transport: "streamable-http", headers: { Authorization: `Bearer \${${KEY_VARIABLE}}` } } } } }),
     });
     const id = session ?? randomUUID();
     const { stdout, stderr } = await run(["agent", "--local", "--json", "--agent", AGENT, "--session-id", id, "--timeout", String(TIMEOUT_SECONDS), "--message-file", "-"], {
       cwd: folder,
-      env: { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_INCLUDE_ROOTS: [dirname(theirs), dirname(await realpath(theirs).catch(() => theirs))].join(delimiter), [KEY_VARIABLE]: connection.key },
+      env: { OPENCLAW_CONFIG_PATH: configPath, OPENCLAW_INCLUDE_ROOTS: [dirname(theirs), dirname(await realpath(theirs).catch(() => theirs))].join(delimiter), ...(connection !== null && { [KEY_VARIABLE]: connection.key }) },
       input: turn.text,
       signal,
     });

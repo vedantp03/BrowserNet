@@ -73,11 +73,12 @@ export async function chooseHelper(headers: HeaderReader, form: FormData, source
 export async function wakeByTask(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
   const agentId = AgentIdSchema.safeParse(form.get("agentId"));
   if (!agentId.success) return refused("This request was incomplete, so it was not sent.");
-  const given = `${form.get("address")}\n${form.get("token")}`;
-  const address = ClaudeTaskSchema.shape.address.safeParse(/https:\/\/api\.anthropic\.com\/[\w/-]+\/fire(?![\w/-])/.exec(given)?.[0]);
-  if (!address.success) return refused("This is not a Fire URL from Claude. It begins with https://api.anthropic.com and ends with /fire.");
+  const [first, second] = [form.get("token"), form.get("address")].map((field) => (typeof field === "string" ? field.trim() : ""));
+  const given = `${first}\n${second}`;
   const token = ClaudeTaskSchema.shape.token.safeParse(/sk-ant-[\w-]+/.exec(given)?.[0]);
-  if (!token.success) return refused("This is not a token from Claude. It begins with sk-ant- and is shown once, when you make it.");
+  if (!token.success) return refused(`${first === "" ? "The token is missing." : "This is not a token from Claude."} It begins with sk-ant- and is shown once, when you make it.`);
+  const address = ClaudeTaskSchema.shape.address.safeParse(/https:\/\/api\.anthropic\.com\/[\w/-]+\/fire(?![\w/-])/.exec(given)?.[0]);
+  if (!address.success) return refused(`${second === "" ? "The Fire URL is missing." : "This is not a Fire URL from Claude."} It begins with https://api.anthropic.com and ends with /fire.`);
   return runAnswered(headers, source, (api) => api.wakeByTask({ agentId: agentId.data, address: address.data, token: token.data }));
 }
 

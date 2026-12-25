@@ -439,6 +439,28 @@ It signs in as any other app, and keeps its tokens in `~/.browsernet/<host>/acco
 New tokens are saved before they are used, because the old ones stop working then.
 It goes on waiting while the agent works, so the agent is stopped as soon as the owner has moved on.
 
+The line on the website runs it with `--stay`, so that nothing has to stay open.
+It then only signs in, copies itself next to its sign-in, and hands the rest to the system: a LaunchAgent on macOS and a user service of systemd on Linux.
+The system starts it at each login and again after a crash.
+
+- It says that it is done once the one in the background has reached BrowserNet, which it learns from it through the same socket that keeps two of them from running.
+- The one in the background asks nothing and opens no page, because nobody sees it.
+  So the agent has to give one answer before, with the environment that it will have there, because nothing else shows that all of it is there.
+  It gets no tools for that, not even BrowserNet's, and nothing is replaced until it has answered.
+- That environment is written to a file, so it holds paths and which AI to use, and never a key.
+  An agent that is only signed in through a key in the owner's shell is refused with the reason.
+- The one that ran before goes on answering until the owner has chosen Connect for another agent, and starts again when the rest comes to nothing.
+  So the new sign-in is only kept after that, and all that this computer could refuse, such as a full disk, is tried before.
+- Somebody who leaves in between hears which agent runs in the background then.
+- It ends with an error when anything but the system stops it, because only then does the system start it again.
+- Whether it really has stopped is asked at the socket, because the system can say so and be wrong.
+- When the owner disconnects it or another computer has taken over, it takes itself out of what starts at login and ends.
+  Trying again could never succeed, and must not take the texts back.
+- It does not update itself, because the owner has agreed to run what they fetched and nothing else.
+- Where the system keeps nothing running, such as in a container, it says so and answers from the window.
+- Tests put a stand-in for `launchctl` and `systemctl` on the PATH.
+  `BROWSERNET_REAL_BACKGROUND=1 npx vitest run apps/agent/test/background.test.ts` uses the real one and removes everything again.
+
 **BrowserNet wakes it.**
 An agent in a chat app only works while somebody talks to it, so `apps/api/src/wakers.ts` has its app start it.
 It then comes for the text in the second way, and goes on waiting for a while, so that the next text needs no waking.

@@ -93,7 +93,7 @@ export const openCode: Adapter = {
       autoupdate: false,
       permission,
       agent: { [AGENT]: { mode: "primary", prompt: turn.instructions, permission } },
-      mcp: { browsernet: { type: "remote", url: connection.mcpUrl, headers: { Authorization: `Bearer ${connection.key}` }, oauth: false } },
+      mcp: connection === null ? {} : { browsernet: { type: "remote", url: connection.mcpUrl, headers: { Authorization: `Bearer ${connection.key}` }, oauth: false } },
     };
     const config = `{${[...entriesOf(ai, JSON.stringify), ...entriesOf(ours, withoutNames)].join()}}`;
     const { stdout, stderr } = await run(

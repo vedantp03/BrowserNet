@@ -35,7 +35,7 @@ export default async function ConnectPage({ params }: { params: Promise<{ id: st
   const loaded = await loadConnectRequest(id.data);
   if (!loaded.ok) return loaded.problem.kind === "service" && loaded.problem.code === "NOT_FOUND" ? <Gone /> : <ProblemPage problem={loaded.problem} />;
 
-  const { appName, returnsTo, local, earlier, wantsTexts } = loaded.data;
+  const { appName, returnsTo, local, earlier, wantsTexts, app: wakeable } = loaded.data;
   const helpers = await loadTextHelpers();
   if (!helpers.ok) return <ProblemPage problem={helpers.problem} />;
   const answering = helpers.data.available.find(({ id: option }) => option === helpers.data.chosen);
@@ -87,7 +87,7 @@ export default async function ConnectPage({ params }: { params: Promise<{ id: st
         )}
         <Row label="Your decision">
           <p>Only connect it if you just asked for this in that app yourself.</p>
-          <Consent request={{ id: loaded.data.id, appName: app, earlier: known }} {...(!wantsTexts && { answering: answering === undefined ? null : { id: answering.id, name: plainText(answering.name, 60) } })} />
+          <Consent request={{ id: loaded.data.id, appName: app, canBeWoken: wakeable !== null, earlier: known }} {...(!wantsTexts && { answering: answering === undefined ? null : { id: answering.id, name: plainText(answering.name, 60) } })} />
         </Row>
       </Sheet>
     </>

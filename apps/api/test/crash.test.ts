@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type LedgerEntry, type Merchant, type Purchase, PurchaseSchema, type PurchaseState, type RouteKind, type ScenarioSku } from "@browsernet/contracts";
 import { startSandbox } from "@browsernet/sandbox";
 import { describe, expect, it, type TestContext, vi } from "vitest";
@@ -24,7 +24,8 @@ type OnFinished = TestContext["onTestFinished"];
 
 async function boot(merchant: Merchant, dataDir: string, onTestFinished: OnFinished): Promise<Running> {
   const options = JSON.stringify({ merchant, dataDir, auth: AUTH });
-  const child = spawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "run-crashable.ts"), options], { stdio: ["ignore", "pipe", "pipe"] });
+  // A killed process cannot remove the profile of its browser, so that goes where the test clears up.
+  const child = spawn(process.execPath, ["--import", "tsx", join(import.meta.dirname, "run-crashable.ts"), options], { env: { ...process.env, TMPDIR: dirname(dataDir) }, stdio: ["ignore", "pipe", "pipe"] });
   const exited = once(child, "exit");
   let output = "";
   child.stdout.on("data", (chunk: Buffer) => (output += chunk.toString("utf8")));
@@ -74,7 +75,7 @@ async function buyThroughACrash(route: RouteKind, sku: ScenarioSku, moment: Mome
   const sandbox = await startSandbox({ port: 0, paymentPort: 0, roguePort: 0, timeScale: 0.2 });
   onTestFinished(() => sandbox.close());
   const directory = await mkdtemp(join(tmpdir(), "browsernet-crash-"));
-  onTestFinished(() => rm(directory, { recursive: true, force: true }));
+  onTestFinished(() => rm(directory, { recursive: true, force: true, maxRetries: 5 }));
   const merchant: Merchant = { ...sandbox.merchant, routes: [route] };
   const dataDir = join(directory, "db");
 

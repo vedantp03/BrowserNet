@@ -3,6 +3,7 @@ import { AgentNameSchema, type ConnectApproval, type ConnectRequest, replaceUnse
 import { z } from "zod";
 import type { AgentRegistry, Tokens } from "./agents.ts";
 import { type AppClient, type AppClients, MAX_CLIENT_ID } from "./app-clients.ts";
+import { wakeableApp } from "./wakers.ts";
 
 /**
  * OAuth 2.1 for agent apps, as the Model Context Protocol asks for it: an app registers itself, sends the
@@ -300,7 +301,8 @@ export function createSignIn({ clients, agentsOf, consoleUrl, clock = Date.now }
       if (asked === undefined) return null;
       asked.isOpened = true;
       const { client, redirectUri, wantsTexts, expiresAt } = asked;
-      return { id, appName: client.appName, ...describeReturn(redirectUri), expiresAt: new Date(expiresAt).toISOString(), wantsTexts, earlier: agents.earlier(client.appName).slice(0, 5) };
+      const origin = describeReturn(redirectUri);
+      return { id, appName: client.appName, ...origin, app: wakeableApp(origin), expiresAt: new Date(expiresAt).toISOString(), wantsTexts, earlier: agents.earlier(client.appName).slice(0, 5) };
     },
 
     approve(id, approval, agents) {

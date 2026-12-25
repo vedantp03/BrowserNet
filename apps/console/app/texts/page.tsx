@@ -7,7 +7,6 @@ import { ProblemPage } from "@/components/problem.tsx";
 import { Sheet } from "@/components/sheet.tsx";
 import { TextHelperRow } from "@/components/text-helper.tsx";
 import { TextThread } from "@/components/text-thread.tsx";
-import { answerCommand } from "@/lib/agent-apps.ts";
 import { textsVersion } from "@/lib/purchases.ts";
 import { loadInfo, loadStoreAccount, loadTextHelpers, loadTexts } from "@/lib/server.ts";
 
@@ -39,7 +38,7 @@ export default async function TextsPage() {
       <p className="note">{!isOnPhone ? `This page stands in for your phone${canTextPhones ? " until you connect it below" : ""}.` : "The same conversation is on your phone. You can write in either place."}</p>
       <Sheet>
         <PhoneRow phone={phone} canConnect={canTextPhones} isAccount={hasAccounts} />
-        <TextHelperRow helpers={helpers.data} command={hasAccounts ? answerCommand(mcpUrl) : null} />
+        <TextHelperRow helpers={helpers.data} mcpUrl={hasAccounts ? mcpUrl : null} />
       </Sheet>
     </>
   );

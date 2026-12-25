@@ -7,7 +7,7 @@ import type { AgentRegistry } from "./agents.ts";
 import { withoutSecrets } from "./settings.ts";
 import type { PostToPublic } from "./public-post.ts";
 import { createTextTurns, isReplaced, WAKE_MS } from "./text-turns.ts";
-import { createWakers, type Waker, WakerSchema, type Wakers } from "./wakers.ts";
+import { createWakers, wakeableApp, type Waker, WakerSchema, type Wakers } from "./wakers.ts";
 
 /** The page that shows it is loaded again with every text. */
 const CHECK_TTL_MS = 60_000;
@@ -56,8 +56,6 @@ const agentIn = ({ chosen, programs }: State): string | null => {
   const programId = AgentProgramIdSchema.safeParse(chosen).data;
   return programId === undefined ? chosen : (programs[programId]?.id ?? null);
 };
-
-const APPS: Record<string, TextHelperOption["app"]> = { "claude.ai": "claude", "claude.com": "claude", "chatgpt.com": "chatgpt" };
 
 /** What stands in front of everything that it says. */
 export const spokenName = (name: string): string => (name.endsWith(BY_TEXT) ? name.slice(0, -BY_TEXT.length) : name);
@@ -162,7 +160,7 @@ export async function openTextHelpers({ agents, file, home, limits, mode, comman
     const here = home === null ? [] : commands === undefined ? await installedPrograms() : AGENT_PROGRAM_IDS.filter((id) => commands[id] !== undefined);
     const own = new Set(Object.values(state.programs).map(({ id }) => id));
     const startable = await Promise.all(here.map(async (id): Promise<TextHelperOption> => ({ id, name: programName(id), kind: "program", problem: await check(id, fresh === id), isListening: true, canBeWoken: false, app: null, trouble: null })));
-    const others = connected().filter(({ id }) => !own.has(id)).map(({ id, name, signIns: [latest] }): TextHelperOption => ({ id, name, kind: "agent", problem: null, isListening: turns.isListening(id), canBeWoken: wakers.canWake(id), app: (latest !== undefined && !latest.local && APPS[latest.returnsTo]) || null, trouble: turns.trouble(id) }));
+    const others = connected().filter(({ id }) => !own.has(id)).map(({ id, name, signIns: [latest] }): TextHelperOption => ({ id, name, kind: "agent", problem: null, isListening: turns.isListening(id), canBeWoken: wakers.canWake(id), app: latest === undefined ? null : wakeableApp(latest), trouble: turns.trouble(id) }));
     return { chosen, available: [...startable, ...others.toSorted((a, b) => Number(b.isListening || b.canBeWoken) - Number(a.isListening || a.canBeWoken))] };
   }
 

@@ -13,6 +13,10 @@ export interface ListenOptions {
   say: (line: string) => void;
   /** Where the owner chooses who answers. */
   textsPage: string;
+  /** Said with the first answer: until when it goes on. */
+  goesOn: string;
+  /** Hears whether the owner wants this one to answer, each time that it has reached BrowserNet. */
+  onReached?: (isChosen: boolean) => void;
   signal: AbortSignal;
 }
 
@@ -27,7 +31,7 @@ interface Work {
  * Waits for texts, which costs nothing, and starts the owner's agent for each. It goes on waiting while the
  * agent works: BrowserNet knows from that that somebody is there, and says when the owner has moved on.
  */
-export async function listen({ net, program, mcpUrl, key, say, textsPage, signal }: ListenOptions): Promise<never> {
+export async function listen({ net, program, mcpUrl, key, say, textsPage, goesOn, onReached = () => undefined, signal }: ListenOptions): Promise<never> {
   let current: Work | null = null;
   let lastDone: Promise<void> = Promise.resolve();
   let isChosenSaid: boolean | null = null;
@@ -38,7 +42,6 @@ export async function listen({ net, program, mcpUrl, key, say, textsPage, signal
     try {
       const said = await program.answer({ text, instructions }, { mcpUrl, key: await key() }, limit);
       answer = { text: said.trim().slice(0, MAX_ANSWER_LENGTH), isProblem: false };
-      if (answer.text === "") answer = { text: `${program.name} ended without an answer.`, isProblem: true };
     } catch (error) {
       if (limit.aborted) return void (signal.aborted || say(mine.stop.signal.aborted ? "That one is over. Nobody waits for the answer any more." : `${program.name} took too long.`));
       const isKnown = error instanceof ProgramError;
@@ -62,12 +65,13 @@ export async function listen({ net, program, mcpUrl, key, say, textsPage, signal
     if (failure !== null) throw failure;
     const named: Work | null = current;
     const { isChosen, text, isOver } = await net.next({ isFirst: isChosenSaid === null, workingOn: named?.id ?? null }, signal);
+    onReached(isChosen);
     if (isOver && current === named) {
       if (named?.isAnswering === false) named.stop.abort();
       current = null;
     }
     if (isChosen !== isChosenSaid) {
-      say(isChosen ? `${program.name} answers your texts now. It does as long as this window is open and this computer is awake.` : `${program.name} does not answer your texts at the moment. To have it answer, choose it on ${textsPage}`);
+      say(isChosen ? `${program.name} answers your texts now. ${goesOn}` : `${program.name} does not answer your texts at the moment. To have it answer, choose it on ${textsPage}`);
       isChosenSaid = isChosen;
     }
     if (!isChosen) {

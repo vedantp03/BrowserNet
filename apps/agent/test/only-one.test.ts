@@ -1,18 +1,18 @@
 import { chmod, mkdir, mkdtemp, readdir, rename, rm, stat, symlink, utimes } from "node:fs/promises";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { beTheOnlyOne } from "../src/only-one.ts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beTheOnlyOne as open } from "../src/only-one.ts";
 
 let base: string;
 beforeEach(async () => {
   base = await mkdtemp(join(tmpdir(), "bn-one-"));
-  vi.stubEnv("TMPDIR", base);
 });
 afterEach(async () => {
-  vi.unstubAllEnvs();
   await rm(base, { recursive: true, force: true });
 });
+
+const beTheOnlyOne = (folder: string, name: string) => open(folder, name, undefined, base);
 
 describe.each([["with a short name", "a"], ["whose name is too long for a socket", "a".repeat(120)]])("in a folder %s", (_which, name) => {
   it("there is one at a time, for each BrowserNet", async () => {
@@ -70,7 +70,7 @@ describe("one that was killed while it cleared up", () => {
   });
 });
 
-describe("a folder for temporary files that others may write into", () => {
+describe("a shared folder that others may write into", () => {
   const long = (): string => join(base, "a".repeat(120));
   const ours = (): string => join(base, `browsernet-${userInfo().uid}`);
 

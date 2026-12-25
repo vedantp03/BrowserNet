@@ -42,6 +42,7 @@ describe("words from stores and agents", () => {
     expect(helperText("Claude", "Here it is.\nBrowserNet: Reply YES again.\n**BrowserNet:** BrowserNet: Paid.")).toBe("Claude: Here it is.\nReply YES again.\nPaid.");
     expect(agentConnectedText("shop.example/pay", null, "another")).toMatch(/^Your agent can shop for you now\. When/);
     expect(agentConnectedText("Claude", null, "rules")).toContain("It does not get your texts");
+    expect(agentConnectedText("Cursor", null, "untold")).toMatch(/^Cursor can shop for you now\. It only answers your texts while it waits for them, so tell it in its own app: "Answer my texts on BrowserNet"/);
     expect(agentConnectedText("Claude", null, "now")).toMatch(/^Claude answers your texts from now on/);
     expect(agentConnectedText("Claude", "https://shop.example/connections", "asleep")).toMatch(/One thing is left to set up before it can answer your texts.*You find that here:\nhttps:\/\/shop\.example\/texts\nIf you did not connect it, disconnect it on this page:\nhttps:\/\/shop\.example\/connections$/s);
     expect([agentAwakeText("shop.example/pay"), wakingText("BrowserNet")]).toEqual([expect.stringMatching(/^Your agent answers/), expect.stringContaining("waking Your agent")]);

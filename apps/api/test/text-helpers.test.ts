@@ -68,8 +68,8 @@ describe("who answers", () => {
     await helpers.choose("claude-code");
     expect(await helpers.current()?.answer("a mug", NEVER)).toBe("Here you go.");
     const [start] = await programs.starts("claude-code");
-    expect(start?.mcp.url).toBe("http://127.0.0.1:4100/mcp");
-    expect(agents.identify(start?.mcp.key ?? "")).toBe(helpers.current()?.agentId);
+    expect(start?.mcp?.url).toBe("http://127.0.0.1:4100/mcp");
+    expect(agents.identify(start?.mcp?.key ?? "")).toBe(helpers.current()?.agentId);
     expect(start?.instructions).toContain("50000 ($500.00)");
     expect(Object.values(start?.env ?? {})).not.toContain("secret");
     await programs.plan({ say: "You have reached your limit.", isError: true });

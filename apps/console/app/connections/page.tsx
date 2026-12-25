@@ -95,7 +95,7 @@ export default async function ConnectionsPage() {
       <section className="block" id="connect" aria-labelledby="connect-heading">
         <h2 id="connect-heading">Connect an agent</h2>
         <div className="setups">
-          {agentApps(info.data).map(({ id, name, hint, steps, key }) => (
+          {agentApps(info.data).map(({ id, name, hint, steps, note, key }) => (
             // Only one is open at a time, because they share a name.
             <details key={id} name="agent-app">
               <summary>
@@ -103,6 +103,7 @@ export default async function ConnectionsPage() {
                   <span className="lead">{name}</span> <span className="note">{hint}</span>
                 </span>
               </summary>
+              {note !== undefined && <p className="note">{note}</p>}
               <Steps steps={steps} of={name} />
               {key !== undefined && <KeyMaker kind={key} appName={key === "desktop" ? name : "My agent"} />}
             </details>

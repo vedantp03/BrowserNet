@@ -1,6 +1,7 @@
 import type { StoreAccountStatus } from "@browsernet/contracts";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { CopyText } from "@/components/copy-text.tsx";
 import { Countdown } from "@/components/countdown.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
 import { NumberToText } from "@/components/phone-row.tsx";
@@ -9,10 +10,10 @@ import { PurchaseList } from "@/components/purchase-list.tsx";
 import { QuoteRows } from "@/components/quote-rows.tsx";
 import { Row, Sheet } from "@/components/sheet.tsx";
 import { ConnectShop } from "@/components/store-account.tsx";
-import { isOnInternet } from "@/lib/agent-apps.ts";
+import { answerCommand, isOnInternet, NEEDS, PROGRAMS } from "@/lib/agent-apps.ts";
 import { plural } from "@/lib/format.ts";
-import { groupOpen, headline, inProgress, listVersion, splitCancelled } from "@/lib/purchases.ts";
-import { agentName, FINISHED_LIMIT, loadAgents, loadInfo, loadPurchases, loadStoreAccount, loadTexts } from "@/lib/server.ts";
+import { groupOpen, headline, inProgress, listVersion, needsWaking, splitCancelled } from "@/lib/purchases.ts";
+import { agentName, FINISHED_LIMIT, loadAgents, loadInfo, loadPurchases, loadStoreAccount, loadTextHelpers, loadTexts } from "@/lib/server.ts";
 
 export async function generateMetadata(): Promise<Metadata> {
   const loaded = await loadPurchases();
@@ -38,20 +39,33 @@ function HowToStart() {
 }
 
 /** For somebody who has just signed in with their phone. After these two, everything can happen by text. */
-async function FirstSteps({ hasAgent, account, isPublic }: { hasAgent: boolean; account: StoreAccountStatus | null; isPublic: boolean }) {
+async function FirstSteps({ hasAgent, isAsleep, account, mcpUrl }: { hasAgent: boolean; isAsleep: boolean; account: StoreAccountStatus | null; mcpUrl: string }) {
   const texts = await loadTexts();
   return (
     <section aria-labelledby="start-heading" className="block">
       <h2 id="start-heading">How to start</h2>
       <ol className="steps">
         <li>
-          <p className="lead">Connect your shopping agent{hasAgent && " - done"}</p>
+          <p className="lead">Connect your shopping agent{hasAgent && !isAsleep && " - done"}</p>
+          {isAsleep && (
+            <>
+              <p>It is connected, and can shop for you. One thing is left to set up before it can answer your texts as well.</p>
+              <Link href="/texts" className="button">
+                Finish that on Texts
+              </Link>
+            </>
+          )}
           {!hasAgent && (
             <>
-              <p>{isPublic ? "Claude, ChatGPT, Claude Code, Codex, OpenCode, OpenClaw or another one." : "Claude Code, Codex, OpenCode, OpenClaw or another one."} It finds things and asks for them, and can never approve a purchase.</p>
-              <p className="only-touch">{isPublic ? "All but Claude and ChatGPT run on a computer, so do this step there for those." : "These run on a computer, so do this step there."} You can sign in on both.</p>
+              <p>It finds things, asks for them and answers your texts. It can never approve a purchase.</p>
+              <div className="only-mouse">
+                <p>If you have {PROGRAMS} on this computer, run this line once in a terminal. Then choose Connect on the page that opens.</p>
+                <CopyText text={answerCommand(mcpUrl)} label="Connect an agent on this computer" />
+                <p className="note">{NEEDS}</p>
+              </div>
+              <p className="only-touch">{PROGRAMS} connect with one line on your computer, so sign in there too for one of those.</p>
               <Link href="/connections#connect" className="button">
-                Choose your agent
+                {isOnInternet(mcpUrl) ? "Claude, ChatGPT or another" : "Another agent"}
               </Link>
             </>
           )}
@@ -85,7 +99,7 @@ function StoreAccountNotice({ account }: { account: StoreAccountStatus | null })
 }
 
 export default async function PurchasesPage() {
-  const [loaded, storeAccount, info, connections] = await Promise.all([loadPurchases(), loadStoreAccount(), loadInfo(), loadAgents()]);
+  const [loaded, storeAccount, info, connections, helpers] = await Promise.all([loadPurchases(), loadStoreAccount(), loadInfo(), loadAgents(), loadTextHelpers()]);
   if (!loaded.ok) return <ProblemPage problem={loaded.problem} />;
   const hasAccounts = info.ok && info.data.hasAccounts;
 
@@ -96,14 +110,15 @@ export default async function PurchasesPage() {
   const onHold = open.filter(({ state }) => state === "on_hold").length;
   const agents = new Map(await Promise.all(waiting.map(async ({ agentId }) => [agentId, await agentName(agentId)] as const)));
   const hasAgent = connections.ok && connections.data.some(({ disconnectedAt }) => disconnectedAt === null);
-  const isReady = hasAgent && (account === null || account.state === "connected");
+  const isAsleep = helpers.ok && needsWaking(helpers.data);
+  const isReady = hasAgent && !isAsleep && (account === null || account.state === "connected");
   const now = Date.now();
   const { cancelled, rest } = splitCancelled(finished, now);
   const empty = open.length === 0 && finished.length === 0;
 
   return (
     <>
-      <LiveRefresh version={listVersion([...open, ...finished], account, connections.ok ? connections.data : [])} active={inProgress(open) || empty} source="/live" />
+      <LiveRefresh version={listVersion([...open, ...finished], account, connections.ok ? connections.data : [], isAsleep)} active={inProgress(open) || empty} source="/live" />
       <header className="page-head">
         <h1>
           {asks > 0
@@ -173,7 +188,7 @@ export default async function PurchasesPage() {
           {finished.length === FINISHED_LIMIT && <p className="note">Only the latest {FINISHED_LIMIT} are listed.</p>}
         </section>
       )}
-      {empty && (hasAccounts ? <FirstSteps hasAgent={hasAgent} account={account} isPublic={info.ok && isOnInternet(info.data.mcpUrl)} /> : <HowToStart />)}
+      {empty && (info.ok && info.data.hasAccounts ? <FirstSteps hasAgent={hasAgent} isAsleep={isAsleep} account={account} mcpUrl={info.data.mcpUrl} /> : <HowToStart />)}
     </>
   );
 }

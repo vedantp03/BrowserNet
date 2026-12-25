@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { WakeableAppSchema } from "./agents.ts";
 
 /** The agent that shops for the owner when they text. Its purchases carry this ID. It has no key, so nobody can sign in as it. */
 export const TEXT_AGENT = { id: "agent-texts", name: "BrowserNet, for your texts" } as const;
@@ -80,6 +81,13 @@ export const SHOPPING_TOOLS = ["search_products", "get_product", "request_purcha
 /** For an agent that fetches the owner's texts itself. One that is started for each text gets them anyway. */
 export const TEXT_TOOLS = ["wait_for_text", "answer_text"] as const;
 
+/** What the program that answers texts calls its folder for a BrowserNet, on somebody's own computer. */
+export const folderFor = (url: string): string =>
+  new URL(url).host
+    .replaceAll(/[^\w.-]/g, "_")
+    // By a name of dots alone, a system knows the folders above.
+    .replace(/^\.+$/, "_");
+
 /** An agent that is started for the owner's texts goes by the name of its program with this behind it. */
 export const BY_TEXT = ", by text";
 
@@ -107,7 +115,7 @@ export const TextHelperOptionSchema = z.object({
   /** Whether BrowserNet can wake it for a text when it is not. */
   canBeWoken: z.boolean(),
   /** The app that it is in, when BrowserNet knows a way to wake it there. */
-  app: z.enum(["claude", "chatgpt"]).nullable(),
+  app: WakeableAppSchema.nullable(),
   /** What went wrong when BrowserNet last wanted to wake it. Null once it has come for a text again. */
   trouble: WakeTroubleSchema.nullable(),
 });

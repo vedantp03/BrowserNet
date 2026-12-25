@@ -213,7 +213,8 @@ async function checkProgram(id: AgentProgramId, base: string, ai: FakeAi, tools:
   await writeFile(join(base, "AGENTS.md"), "MARKER-FOREIGN");
   await writeFile(join(base, "CLAUDE.md"), "MARKER-FOREIGN");
   const { command, env } = await setup.prepare(home, ai);
-  const program = createProgram(id, { home: join(base, "work"), env: { PATH: process.env["PATH"] ?? "", TERM: "dumb", HOME: home, FOREIGN: "MARKER-VARIABLE", ...env }, ...(command && { command }) });
+  const options = { env: { PATH: process.env["PATH"] ?? "", TERM: "dumb", HOME: home, FOREIGN: "MARKER-VARIABLE", ...env }, ...(command && { command }) };
+  const program = createProgram(id, { ...options, home: join(base, "work") });
   const connection = { mcpUrl: tools.url, key: tools.key };
   const answer = (text: string) => program.answer({ text, instructions: INSTRUCTIONS }, connection, NEVER);
 
@@ -255,6 +256,15 @@ async function checkProgram(id: AgentProgramId, base: string, ai: FakeAi, tools:
   const sent = ai.asked.map(({ body }) => body).join("\n");
   check("a text that names a file does not get it read", sent.includes("What do ") && !sent.includes(SECRET));
   check("or a variable", !sent.includes("MARKER-VARIABLE"));
+
+  // Before anything is connected, it is only asked whether it can answer.
+  ai.asked.length = 0;
+  const trial = createProgram(id, { ...options, home: join(base, "trial") });
+  const said = await trial.answer({ text: "Say ready", instructions: INSTRUCTIONS }, null, NEVER);
+  // A few keep a harmless one, and the stand-in says something else to whoever has none.
+  check("it can be tried without a connection", ["Shopping", "Done."].includes(said), said);
+  const without = ai.asked.flatMap((asked) => asked.tools).filter((name) => !setup.harmless.test(name) && !(id === "codex" && EMPTY.test(name)));
+  check("and has no tools then", ai.asked.length > 0 && without.length === 0, without);
 
   ai.steps.push({ hang: true });
   const stop = new AbortController();

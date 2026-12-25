@@ -15,6 +15,7 @@ export interface Plan {
   hangs?: boolean;
   /** It does not know any earlier conversation. */
   isGone?: boolean;
+  /** Claude Code still takes a key from its environment. */
   isSignedOut?: boolean;
   /** What OpenCode lists. */
   models?: string;
@@ -29,7 +30,8 @@ const StartSchema = z.object({
   resumed: z.string().nullable(),
   session: z.string(),
   instructions: z.string(),
-  mcp: z.object({ url: z.string(), key: z.string() }),
+  /** Null without tools. */
+  mcp: z.object({ url: z.string(), key: z.string() }).nullable(),
   results: z.array(z.string()),
   pid: z.number(),
 });
@@ -49,10 +51,10 @@ const plans = JSON.parse(readFileSync(join(here, "plan.json"), "utf8"));
 const plan = plans[name] ?? plans;
 const after = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : null);
 const setting = (key) => { const found = args.find((arg) => arg.startsWith(key + "=")); return found === undefined ? null : JSON.parse(found.slice(key.length + 1)); };
-const bearer = (server) => ({ url: server.url, key: (server.headers.Authorization ?? "").replace("Bearer ", "").replace(/^\\$\\{(\\w+)\\}$/, (_, variable) => env[variable] ?? "") });
+const bearer = (server) => server === undefined ? null : ({ url: server.url, key: (server.headers.Authorization ?? "").replace("Bearer ", "").replace(/^\\$\\{(\\w+)\\}$/, (_, variable) => env[variable] ?? "") });
 const print = (value) => console.log(JSON.stringify(value));
 
-if (name === "claude" && args[0] === "auth") print({ loggedIn: !plan.isSignedOut });
+if (name === "claude" && args[0] === "auth") print({ loggedIn: !plan.isSignedOut || env.ANTHROPIC_API_KEY !== undefined });
 else if (name === "codex" && args[0] === "login") process.exitCode = plan.isSignedOut ? 1 : 0;
 else if (name === "codex" && args[0] === "features") console.log("apps      stable   true\\ncode_mode_host stable true\\nold_thing  removed  true\\nshell_tool  stable  true\\nshiny_new_tool under development true\\nsleeping  stable false");
 else if (name === "opencode" && args[0] === "models") console.log(plan.models ?? (plan.isSignedOut ? "" : "fake/fake-model"));
@@ -61,13 +63,13 @@ else {
   const input = readFileSync(0, "utf8");
   const seen = {
     claude: () => ({ resumed: after("--resume"), session: after("--resume") ?? after("--session-id"), instructions: after("--system-prompt"), mcp: bearer(JSON.parse(readFileSync(after("--mcp-config"), "utf8")).mcpServers.browsernet) }),
-    codex: () => { const resumed = args[1] === "resume" ? args.at(-2) : null; return { resumed, session: resumed ?? randomUUID(), instructions: setting("developer_instructions"), mcp: { url: setting("mcp_servers.browsernet.url"), key: env[setting("mcp_servers.browsernet.bearer_token_env_var")] } }; },
+    codex: () => { const resumed = args[1] === "resume" ? args.at(-2) : null; return { resumed, session: resumed ?? randomUUID(), instructions: setting("developer_instructions"), mcp: setting("mcp_servers.browsernet.url") === null ? null : { url: setting("mcp_servers.browsernet.url"), key: env[setting("mcp_servers.browsernet.bearer_token_env_var")] } }; },
     opencode: () => { const config = JSON.parse(env.OPENCODE_CONFIG_CONTENT); const resumed = after("--session"); return { resumed, session: resumed ?? "ses_" + randomUUID(), instructions: config.agent[after("--agent")].prompt, mcp: bearer(config.mcp.browsernet) }; },
-    openclaw: () => { const config = JSON.parse(readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8")); const session = after("--session-id"); const marker = join(process.cwd(), "known-" + session); const isKnown = existsSync(marker); appendFileSync(marker, "x"); return { resumed: isKnown ? session : null, session, instructions: readFileSync("AGENTS.md", "utf8"), mcp: bearer(config.mcp.servers["browsernet-texts"]) }; },
+    openclaw: () => { const config = JSON.parse(readFileSync(env.OPENCLAW_CONFIG_PATH, "utf8")); const session = after("--session-id"); const marker = join(process.cwd(), "known-" + session); const isKnown = existsSync(marker); appendFileSync(marker, "x"); return { resumed: isKnown ? session : null, session, instructions: readFileSync("AGENTS.md", "utf8"), mcp: bearer(config.mcp?.servers["browsernet-texts"]) }; },
   }[name]();
   const results = [];
   if (!(plan.isGone && seen.resumed !== null)) {
-    for (const { tool, args: given } of plan.calls ?? []) {
+    for (const { tool, args: given } of (seen.mcp && plan.calls) ?? []) {
       const response = await fetch(seen.mcp.url, { method: "POST", headers: { accept: "application/json, text/event-stream", "content-type": "application/json", authorization: "Bearer " + seen.mcp.key }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: tool, arguments: given } }) });
       results.push(await response.text());
     }

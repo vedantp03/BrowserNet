@@ -32,6 +32,10 @@ export const AgentConnectionSchema = z.object({
 });
 export type AgentConnection = z.infer<typeof AgentConnectionSchema>;
 
+/** The apps in which BrowserNet knows a way to wake an agent. */
+export const WakeableAppSchema = z.enum(["claude", "chatgpt"]);
+export type WakeableApp = z.infer<typeof WakeableAppSchema>;
+
 /** An app that asks to be connected, as the owner sees it before deciding. All of it is the app's own claim. */
 export const ConnectRequestSchema = SignInOriginSchema.extend({
   id: z.string(),
@@ -39,6 +43,8 @@ export const ConnectRequestSchema = SignInOriginSchema.extend({
   expiresAt: z.iso.datetime(),
   /** Whether it also asks to answer the owner's texts, instead of whoever does now. */
   wantsTexts: z.boolean(),
+  /** Null for one that could only answer texts while it is kept waiting for them. */
+  app: WakeableAppSchema.nullable(),
   /** Agents with the same app name, newest first. Reconnecting as one of them keeps its purchases. */
   earlier: z.array(AgentConnectionSchema),
 });

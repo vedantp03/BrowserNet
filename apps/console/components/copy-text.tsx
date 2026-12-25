@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { unbroken } from "./unbroken.tsx";
 
 /** Text to copy as it is, with a button that does it. */
 export function CopyText({ text, label }: { text: string; label: string }) {
@@ -23,7 +24,7 @@ export function CopyText({ text, label }: { text: string; label: string }) {
   return (
     <div className="copy">
       <pre tabIndex={0} aria-label={label}>
-        <code>{text}</code>
+        <code>{unbroken(text)}</code>
       </pre>
       <button type="button" className="button button-small" onClick={copy} aria-label={`Copy: ${label}`}>
         {state === "copied" ? "Copied" : state === "failed" ? "Select it" : "Copy"}

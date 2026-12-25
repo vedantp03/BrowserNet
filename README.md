@@ -64,9 +64,11 @@ Choose it on that page, under **Who answers**.
 
 - **Claude Code, Codex, OpenCode or OpenClaw**, if it is installed on this computer and signed in.
   BrowserNet starts it for each text, so nothing has to stay open.
-  When [several people share one BrowserNet](#share-one-browsernet-with-others), the page has one command to run on your own computer instead, and your agent answers for as long as that runs.
-  Ctrl+C stops it, and starting it again lets you choose another agent.
-  With `--sign-out` it disconnects the agent and forgets the sign-in, and `--help` shows the rest.
+  When [several people share one BrowserNet](#share-one-browsernet-with-others), the page has one line to run on your own computer instead, once.
+  You choose Connect on the page that opens, and can close the terminal.
+  Your agent then answers whenever that computer is awake, also after a restart.
+  The same line again brings the newest version, or another agent.
+  `node ~/.browsernet/<host>/agent.mjs --stop` ends it, `--sign-out` also disconnects the agent and deletes everything that the program has kept, and `--help` shows the rest.
 - **Claude or ChatGPT**, when BrowserNet is [on the internet](#put-it-on-the-internet).
   Connecting one there also lets it answer your texts, unless you untick that.
   A chat app only works while somebody talks to it, so BrowserNet has to be able to wake it when you text, and the Texts page has the steps for that.
@@ -342,10 +344,12 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 - You pay at real stores yourself.
   BrowserNet paying for you needs a card that is limited to the exact total, and Link adds an overcharge buffer that link-cli 1.7.1 cannot turn off. `packages/wallet/README.md` has the details.
 - BrowserNet answers texts and follows orders only while it runs.
-- With accounts, an agent only answers texts while its program runs, while its app keeps waiting for texts, or when BrowserNet can wake it, which works for Claude and ChatGPT.
+- With accounts, an agent only answers texts while the computer with its program is awake, while its app keeps waiting for texts, or when BrowserNet can wake it, which works for Claude and ChatGPT.
   At any other time the fixed rules answer, and say so once.
   When an agent could not be woken, BrowserNet answers by itself for ten minutes before it tries again.
-- The program for answering texts runs on macOS and Linux.
+- The program for answering texts runs on macOS and Linux, and starts by itself once you have logged in.
+  On a Linux computer without a screen, `loginctl enable-linger` keeps it running after you have logged out.
+  Where nothing can start it, such as in most containers, it says so and answers for as long as its window is open.
   On Windows it needs WSL, with the agent installed there too.
 - With accounts, whoever has the phone has the account.
   Somebody who gives up a phone number should delete their account first, because the number can go to somebody else.

@@ -8,6 +8,7 @@ import type { Phone } from "./phone.ts";
 import type { Session } from "./people.ts";
 import type { SecretFile } from "@browsernet/contracts/secret-file";
 import { openTextHelpers, spokenName, type TextHelperOptions, type TextHelperRegistry } from "./text-helpers.ts";
+import { wakeableApp } from "./wakers.ts";
 
 /** Everything that belongs to one owner. Two owners share none of it, so nothing here ever has to ask whose it is. */
 export interface Space {
@@ -114,12 +115,12 @@ export async function openSpace<P extends Phone>({ service, catalog, storeAccoun
   const agents = await openAgentRegistry({
     file: files.agents,
     ...(personId !== undefined && { personId }),
-    async onSignIn({ id, name }, { wantsTexts, answersTexts }) {
+    async onSignIn({ id, name, signIns: [latest] }, { wantsTexts, answersTexts }) {
       const answers = answersTexts ?? wantsTexts;
       if (answers) await helpers?.welcome(id);
       else if (answersTexts === false && helpers?.isAnswering(id) === true) await helpers.choose(null);
       // BrowserNet's own program begins to listen as soon as it is connected.
-      void texts?.announceAgent(wantsTexts ? spokenName(name) : name, !answers ? null : wantsTexts || helpers?.isReady(id) === true ? "now" : "asleep");
+      void texts?.announceAgent(wantsTexts ? spokenName(name) : name, !answers ? null : wantsTexts || helpers?.isReady(id) === true ? "now" : latest !== undefined && wakeableApp(latest) !== null ? "asleep" : "untold");
     },
     async onDisconnect({ id, name }, { isUnexpected }) {
       const answered = (await helpers?.forget(id)) === true;

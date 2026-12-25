@@ -562,20 +562,21 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await context.route("http://localhost:52000/**", (route) => route.fulfill({ contentType: "text/html", body: "<title>App</title>Connected" }));
   await page.goto(`${app.origin}/connect/cr_new`);
   await page.getByLabel("Name for this agent").fill("Codex at home");
+  check("an app that nothing can wake does not get the texts by itself", !(await page.getByLabel(/^Let it answer my texts/).isChecked()) && (await page.getByText("This app can only do that while you keep it waiting for them.").isVisible()));
+  await page.getByLabel(/^Let it answer my texts/).check();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.waitForURL("http://127.0.0.1:52001/callback?code=one-time&state=xyz");
   check("a yes carries the chosen name and returns to the app", posts().at(-1)?.body === JSON.stringify({ name: "Codex at home", answersTexts: true }));
   await page.goto(`${app.origin}/connect/cr_local`);
   await page.getByLabel(/^Yes, it is Claude Code/).check();
   check("an agent that is already known needs no name", (await page.getByLabel("Name for this agent").count()) === 0);
-  await page.getByLabel(/^Let it answer my texts/).uncheck();
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await page.waitForURL("http://localhost:52000/callback?code=one-time&state=xyz");
   check("it comes back as the same agent", posts().at(-1)?.body === JSON.stringify({ agentId: "agt_old", answersTexts: false }));
   await page.goto(`${app.origin}/connect/cr_site`);
   check("a website is called one, and its name stays text", (await page.getByText("This is a website, not an app on this device.").isVisible()) && (await page.locator("h1 b").count()) === 0 && !(await page.locator("h1").innerText()).includes("\u202e"));
-
-  check("nobody answers yet, so any app may, unless the owner says no", await page.getByLabel(/^Let it answer my texts/).isChecked());
+  await page.goto(`${app.origin}/connect/cr_claude`);
+  check("nobody answers yet, so an app that can be woken may, unless the owner says no", (await page.getByLabel(/^Let it answer my texts/).isChecked()) && (await page.getByText("This app can only do that while").count()) === 0);
   await page.goto(`${app.origin}/connect/cr_texts`);
   check("one that would answer the texts says so first", (await page.getByRole("heading", { level: 1 }).innerText()) === "Let Codex shop for you and answer your texts?" && (await page.getByText("Your YES or NO to a price goes to BrowserNet alone.").isVisible()));
 

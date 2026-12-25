@@ -1,11 +1,13 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { AGENT_PROGRAM_IDS, type AgentProgramId, ConnectOutcomeSchema, ConnectRequestSchema, TextHelpersSchema } from "@browsernet/contracts";
+import { promisify } from "node:util";
+import { AGENT_PROGRAM_IDS, type AgentProgramId, ConnectOutcomeSchema, ConnectRequestSchema, folderFor, TextHelpersSchema } from "@browsernet/contracts";
 import { expect, onTestFinished } from "vitest";
 import { openWorld, until } from "../../api/test/shared-world.ts";
 import { installFakePrograms } from "../../../packages/programs/test/fake-programs.ts";
+import { installFakeSystem } from "./fake-system.ts";
 
 type World = Awaited<ReturnType<typeof openWorld>>;
 
@@ -14,6 +16,8 @@ export async function openComputer(world: World, ids: readonly AgentProgramId[] 
   const home = await mkdtemp(join(tmpdir(), "bn-agent-"));
   onTestFinished(() => rm(home, { recursive: true, force: true, maxRetries: 5 }));
   const programs = await installFakePrograms(join(home, "bin"), ids);
+  const isReal = process.env["BROWSERNET_REAL_BACKGROUND"] === "1";
+  const system = isReal ? null : await installFakeSystem(join(home, "bin"));
   await mkdir(join(home, ".openclaw"));
   await writeFile(join(home, ".openclaw", "openclaw.json"), "{}");
   // Nothing of this repository is near it.
@@ -23,8 +27,21 @@ export async function openComputer(world: World, ids: readonly AgentProgramId[] 
   expect(text.length).toBeLessThan(600_000);
   await writeFile(file, text);
 
-  function start(...args: string[]) {
-    const child = spawn(process.execPath, [file, ...args], { cwd: home, env: { HOME: home, PATH: join(home, "bin") + delimiter + "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "pipe"] });
+  onTestFinished(async () => {
+    if (isReal) {
+      // A test may have cleared it up, as people do.
+      await writeFile(file, text);
+      await promisify(execFile)(process.execPath, [file, "--stop"], { cwd: home, env: { HOME: home, PATH: "/usr/bin:/bin" } });
+    }
+    await system?.endAll();
+  });
+  /** With more in its environment than the usual, when `more` says so. */
+  const start = (...args: string[]) => startWith({}, ...args);
+  const startWith = (more: Record<string, string>, ...args: string[]) => startFile(file, more, ...args);
+  /** The one that runs in the background, which stays when people clear up. */
+  const startCopy = (...args: string[]) => startFile(join(home, ".browsernet", folderFor(world.running().apiUrl), "agent.mjs"), {}, ...args);
+  function startFile(which: string, more: Record<string, string>, ...args: string[]) {
+    const child = spawn(process.execPath, [which, ...args], { cwd: home, env: { HOME: home, PATH: join(home, "bin") + delimiter + "/usr/bin:/bin", ...more }, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     for (const stream of [child.stdout, child.stderr]) stream.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
     const ended = new Promise<number | null>((resolve) => child.once("close", resolve));
@@ -34,7 +51,7 @@ export async function openComputer(world: World, ids: readonly AgentProgramId[] 
     });
     return { output: () => output, ended, stop: (signal: NodeJS.Signals = "SIGINT") => (child.kill(signal), ended) };
   }
-  return { home, programs, start };
+  return { home, file, programs, system, start, startWith, startCopy };
 }
 type Running = ReturnType<Awaited<ReturnType<typeof openComputer>>["start"]>;
 

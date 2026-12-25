@@ -28,10 +28,10 @@ async function askFor(world: World, key: string): Promise<Purchase> {
 }
 
 /** An agent app signs in the way that MCP clients do, up to the page where its owner decides. */
-async function appAsks(world: World) {
+async function appAsks(world: World, returnUri = RETURN_TO) {
   const verifier = randomBytes(32).toString("base64url");
-  const client = z.object({ client_id: z.string() }).parse((await world.call(null, "POST", "/oauth/register", { client_name: "Claude", redirect_uris: [RETURN_TO] })).body).client_id;
-  const query = new URLSearchParams({ response_type: "code", client_id: client, redirect_uri: RETURN_TO, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "s" });
+  const client = z.object({ client_id: z.string() }).parse((await world.call(null, "POST", "/oauth/register", { client_name: "Claude", redirect_uris: [returnUri] })).body).client_id;
+  const query = new URLSearchParams({ response_type: "code", client_id: client, redirect_uri: returnUri, code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256", state: "s" });
   const ask = async (): Promise<string> => {
     const response = await fetch(`${world.running().apiUrl}/oauth/authorize?${query.toString()}`, { redirect: "manual" });
     return new URL(response.headers.get("location") ?? "").pathname.replace("/connect/", "");
@@ -41,7 +41,7 @@ async function appAsks(world: World) {
     const answer = await fetch(`${world.running().apiUrl}/oauth/token`, { method: "POST", body: new URLSearchParams({ client_id: client, ...fields }) });
     return { status: answer.status, body: z.object({ access_token: z.string(), refresh_token: z.string() }).catch({ access_token: "none", refresh_token: "none" }).parse(await answer.json()) };
   };
-  return { requestId, ask, token, exchange: (returnTo: string) => token({ grant_type: "authorization_code", code: new URL(returnTo).searchParams.get("code") ?? "", redirect_uri: RETURN_TO, code_verifier: verifier }) };
+  return { requestId, ask, token, exchange: (returnTo: string) => token({ grant_type: "authorization_code", code: new URL(returnTo).searchParams.get("code") ?? "", redirect_uri: returnUri, code_verifier: verifier }) };
 }
 
 describe("two people on one BrowserNet", () => {
@@ -183,12 +183,21 @@ describe("two people on one BrowserNet", () => {
     expect((await world.call(renewed.body.access_token, "GET", "/v1/purchases")).status).toBe(401);
   });
 
+  it("are told how an app that nothing can wake answers their texts", async () => {
+    const world = await openWorld();
+    const ann = await world.signUp(ANN);
+    const app = await appAsks(world);
+    const { returnTo } = z.object({ returnTo: z.string() }).parse((await world.call(ann, "POST", `/v1/connect-requests/${app.requestId}/approve`, { name: "Cursor", answersTexts: true })).body);
+    await app.exchange(returnTo);
+    await until(() => expect(world.photon.textsTo(ANN).at(-1)).toMatch(/^Cursor can shop for you now\. It only answers your texts while it waits for them, so tell it in its own app: "Answer my texts on BrowserNet"/));
+  });
+
   it("have their texts answered by an agent in a chat app, which is woken for them", async () => {
     const started: string[] = [];
     const world = await openWorld({ publicUrl: "https://browsernet.example", helperReach: { send: async (_url, init) => (started.push(String(init?.body)), new Response("{}")) } });
     const ann = await world.signUp(ANN);
     const last = () => world.photon.textsTo(ANN).at(-1);
-    const app = await appAsks(world);
+    const app = await appAsks(world, "https://claude.ai/api/mcp/auth_callback");
     const { returnTo } = z.object({ returnTo: z.string() }).parse((await world.call(ann, "POST", `/v1/connect-requests/${app.requestId}/approve`, { name: "Claude", answersTexts: true })).body);
     const { access_token: token } = (await app.exchange(returnTo)).body;
     await until(() => expect(last()).toMatch(/^Claude can shop for you now\. One thing is left to set up before it can answer your texts.*https:\/\/browsernet\.example\/texts\n.*https:\/\/browsernet\.example\/connections$/s));

@@ -19,7 +19,7 @@ interface EarlierAgent {
  * All names are already cleaned. `answering` is who answers the owner's texts now. It is left out for an app
  * that asks for the texts itself, because connecting it is a yes to that.
  */
-export function Consent({ request, answering }: { request: { id: string; appName: string; earlier: EarlierAgent[] }; answering?: { id: string; name: string } | null }) {
+export function Consent({ request, answering }: { request: { id: string; appName: string; canBeWoken: boolean; earlier: EarlierAgent[] }; answering?: { id: string; name: string } | null }) {
   const [result, run, pending] = useAnswer(answer);
   const [choice, setChoice] = useState("new");
   const [wantsAnswers, setWantsAnswers] = useState<boolean | null>(null);
@@ -88,11 +88,12 @@ export function Consent({ request, answering }: { request: { id: string; appName
           <legend>Your texts</legend>
           <input type="hidden" name="asksAboutTexts" value="yes" />
           <label>
-            <input type="checkbox" name="answersTexts" value="yes" checked={wantsAnswers ?? (answering === null || answering.id === choice)} onChange={(event) => setWantsAnswers(event.target.checked)} />
+            <input type="checkbox" name="answersTexts" value="yes" checked={wantsAnswers ?? (answering === null ? request.canBeWoken : answering.id === choice)} onChange={(event) => setWantsAnswers(event.target.checked)} />
             <span>
               Let it answer my texts
               <span className="note">
                 It gets what you text to BrowserNet, and answers questions about what it finds. Your YES or NO to a price goes to BrowserNet alone.
+                {!request.canBeWoken && " This app can only do that while you keep it waiting for them. The Texts page has ways that need nothing open."}
                 {answering !== null && answering.id !== choice && (
                   <>
                     {" "}

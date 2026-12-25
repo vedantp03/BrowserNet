@@ -1165,6 +1165,7 @@ dd > .external:not(.button) {
 
 .steps li > .button,
 .steps li > .only-touch,
+.steps li > .only-mouse,
 .steps li > .action,
 .steps li > .callout {
   margin-top: 0.75rem;

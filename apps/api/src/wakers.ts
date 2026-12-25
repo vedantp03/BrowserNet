@@ -1,8 +1,12 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { type ClaudeTask, ClaudeTaskSchema, fetchWhole, type TextEvents, type TextEventsAnswer, TextEventsSchema, type WakeTrouble } from "@browsernet/contracts";
+import { type ClaudeTask, ClaudeTaskSchema, fetchWhole, type SignInOrigin, type TextEvents, type TextEventsAnswer, TextEventsSchema, type WakeableApp, type WakeTrouble } from "@browsernet/contracts";
 import { HelperError } from "@browsernet/texting";
 import { z } from "zod";
 import { createPostToPublic, type PostToPublic } from "./public-post.ts";
+
+/** By where a sign-in goes, which is all that an app cannot make up. */
+const APPS = new Map<string, WakeableApp>([["claude.ai", "claude"], ["claude.com", "claude"], ["chatgpt.com", "chatgpt"]]);
+export const wakeableApp = ({ returnsTo, local }: SignInOrigin): WakeableApp | null => (local ? null : (APPS.get(returnsTo) ?? null));
 
 /** What the app is told, and nothing more: the text itself only goes to the agent when it comes for it with its own credentials. */
 export const TEXT_EVENT = "text.received";

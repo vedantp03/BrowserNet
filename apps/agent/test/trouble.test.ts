@@ -96,7 +96,7 @@ describe("an agent on somebody's own computer", () => {
     const [first] = await programs.starts("claude-code");
     world.photon.receive("DONE", { from: ANN });
     await until(() => expect(isRunning(first?.pid ?? 0)).toBe(false));
-    expect(program.output()).toContain("That one is over.");
+    await until(() => expect(program.output()).toContain("That one is over."));
 
     world.photon.receive("what is a good kettle?", { from: ANN });
     await until(async () => expect(await programs.starts("claude-code")).toHaveLength(2));
