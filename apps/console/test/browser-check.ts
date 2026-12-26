@@ -474,7 +474,7 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
 
   await page.goto(`${app.origin}/purchases/pur_shipped`);
   const sheet = await page.locator("main").innerText();
-  check("an order shows its number and when it should arrive", sheet.includes("SO-20402") && sheet.includes("Delivery estimate: Arrives Tue, Jan 5") && !sheet.includes("not given it a number"));
+  check("an order shows its number and when it should arrive", sheet.includes("SO-20402") && sheet.includes("Delivery estimate: Arrives Tue, Jan 5") && !sheet.includes("does not have its number"));
 
   // A real store, where the owner pays.
   await page.goto(`${app.origin}/purchases/pur_store`);

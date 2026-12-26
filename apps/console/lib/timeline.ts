@@ -52,7 +52,7 @@ const EVENT_COPY: Readonly<Record<string, string>> = {
   "wallet.spend_cancelled": "The wallet cancelled the unused card.",
   "wallet.cancel_failed": "The wallet did not confirm that the unused card is cancelled.",
   "order.candidates": "BrowserNet looked for orders that could be this purchase.",
-  "order.number": "The store gave the order its number.",
+  "order.number": "BrowserNet got the order's number.",
   "order.refunded": "The merchant recorded a refund.",
   "order.shipped": "The merchant says the order was sent.",
   "order.delayed": "The merchant says the order is delayed.",

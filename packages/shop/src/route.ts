@@ -4,7 +4,7 @@ import { z } from "zod";
 import { conditionOf, itemPage, ProductAnswerSchema } from "./catalog.ts";
 import { addressKey, amountPaid, asksMore, CheckoutSchema, deliversElsewhere, isUnexplained, nextUpdate, observe, obstacle, paymentPage, problemCodes, reviewOf, UnreadableCheckout, type Checkout, type Destination } from "./checkout.ts";
 import { ShopError, type ShopClient, wait } from "./client.ts";
-import { CLOCK_TOLERANCE_MS, isFromStore, OrderSearchSchema, placedSince, toOrder, type OrderRecord } from "./orders.ts";
+import { CLOCK_TOLERANCE_MS, isFromStore, numberIn, OrderSearchSchema, placedSince, toOrder, type OrderRecord } from "./orders.ts";
 import { siteHost } from "./store-domain.ts";
 import { plain, webUrl } from "./text.ts";
 import type { StoreTrust, Verdict } from "./trust.ts";
@@ -199,8 +199,10 @@ export function createShopRoute({ client, account, country, trust, clock = Date.
   const hostsOf = ({ shop, site }: State): string[] => (site === null ? [shop] : [shop, site]);
 
   /** News about an order that is on record, or null when Shop does not show it. */
-  async function followOrder(ctx: RouteContext, state: State, before: Order): Promise<InspectResult> {
-    const number = before.label === undefined ? await numberInCheckout(state, before.id, ctx.signal) : undefined;
+  async function followOrder(ctx: RouteContext, state: State, { label: recorded, ...unnumbered }: Order): Promise<InspectResult> {
+    const label = numberIn(recorded, [state.title]);
+    const before: Order = { ...unnumbered, ...(label !== undefined && { label }) };
+    const number = label === undefined ? await numberInCheckout(state, before.id, ctx.signal) : undefined;
     const known = number === undefined ? before : { ...before, label: number };
     // The number is news even when Shop has nothing to add to it.
     const orNumber = (detail: string): InspectResult => (number === undefined ? { kind: "none", conclusive: false, detail } : { kind: "order", order: known });
@@ -219,14 +221,14 @@ export function createShopRoute({ client, account, country, trust, clock = Date.
     const named = orders.find(({ id }) => id === known.id) ?? (known.label === undefined ? undefined : orders.find((candidate) => candidate.label === known.label && isFromStore(candidate, store)));
     const record = named ?? (known.label === undefined ? guess() : undefined);
     if (record === undefined) return orNumber("Shop does not show the order yet");
-    return { kind: "order", isGuess: named === undefined, order: { ...(known.label !== undefined && { label: known.label }), ...toOrder(record, known) } };
+    return { kind: "order", isGuess: named === undefined, order: { ...toOrder(record, known), ...(known.label !== undefined && { label: known.label }) } };
   }
 
   /** A store can take a moment to number an order. Its checkout is the only place that surely means this one. */
   async function numberInCheckout(state: State, orderId: string, signal: AbortSignal): Promise<string | undefined> {
     try {
       const { order } = await readCheckout(state, signal);
-      return (order?.id === orderId && plain(order.label ?? "", 60)) || undefined;
+      return order?.id === orderId ? numberIn(order.label, [state.title]) : undefined;
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof ShopError || error instanceof z.ZodError) return undefined;
@@ -375,12 +377,12 @@ export function createShopRoute({ client, account, country, trust, clock = Date.
         if (status === "completed" && order != null) {
           // The owner may have picked faster delivery on the store's page, so the approved total is only the fallback.
           const { total, currency } = amountPaid(checkout) ?? state;
-          const label = plain(order.label ?? "", 60);
+          const label = numberIn(order.label, [state.title]);
           return {
             kind: "order",
             order: {
               id: plain(order.id, 120),
-              ...(label === "" ? {} : { label }),
+              ...(label === undefined ? {} : { label }),
               permalinkUrl: webUrl(order.permalink_url) ?? ctx.merchant.origin,
               status: "placed",
               total,

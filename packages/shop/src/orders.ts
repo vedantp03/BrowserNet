@@ -1,4 +1,4 @@
-import type { Order, OrderCandidate, Shipment } from "@browsernet/contracts";
+import { isOrderNumber, type Order, type OrderCandidate, type Shipment } from "@browsernet/contracts";
 import { z } from "zod";
 import { readable } from "./readable.ts";
 import { siteHost } from "./store-domain.ts";
@@ -67,6 +67,12 @@ export const isFromStore = (record: OrderRecord, store: Pick<Bought, "hosts" | "
 function sameItem(ordered: string, wanted: string): boolean {
   const [a, b] = [ordered.trim().toLowerCase(), wanted.trim().toLowerCase()];
   return a !== "" && b !== "" && (a.startsWith(b) || b.startsWith(a));
+}
+
+/** The order's number, or undefined when the label is missing or only names what was bought. */
+export function numberIn(label: string | null | undefined, titles: string[]): string | undefined {
+  const text = plain(label ?? "", 60);
+  return isOrderNumber(text) && !titles.some((title) => sameItem(title, text)) ? text : undefined;
 }
 
 /**
@@ -168,12 +174,12 @@ export function toOrder(record: OrderRecord, fallback: { id?: string; permalinkU
   // Not "partially_canceled", after which the rest of the order is still on its way.
   const cancelled = /^cancell?ed$/i.test(record.status ?? "") || (cancellation !== undefined && nothingLeft);
   const reason = plain(cancellation?.description ?? "", 300);
-  const label = plain(record.label ?? "", 60);
+  const label = numberIn(record.label, record.line_items.flatMap(({ item }) => item?.title ?? []));
   const shipment = readShipment(record);
   const arrival = readArrival(record);
   return {
     id: fallback.id ?? record.id,
-    ...(label === "" ? {} : { label }),
+    ...(label === undefined ? {} : { label }),
     permalinkUrl: webUrl(record.permalink_url) ?? fallback.permalinkUrl,
     status: cancelled ? "cancelled" : "placed",
     total,

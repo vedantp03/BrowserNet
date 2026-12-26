@@ -460,6 +460,14 @@ describe("telling the owner's orders apart", () => {
     expect((await auditOf(service, second)).events.find(({ type }) => type === "policy.order_claimed_twice")?.data).toMatchObject({ purchaseId: first });
   });
 
+  it("replaces a name that was taken for a number, and never a number", async () => {
+    const { settle, ids: [id] } = await several(1);
+    const called = (label: string) => settle(id, { kind: "order", order: storeOrder({ id: "gid://shopify/Order/1", label }) });
+    expect((await called("16 oz. Stoneware Mug")).order?.label).toBe("16 oz. Stoneware Mug");
+    expect((await called("#1052")).order?.label).toBe("#1052");
+    expect((await called("#9999")).order?.label).toBe("#1052");
+  });
+
   it("does not take a guess that could just as well be about an equal purchase", async () => {
     const { settle, ids: [first, second] } = await several(2);
     const unnumbered = (id: string) => storeOrder({ id: `gid://shopify/Order/${id}`, label: undefined, permalinkUrl: `https://${STORE}/orders/${id}` });

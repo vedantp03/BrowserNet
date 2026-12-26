@@ -747,6 +747,20 @@ describe("handing the checkout to the owner", () => {
       expect(await look()).toMatchObject({ kind: "order", isGuess: false, order: { id: unnamed.id, label: "#2042", status: "placed", shipment: { status: "shipped" } } });
     });
 
+    it("does not take what Shop calls an order for its number, and gets rid of one that it took before", async () => {
+      const { label: _, ...unnamed } = known;
+      const called = async (label: string, order: Order = unnamed) => (await follow({ label, line_items: [{ item: { title: "Merino Wool Socks 16 oz." }, quantity: { original: 1, total: 1 } }], id: known.id }, order))?.label;
+      for (const name of ["Merino Wool Socks 16 oz.", "Merino Wool Socks", "16 oz. Stoneware Mug", "2 items", "Order from Merinos", "Merinos"]) expect(await called(name), name).toBeUndefined();
+      for (const number of ["#2042", "2042", "#57338-US", "MW2042", "Order #2042", "X7K2P9QRT", "# 2042"]) expect(await called(number), number).toBe(number);
+      // An item can be named like a number.
+      const one = (label: string) => follow({ id: known.id, label, line_items: [{ item: { title: "WD-40" }, quantity: { original: 1, total: 1 } }] }, unnamed);
+      expect((await one("WD-40"))?.label).toBeUndefined();
+      expect((await one("#40"))?.label).toBe("#40");
+      const { adapter, ctx, state } = await prepared();
+      shop.change = (checkout) => ({ ...checkout, status: "completed", order: { id: known.id, label: "#2042" } });
+      expect(await adapter.inspect({ ...ctx, order: { ...known, label: "Merino Wool Socks" } }, state)).toMatchObject({ kind: "order", order: { label: "#2042" } });
+    });
+
     it("finds an order that never gets a number by what was bought, late and only when nothing else fits", async () => {
       const { label: _, ...unnamed } = known;
       const { adapter, ctx, state } = await prepared();

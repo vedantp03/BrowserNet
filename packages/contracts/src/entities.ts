@@ -302,8 +302,15 @@ export type Purchase = z.infer<typeof PurchaseSchema>;
 /** Whether an order of this purchase is one that no store knows about. */
 export const isPlayMoney = ({ cautions }: Pick<Purchase, "cautions">): boolean => cautions.some(({ code }) => code === "PLAY_MONEY");
 
+/** Shop calls an order by the item's name when it does not know the number, and by the same field. */
+export const isOrderNumber = (label: string): boolean => /^(?:order\s*)?#?\s?[\p{L}\d._/-]{1,30}$/iu.test(label) && /\d/.test(label);
+
 /** The number that the store's customers know the order by, or null while there is none. Shop's own IDs say nothing to a person. */
-export const orderNumberOf = ({ order, quote }: Pick<Purchase, "order" | "quote">): string | null => order?.label ?? (quote?.route === "shop" ? null : (order?.id ?? null));
+export function orderNumberOf({ order, quote }: Pick<Purchase, "order" | "quote">): string | null {
+  if (order === null) return null;
+  if (quote?.route !== "shop") return order.label ?? order.id;
+  return order.label !== undefined && isOrderNumber(order.label) ? order.label : null;
+}
 
 export const ReceiptSchema = z.object({
   purchaseId: z.string(),

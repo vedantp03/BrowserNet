@@ -72,6 +72,7 @@ function quotedSentence(text: string, maxLength: number): string {
 /** Nothing at all when there are no words, or none that may be shown. */
 const sentenceFrom = (before: string, theirs: string | undefined): string => (theirs === undefined || theirWords(theirs, 200) === "" ? "" : `${before} ${quotedSentence(theirs, 200)}`);
 
+export const NUMBER_KEY = "number:";
 /** The latest estimate that the owner was told, which news about an order is compared with. */
 export const ESTIMATE_KEY = "arrival:";
 
@@ -401,9 +402,9 @@ export function newsOf(purchase: Purchase, canFollow = true): News[] {
       const other = approval !== null && (approval.total !== order.total || approval.currency !== order.currency) ? ` That is not the ${formatMoney(approval.total, approval.currency)} you said yes to.` : "";
       // They may have picked another delivery on the store's page since then.
       const delivery = sentenceFrom(" When it gave the price, the store said about delivery:", purchase.review?.delivery?.detail);
-      news.push({ key: "ordered", text: `Ordered: ${item} from ${store} for ${total}${number === null ? "" : `, order ${number}`}.${other}${delivery} ${canFollow ? `I will text you ${number === null ? "its number, and " : ""}if anything changes.` : "I am not connected to Shop, so I cannot see if anything changes. Text LINK to connect me again."}` });
+      news.push({ key: "ordered", text: `Ordered: ${item} from ${store} for ${total}${number === null ? "" : `, order ${number}`}.${other}${delivery} ${canFollow ? `${number === null ? "I do not have its number yet. " : ""}I will text you if anything changes.` : "I am not connected to Shop, so I cannot see if anything changes. Text LINK to connect me again."}` });
     }
-    if (number !== null) news.push({ key: "number", text: `The order number for ${item} from ${store} is ${number}.` });
+    if (number !== null) news.push({ key: `${NUMBER_KEY}${number}`, text: `The order number for ${item} from ${store} is ${number}.` });
     if (order.shipment !== undefined && state === "confirmed") {
       const { status, carrier, trackingUrl } = order.shipment;
       const what = { shipped: "is on its way", delayed: "is delayed", out_for_delivery: "is out for delivery", delivered: "was delivered", problem: "has a delivery problem" }[status];

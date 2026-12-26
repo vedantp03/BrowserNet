@@ -1,4 +1,4 @@
-import { formatMoney, type Purchase } from "@browsernet/contracts";
+import { formatMoney, isOrderNumber, type Purchase } from "@browsernet/contracts";
 import { callOffPurchase, checkPurchase, claimPurchaseOrder } from "../app/purchases/[id]/actions.ts";
 import { HANDOFF_COPY } from "../lib/copy.ts";
 import { CALL_OFF_QUESTION } from "../lib/purchases.ts";
@@ -24,9 +24,9 @@ export async function OrderChoice({ purchase }: { purchase: Purchase }) {
       </p>
       <Sheet tone="asks">
         {candidates.map(({ order, placedAt, items, exact }) => {
-          const name = plainText(order.label ?? order.id, 60);
+          const number = order.label !== undefined && isOrderNumber(order.label) ? ` ${plainText(order.label, 60)}` : "";
           return (
-            <Row key={order.id} label={`Order ${name}`}>
+            <Row key={order.id} label={`Order${number}`}>
               <p className="lead">{formatMoney(order.total, order.currency)}</p>
               <p>
                 <bdi>{plainText(items, 300)}</bdi>
@@ -36,7 +36,7 @@ export async function OrderChoice({ purchase }: { purchase: Purchase }) {
                 {!exact && " It is not exactly what you approved, so look at it closely."}
               </p>
               <div className="actions">
-                <ActionButton action={claimPurchaseOrder} busy="Saving" primary fields={{ purchaseId: id, orderId: order.id }} label={`Order ${name} is this purchase`}>
+                <ActionButton action={claimPurchaseOrder} busy="Saving" primary fields={{ purchaseId: id, orderId: order.id }} label={number === "" ? `The order from ${dayTime(placedAt)} is this purchase` : `Order${number} is this purchase`}>
                   This is it
                 </ActionButton>
                 <ExternalLink url={order.permalinkUrl} button="plain">

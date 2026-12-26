@@ -3,7 +3,7 @@ import { type Actor, CatalogError, formatMoney, isPlayMoney, type PhoneStatus, t
 import { HelperError, type TextHelper } from "./helper.ts";
 import { isAboutItem, isAboutTrust, isImpatient, isClearlySearch, isPlainTrait, isQuestion, isRejection, isSlipOfNo, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
 import { type Candidate, type Heard, NEW_STATE, type SearchState, type State, StateSchema } from "./state.ts";
-import { accountContext, agentAwakeText, type AgentAnswers, agentConnectedText, agentLostText, agentNamed, agentsReason, blindText, connectedText, doneText, droppedText, earlierContext, ESTIMATE_KEY, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, ownSearchContext, pageLinkText, pickedText, nextContext, pricingContext, questionForAgent, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, trustText, wakingText, waitingText, welcomeText, withdrawnText } from "./wording.ts";
+import { accountContext, agentAwakeText, type AgentAnswers, agentConnectedText, agentLostText, agentNamed, agentsReason, blindText, connectedText, doneText, droppedText, earlierContext, ESTIMATE_KEY, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, NUMBER_KEY, otherHoldContext, ownSearchContext, pageLinkText, pickedText, nextContext, pricingContext, questionForAgent, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, trustText, wakingText, waitingText, welcomeText, withdrawnText } from "./wording.ts";
 
 export interface TextShopperOptions {
   service: PurchaseService;
@@ -1180,7 +1180,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     // A cancellation already names the refund that came with it, both it and the receipt name the order's number, and
     // word that something was sent names the estimate. An estimate such as "in 2 days" is another one every day.
     const has = (wanted: string): boolean => fresh.some(({ key }) => key === wanted);
-    const isCovered = (key: string): boolean => (key.startsWith("refunded:") && has("cancelled")) || (key === "number" && (has("ordered") || has("cancelled"))) || (key.startsWith(ESTIMATE_KEY) && (estimates >= MAX_ESTIMATES || has("shipment:shipped") || has("shipment:delayed")));
+    const isCovered = (key: string): boolean => (key.startsWith("refunded:") && has("cancelled")) || (key.startsWith(NUMBER_KEY) && (has("ordered") || has("cancelled"))) || (key.startsWith(ESTIMATE_KEY) && (estimates >= MAX_ESTIMATES || has("shipment:shipped") || has("shipment:delayed")));
     for (const { key, text } of fresh) {
       if (key.startsWith(ESTIMATE_KEY)) {
         // Only the latest one is kept, so that going back to an earlier day is news as well.

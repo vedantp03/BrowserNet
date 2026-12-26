@@ -169,7 +169,7 @@ export async function OrderSheet({ purchase, receipt }: { purchase: Purchase; re
         </Row>
       )}
       <Row label="Order">
-        <p className="lead">{number === null ? "The store has not given it a number yet." : <bdi>{plainText(number, 120)}</bdi>}</p>
+        <p className="lead">{number === null ? "BrowserNet does not have its number yet." : <bdi>{plainText(number, 120)}</bdi>}</p>
         {isPlay ? <p className="note">BrowserNet made this number up. The store does not know it.</p> : <ExternalLink url={order.permalinkUrl}>Open the order page</ExternalLink>}
         {!isPlay && purchase.orderCheckedAt && <p className="note">BrowserNet last checked it with the merchant on {dayTime(purchase.orderCheckedAt)}.</p>}
       </Row>

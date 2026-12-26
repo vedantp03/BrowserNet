@@ -7,6 +7,7 @@ import {
   type Caution,
   type Line,
   MinorUnitsSchema,
+  isOrderNumber,
   type Order,
   orderNumberOf,
   OrderSchema,
@@ -218,7 +219,7 @@ export function receiptView(receipt: Receipt): ReceiptView {
       store: cleanText(receipt.merchantName),
       items: items(receipt.lines),
       // A receipt does not say where the order came from, but an ID that is an address is no number anywhere.
-      ...orderTexts(receipt.order, receipt.order.label ?? (receipt.order.id.includes("://") ? null : receipt.order.id)),
+      ...orderTexts(receipt.order, [receipt.order.label ?? "", receipt.order.id].find(isOrderNumber) ?? null),
     },
   };
 }

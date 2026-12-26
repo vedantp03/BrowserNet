@@ -335,6 +335,7 @@ The registration's secret comes from `.env` or the environment, goes only to Sho
   A checkout without an order is looked up in the owner's order history, at most every 10 minutes after the first few times, because Shop asks not to poll it.
   A store can take a moment to number an order, so an order without a number is looked up at its checkout until it has one.
   The checkout is the only place that surely means this order.
+  Shop's order history uses `label` for the number, and for the item's name when it knows none, so a label only counts when it looks like a number and is not the item's name.
   When it still has no number an hour later, the order is looked for in the history by store, item, total and time, and taken only when exactly one fits and no other purchase could claim it.
   From then on, news comes from the order history: each entry in `fulfillment.events` is the latest state of one parcel, and each `fulfillment.expectations[].description` is an estimate of when something arrives.
   Of several parcels, the latest news counts, and the order is delivered only when nothing else is on its way.

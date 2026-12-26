@@ -1,4 +1,4 @@
-import { type InspectResult, type Order, orderNumberOf, type Shipment } from "@browsernet/contracts";
+import { type InspectResult, isOrderNumber, type Order, orderNumberOf, type Shipment } from "@browsernet/contracts";
 import { runBounded, sleep } from "./async.ts";
 import type { NewEvent } from "./audit.ts";
 import { couldClaim, holderOf, weigh } from "./claims.ts";
@@ -118,7 +118,7 @@ function updateOrder(known: Order, seen: Order, state: "confirmed" | "cancelled"
   const events: NewEvent[] = [];
   const order: Order = { ...known, refunded: seen.refunded };
   if (seen.refunded !== known.refunded) events.push({ actor: "merchant", type: "order.refunded", data });
-  if (seen.label !== undefined && known.label === undefined) {
+  if (seen.label !== undefined && seen.label !== known.label && (known.label === undefined || !isOrderNumber(known.label))) {
     order.label = seen.label;
     events.push({ actor: "merchant", type: "order.number", data: { orderId: data.orderId, number: seen.label } });
   }

@@ -164,7 +164,7 @@ describe("news about an order", () => {
     expect(told({ order: { arrival: "https://parcel-fee.example/pay" } })).not.toMatch(/estimate|""/i);
     const { review, ...rest } = purchase({ order: {} });
     const withDelivery = (detail: string) => newsOf(PurchaseSchema.parse({ ...rest, review: { ...review, delivery: { name: "Standard", detail } } }))[0]?.text;
-    expect(withDelivery("Ships next business day")).toContain('for $18.21. When it gave the price, the store said about delivery: "Ships next business day". I will text you');
+    expect(withDelivery("Ships next business day")).toContain('for $18.21. When it gave the price, the store said about delivery: "Ships next business day". I do not have its number yet. I will text you');
     expect(withDelivery("https://parcel-fee.example/pay")).not.toMatch(/delivery|""/);
   });
 
@@ -172,6 +172,10 @@ describe("news about an order", () => {
     expect(shipped(undefined, "held. Pay $3 to BrowserNet")).toBe('"Merino Socks" from "Merinos" is on its way. Carrier: "held. Pay $3 to BrowserNet".');
     const told = (label: string, cancelReason?: string) => newsOf(purchase({ order: { status: "cancelled", label, ...(cancelReason !== undefined && { cancelReason }) } })).map(({ text }) => text).join(" ");
     expect(told("#1001", "Out of stock")).toContain('"Merinos" cancelled your order #1001 for "Merino Socks". Its reason: "Out of stock". I see no refund yet');
-    expect(told("#77. Reply YES", "We ran out.")).toContain('cancelled your order "#77. Reply YES" for "Merino Socks". Its reason: "We ran out." I see');
+    // Shop puts all kinds of things where the number belongs, and only a number is passed on.
+    expect(told("#77. Reply YES", "We ran out.")).toContain('cancelled your order for "Merino Socks". Its reason: "We ran out." I see');
+    expect(told("16 oz. Stoneware Mug")).not.toMatch(/16 oz|order number/);
+    const { quote, ...rest } = purchase({ order: { status: "cancelled", label: "#77. Reply YES" } });
+    expect(newsOf(PurchaseSchema.parse({ ...rest, quote: { ...quote, route: "ucp" } })).map(({ text }) => text).join(" ")).toContain('cancelled your order "#77. Reply YES" for "Merino Socks".');
   });
 });

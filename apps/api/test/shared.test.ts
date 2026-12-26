@@ -75,7 +75,7 @@ describe("a real purchase that happens only by text", () => {
     };
     completed();
     await look();
-    await hears(/^Ordered: "Merino Wool Socks[^\n]* for \$18\.21\. [^\n]*I will text you its number, and if anything changes\./);
+    await hears(/^Ordered: "Merino Wool Socks[^\n]* for \$18\.21\. [^\n]*I do not have its number yet\. I will text you if anything changes\./);
     completed("#1052");
     await look();
     await hears(/^The order number for "Merino Wool Socks[^\n]* is #1052\.$/);
@@ -102,6 +102,40 @@ describe("a real purchase that happens only by text", () => {
     // Paid by the owner at the store, and by nobody else.
     expect(world.shop.received.some(({ tool }) => tool === "complete_checkout")).toBe(false);
     expect(world.reports).toEqual([]);
+  });
+
+  it("does not take the item's name for the order's number, which is what Shop shows when it knows none", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const world = await openWorld({ playMoney: false, publicUrl: "https://browsernet.example" });
+    const ann = await world.signUp(ANN);
+    const heard = (): string[] => world.photon.textsTo(ANN);
+    const hears = (wanted: RegExp) => until(() => expect(heard().filter((text) => wanted.test(text))).toHaveLength(1));
+    await world.connectShop(ann);
+    world.photon.receive("wool socks under $30", { from: ANN });
+    await hears(/Buy it\? /);
+    world.photon.receive("YES", { from: ANN });
+    await hears(/^Pay \$18\.21/);
+    const { id } = z.array(PurchaseSchema).length(1).parse((await world.call(ann, "GET", "/v1/purchases")).body)[0] ?? { id: "" };
+    const look = async (minutes: number): Promise<void> => {
+      vi.setSystemTime(Date.now() + minutes * 60_000);
+      await world.call(ann, "POST", `/v1/purchases/${id}/check`);
+    };
+    const completed = (label?: string): void => {
+      world.shop.change = (checkout) => ({ ...checkout, status: "completed", order: { id: "gid://shopify/Order/1052", label, permalink_url: `https://${STORE}/orders/1052` } });
+    };
+    completed();
+    await look(1);
+    await hears(/^Ordered: /);
+    world.shop.orders = [{ id: "shop-1", label: "Merino Wool Socks", placed_at: new Date().toISOString(), seller: { name: "Merinos", domain: STORE }, status: "confirmed", currency: "USD", totals: [{ type: "total", amount: 1_821 }], line_items: [{ item: { title: "Merino Wool Socks" }, quantity: { original: 1, total: 1, fulfilled: 0 } }], fulfillment: { events: [], expectations: [{ description: "Expected by Jan 5" }] } }];
+    await look(70);
+    await hears(/^Delivery estimate for [^\n]*: "Expected by Jan 5"\.$/);
+    expect(heard().filter((text) => /order number/i.test(text))).toEqual([]);
+    expect((await get(world, ann, id)).order).not.toHaveProperty("label");
+    // The number still comes when the checkout has it later.
+    completed("#1052");
+    await look(70);
+    await hears(/^The order number for "Merino Wool Socks[^\n]* is #1052\.$/);
   });
 });
 
