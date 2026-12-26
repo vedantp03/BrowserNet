@@ -131,11 +131,41 @@ describe("news about an order", () => {
   const shipped = (trackingUrl?: string, carrier = "UPS") => newsOf(purchase({ order: { shipment: { status: "shipped", carrier, ...(trackingUrl !== undefined && { trackingUrl }) } } })).find(({ key }) => key === "shipment:shipped")?.text;
 
   it.each(["https://www.ups.com/track?num=1Z", "https://tools.usps.com/go/1", "https://merino.example/track/1", "https://merino.myshopify.com/orders/1"])("has the link for tracking when it leads to a known carrier or to the store: %s", (url) => {
-    expect(shipped(url)).toBe(`"Merino Socks" from "Merinos" is on its way. Carrier: "UPS".\nTrack it here:\n${url}`);
+    expect(shipped(url)).toBe(`"Merino Socks" from "Merinos" is on its way. Carrier: "UPS".\nTrack it here. The page may say when it arrives:\n${url}`);
   });
 
   it.each(["https://ups.com.parcel-fee.example/pay", "https://notups.com/1", "https://usps-fee.example/1", "http://[::1]/"])("sends the owner to their own page for any other link: %s", (url) => {
     expect(shipped(url)).toBe('"Merino Socks" from "Merinos" is on its way. Carrier: "UPS". The store gave a link for tracking it. You find that on your BrowserNet page.');
+  });
+
+  it("does not make up a number for an order that the store has not numbered yet", () => {
+    for (const status of ["placed", "cancelled"] as const) {
+      const told = newsOf(purchase({ order: { status, id: "gid://shopify/Order/5551234567890", label: undefined, refunded: 100 } })).map(({ text }) => text);
+      expect(told[0]).toMatch(/^Ordered: "[^"]+" from "[^"]+" for \$[\d.]+\. /);
+      expect(told.join("\n")).toContain("refunded $1.00 of your order for ");
+      expect(told.join("\n")).not.toMatch(/""|gid|order {2}|, order|undefined/);
+    }
+  });
+
+  it("takes the ID for the number at stores outside Shop, where a number is only named when it is another one", () => {
+    const { quote, ...rest } = purchase({ order: { id: "SO-20402", label: undefined } });
+    const elsewhere = PurchaseSchema.parse({ ...rest, quote: { ...quote, route: "ucp" } });
+    expect(newsOf(elsewhere)[0]?.text).toMatch(/, order SO-20402\. I will text you if anything changes\./);
+    expect(newsOf(purchase({ order: { id: "SO-20402", label: undefined } }))[0]?.text).not.toContain("SO-20402");
+  });
+
+  it("tells what the store and Shop say about when it arrives, and never more", () => {
+    const told = (changes: Parameters<typeof purchase>[0]) => newsOf(purchase(changes)).map(({ key, text }) => `${key}|${text}`).join("\n");
+    expect(told({ order: { arrival: "Arrives Jan 5" } })).toContain('Delivery estimate for "Merino Socks" from "Merinos": "Arrives Jan 5".');
+    expect(told({ order: { arrival: "Arrives Jan 5", shipment: { status: "delayed" } } })).toContain('is delayed. Delivery estimate: "Arrives Jan 5".');
+    for (const status of ["out_for_delivery", "delivered", "problem"] as const) expect(told({ order: { arrival: "Arrives Jan 5", shipment: { status } } }), status).not.toMatch(/estimate|Jan 5|arrive/);
+    expect(told({ order: {} })).not.toMatch(/estimate|arrive/i);
+    // A link is never passed on, and nothing else is left of these.
+    expect(told({ order: { arrival: "https://parcel-fee.example/pay" } })).not.toMatch(/estimate|""/i);
+    const { review, ...rest } = purchase({ order: {} });
+    const withDelivery = (detail: string) => newsOf(PurchaseSchema.parse({ ...rest, review: { ...review, delivery: { name: "Standard", detail } } }))[0]?.text;
+    expect(withDelivery("Ships next business day")).toContain('for $18.21. When it gave the price, the store said about delivery: "Ships next business day". I will text you');
+    expect(withDelivery("https://parcel-fee.example/pay")).not.toMatch(/delivery|""/);
   });
 
   it("keeps the store's number, reason and carrier apart from its own words", () => {

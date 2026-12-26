@@ -48,7 +48,7 @@ export function readShipment({ fulfillment, line_items }: OrderResponse): Shipme
   const latest = [...parcels.values()];
   const withStatus = (status: Shipment["status"]) => latest.findLast(({ type }) => SHIPMENT_STATUS.get(type) === status);
   const unsent = line_items.some(({ status }) => status === "processing" || status === "partial");
-  const shown = withStatus("problem") ?? withStatus("shipped") ?? withStatus("delivered");
+  const shown = withStatus("problem") ?? withStatus("delayed") ?? withStatus("out_for_delivery") ?? withStatus("shipped") ?? withStatus("delivered");
   if (shown === undefined) return undefined;
   const status = SHIPMENT_STATUS.get(shown.type) ?? "shipped";
   return {

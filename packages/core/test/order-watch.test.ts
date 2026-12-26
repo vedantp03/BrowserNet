@@ -126,6 +126,22 @@ describe("looking at an order", () => {
     expect((await auditOf(service, id)).types.filter((type) => type.startsWith("order."))).toEqual(["order.shipped", "order.delivered"]);
   });
 
+  it("records each new delivery estimate once", async () => {
+    const { service, route } = await harness();
+    const { id } = await buy(service);
+    const order = async () => (await service.getPurchase(owner, id)).order;
+    for (const arrival of ["Arrives in 5-8 business days", "Tue,\u0000 Jan 5"]) {
+      route.script = showing({ arrival });
+      await eventually(async () => (await order())?.arrival === arrival.replace("\u0000", ""), `${arrival} shows`);
+    }
+    // One that nobody gives any more would be a day that nobody stands by.
+    route.script = showing({});
+    await eventually(async () => (await order())?.arrival === undefined, "it is over");
+    const looks = route.inspects.length;
+    await eventually(() => route.inspects.length > looks + 2, "it looks again");
+    expect((await auditOf(service, id)).types.filter((type) => type.startsWith("order."))).toEqual(["order.arrival_estimate", "order.arrival_estimate", "order.arrival_estimate_over"]);
+  });
+
   it("keeps a tracking number that is as long as a card number", async () => {
     const { service, route } = await harness();
     const { id } = await buy(service);

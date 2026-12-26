@@ -1,7 +1,7 @@
-import type { InspectResult, Order, Shipment } from "@browsernet/contracts";
+import { type InspectResult, type Order, orderNumberOf, type Shipment } from "@browsernet/contracts";
 import { runBounded, sleep } from "./async.ts";
 import type { NewEvent } from "./audit.ts";
-import { holderOf, weigh } from "./claims.ts";
+import { couldClaim, holderOf, weigh } from "./claims.ts";
 import { createNotes, isIn, type Advanced, type Kernel } from "./kernel.ts";
 import { cleanCandidates, cleanFailure, cleanHandoff, cleanOrder, failed, handedOff, ordered } from "./outcomes.ts";
 import type { Change, PurchaseRow } from "./store.ts";
@@ -44,7 +44,7 @@ async function inspect(kernel: Kernel, row: PurchaseRow, timeoutMs: number): Pro
   switch (result.kind) {
     case "order": {
       const order = cleanOrder(result.order, purchase, merchant);
-      return order === null ? { kind: "error", detail: "the reported order could not be read" } : { kind: "order", order };
+      return order === null ? { kind: "error", detail: "the reported order could not be read" } : { kind: "order", order, isGuess: result.isGuess === true };
     }
     case "handoff":
       return { kind: "handoff", handoff: cleanHandoff(result.handoff, purchase) };
@@ -129,6 +129,12 @@ function updateOrder(known: Order, seen: Order, state: "confirmed" | "cancelled"
     const tracking = trackingNumber === undefined ? undefined : maskCardNumbers(trackingNumber);
     events.push({ actor: "merchant", type: `order.${status === "problem" ? "delivery_problem" : status}`, data: { orderId: data.orderId, carrier, tracking } });
   }
+  // Unlike a parcel, an estimate that nobody gives any more is over.
+  if (seen.arrival !== known.arrival) {
+    if (seen.arrival === undefined) delete order.arrival;
+    else order.arrival = seen.arrival;
+    events.push({ actor: "merchant", type: seen.arrival === undefined ? "order.arrival_estimate_over" : "order.arrival_estimate", data: { orderId: data.orderId, estimate: seen.arrival } });
+  }
   if (state === "confirmed" && seen.status === "cancelled") {
     order.status = "cancelled";
     if (seen.cancelReason !== undefined) order.cancelReason = seen.cancelReason;
@@ -147,6 +153,7 @@ function ownerPaidChange(kernel: Kernel, current: PurchaseRow, seen: Seen, other
   if (order !== null) {
     // An order without a number was found again by comparing, which can end at somebody else's.
     if (seen.kind === "order" && order.label === undefined && holderOf({ ...seen.order, id: order.id }, others) !== undefined) return null;
+    if (seen.kind === "order" && seen.isGuess === true && others.some(({ purchase }) => couldClaim(purchase, seen.order))) return null;
     return lateChange(current, seen);
   }
   if (state !== "handed_off" && state !== "abandoned") return null;
@@ -220,7 +227,8 @@ async function follow(kernel: Kernel, first: PurchaseRow): Promise<void> {
     const now = kernel.clock().getTime();
     const age = now - Date.parse(row.purchase.settledAt ?? row.purchase.updatedAt);
     if (age >= (isIn(row, "abandoned") ? Math.min(ABANDONED_WATCH_MS, orderWatchForMs) : orderWatchForMs) && !isIn(row, "handed_off")) return;
-    const least = Math.max(orderWatchIntervalMs, row.purchase.order === null ? checkoutMs : orderMs);
+    // An order without a number is still looked up at its checkout.
+    const least = Math.max(orderWatchIntervalMs, orderNumberOf(row.purchase) === null ? checkoutMs : orderMs);
     const interval = Math.max(least, Math.min(age * WATCH_AGE_SHARE, orderWatchMaxIntervalMs));
     const due = early === "handed_off" ? Math.min(reconcileInitialMs, interval) : lastLook + (early === "asked" ? Math.min(interval, row.purchase.order === null ? ASKED_LOOK_MS : ASKED_ORDER_LOOK_MS) : interval) - now;
     const sooner = new AbortController();

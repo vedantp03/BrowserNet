@@ -244,6 +244,7 @@ export function makeFixtures(now = Date.now()): Fixtures {
   add("pur_mismatch", "confirmed", { sku: "BN-OK", title: "Walnut spoon", price: 2000, reason: "Matches the set you have.", ageMs: 70 * MINUTE }, { order: order("SO-20377", 2860) });
   add("pur_shipped", "confirmed", { sku: "BN-IFRAME", title: "Enamel camp mug", price: 2400, reason: "A mug for the cabin.", ageMs: 60 * MINUTE }, {
     order: order("SO-20402", 3092, {
+      arrival: "Arrives Tue, Jan 5",
       shipment: { status: "shipped", carrier: "Sandbox Post", trackingNumber: "TRKQXWMABCDE", trackingUrl: `${SHOP}/orders/SO-20402` },
     }),
   });

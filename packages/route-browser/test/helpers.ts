@@ -31,6 +31,7 @@ export function contextFor(merchant: Merchant, sku: string, options: { quantity?
     request: { merchantId: merchant.id, sku, quantity: options.quantity ?? 1, maxTotal: 1_000_000, reason: "test" },
     buyer: BUYER,
     order: options.order ?? null,
+    orderedAt: null,
     payableSince: null,
     signal: options.signal ?? new AbortController().signal,
     note: (type, data) => void notes.push(data ? { type, data } : { type }),

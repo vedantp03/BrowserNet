@@ -54,6 +54,7 @@ function context(changes: Partial<RouteContext> = {}): RouteContext & { notes: u
     request: { merchantId: STORE, sku: VARIANT, quantity: 1, maxTotal: 5_000, reason: "Cold feet" },
     buyer: { email: "test@example.com", firstName: "Test", lastName: "Owner", address: { line1: "1 Test St", city: "Test", region: "CA", postalCode: "94107", country: "US" } },
     order: null,
+    orderedAt: null,
     payableSince: new Date(now).toISOString(),
     signal,
     note: (type, data) => void notes.push({ type, data }),
@@ -702,10 +703,13 @@ describe("handing the checkout to the owner", () => {
 
   describe("following an order", () => {
     const known: Order = { id: "gid://shopify/Order/1", label: "#2042", permalinkUrl: `https://${STORE}/orders/1`, status: "placed", total: 1_821, currency: "USD", refunded: 0 };
+    const HOUR_MS = 60 * 60_000;
     async function follow(changes: object, order: Order = known): Promise<Order | null> {
       const { adapter, ctx, state } = await prepared();
       shop.orders = [record(changes)];
-      const seen = await adapter.inspect({ ...ctx, order }, state);
+      const orderedAt = new Date(now + 60_000).toISOString();
+      now += 2 * HOUR_MS;
+      const seen = await adapter.inspect({ ...ctx, order, orderedAt }, state);
       return seen.kind === "order" ? seen.order : null;
     }
     const event = (type: string, status: string, tracking = "1Z") => ({ type, status, occurred_at: new Date(now).toISOString(), carrier: "Post", tracking_number: tracking, tracking_url: "https://carrier.example/1Z" });
@@ -720,6 +724,59 @@ describe("handing the checkout to the owner", () => {
       expect(await follow({ status: "canceled", totals: [{ type: "total", amount: 5 }] }, unnamed)).toBeNull();
     });
 
+    it("asks the checkout for a number that was not there yet, because only that surely means this order", async () => {
+      const { label: _, ...unnamed } = known;
+      const { adapter, ctx, state } = await prepared();
+      const completed = (order: object) => (shop.change = (checkout) => ({ ...checkout, status: "completed", order }));
+      const look = () => adapter.inspect({ ...ctx, order: unnamed }, state);
+      completed({ id: unnamed.id, permalink_url: null });
+      expect(await look()).toMatchObject({ kind: "none", conclusive: false });
+      // Another look right away asks the store again, and leaves Shop's order history alone.
+      completed({ id: "gid://shopify/Order/2", label: "#7777" });
+      expect(await look()).toMatchObject({ kind: "none", conclusive: false });
+      expect(shop.calls("search_orders")).toHaveLength(1);
+      completed({ id: unnamed.id, label: "#2042" });
+      expect(await look()).toEqual({ kind: "order", order: { ...unnamed, label: "#2042" } });
+      shop.override = ({ tool }) => (tool === "search_orders" ? { status: 502 } : undefined);
+      now += 60_000;
+      expect(await look()).toEqual({ kind: "order", order: { ...unnamed, label: "#2042" } });
+      // With the number, the right one of two equal orders is found, and nothing is guessed.
+      shop.override = () => undefined;
+      now += 60_000;
+      shop.orders = [record({ id: "a", label: "#2041", status: "canceled" }), record({ id: "b", fulfillment: { events: [event("in_transit", "IN_TRANSIT")] } })];
+      expect(await look()).toMatchObject({ kind: "order", isGuess: false, order: { id: unnamed.id, label: "#2042", status: "placed", shipment: { status: "shipped" } } });
+    });
+
+    it("finds an order that never gets a number by what was bought, late and only when nothing else fits", async () => {
+      const { label: _, ...unnamed } = known;
+      const { adapter, ctx, state } = await prepared();
+      const placed = (after: number, changes: object = {}) => record({ placed_at: new Date(Date.parse(orderedAt) + after).toISOString(), ...changes });
+      const orderedAt = new Date(now + 5 * 60_000).toISOString();
+      const look = () => adapter.inspect({ ...ctx, order: unnamed, orderedAt }, state);
+      const nothing = { kind: "none", conclusive: false };
+      shop.orders = [placed(-10_000)];
+      now += 10 * 60_000;
+      expect(await look(), "too early").toMatchObject(nothing);
+      now += HOUR_MS;
+      expect(await look()).toMatchObject({ kind: "order", isGuess: true, order: { id: unnamed.id, label: "#2042" } });
+      now += HOUR_MS;
+      shop.orders = [placed(-10_000), placed(-20_000, { id: "b", label: "#2043" })];
+      expect(await look(), "two that fit").toMatchObject(nothing);
+      now += HOUR_MS;
+      shop.orders = [placed(10 * 60_000, { fulfillment: { events: [event("delivered", "DELIVERED")] } })];
+      expect(await look(), "bought by hand after that").toMatchObject(nothing);
+    });
+
+    it("passes on when Shop expects it, in Shop's words or as a day", async () => {
+      const estimate = async (...descriptions: unknown[]) => (await follow({ fulfillment: { events: [], expectations: descriptions.map((description) => ({ id: "e", method_type: "shipping", description })) } }))?.arrival;
+      expect(await estimate("Arrives in 5-8 business days")).toBe("Arrives in 5-8 business days");
+      expect(await estimate("2027-01-05")).toBe("Tue, Jan 5");
+      expect(await estimate("2027-01-08", "2027-01-05", "2027-01-05")).toBe("Tue, Jan 5; Fri, Jan 8");
+      // Which day this is depends on where the owner lives, and the other two are no days.
+      for (const text of ["2027-01-06T04:59:59Z", "2027-02-30", "2027-19-99"]) expect(await estimate(text)).toBe(text);
+      for (const none of [[], [undefined], [null], [""], [{ plain: "x" }]]) expect(await estimate(...none)).toBeUndefined();
+    });
+
     it("does not take part of an order for all of it, or a refund that was called off for one", async () => {
       expect(await follow({ status: "partially_canceled" })).toMatchObject({ status: "placed" });
       expect(await follow({ adjustments: [{ type: "refund", status: "canceled", amount: 500 }] })).toMatchObject({ refunded: 0 });
@@ -729,10 +786,33 @@ describe("handing the checkout to the owner", () => {
       const lines = [{ item: { title: "Merino Wool Socks" }, quantity: { total: 1, fulfilled: 1 } }];
       expect(await follow({ status: "fulfilled", line_items: lines, fulfillment: { events: [event("in_transit", "LABEL_CREATED")] } })).not.toHaveProperty("shipment");
       for (const status of ["FULFILLED", "MARKED_AS_FULFILLED", "INFO_RECEIVED"]) expect(await follow({ line_items: lines, fulfillment: { events: [event("in_transit", status)] } }), status).not.toHaveProperty("shipment");
-      expect((await follow({ line_items: lines, fulfillment: { events: [event("in_transit", "OUT_FOR_DELIVERY")] } }))?.shipment).toEqual({ status: "shipped", carrier: "Post", trackingNumber: "1Z", trackingUrl: "https://carrier.example/1Z" });
+      expect((await follow({ line_items: lines, fulfillment: { events: [event("in_transit", "OUT_FOR_DELIVERY")] } }))?.shipment).toEqual({ status: "out_for_delivery", carrier: "Post", trackingNumber: "1Z", trackingUrl: "https://carrier.example/1Z" });
       expect((await follow({ line_items: lines, fulfillment: { events: [event("delivered", "DELIVERED")] } }))?.shipment?.status).toBe("delivered");
       expect((await follow({ line_items: lines, fulfillment: { events: [event("in_transit", "NOT_DELIVERED")] } }))?.shipment?.status).toBe("problem");
       expect((await follow({ line_items: lines, fulfillment: { events: [event("delivered", "DELIVERED"), event("in_transit", "LABEL_CREATED", "2Z")] } }))?.shipment?.status).toBe("shipped");
+    });
+
+    it("tells the latest news of several parcels, and that all came only when nothing is on its way", async () => {
+      const lines = [{ item: { title: "Merino Wool Socks" }, quantity: { total: 1, fulfilled: 1 } }];
+      const parcels = async (...statuses: string[]) => {
+        const events = statuses.map((status, index) => ({ ...event("", status, `${index + 1}Z`), occurred_at: new Date(now + index * 1_000).toISOString() }));
+        const shipment = (await follow({ line_items: lines, fulfillment: { events } }))?.shipment;
+        return `${shipment?.status} ${shipment?.trackingNumber}`;
+      };
+      expect(await parcels("DELAYED", "OUT_FOR_DELIVERY")).toBe("out_for_delivery 2Z");
+      expect(await parcels("OUT_FOR_DELIVERY", "DELAYED")).toBe("delayed 2Z");
+      expect(await parcels("IN_TRANSIT", "DELIVERED")).toBe("shipped 1Z");
+      expect(await parcels("IN_TRANSIT", "ATTEMPTED_DELIVERY")).toBe("problem 2Z");
+      // A new parcel after one that was called off or lost.
+      for (const over of ["CANCELED", "LOST"]) {
+        expect(await parcels(over)).toBe("problem 1Z");
+        expect(await parcels(over, "IN_TRANSIT")).toBe("shipped 2Z");
+        expect(await parcels(over, "DELIVERED")).toBe("delivered 2Z");
+      }
+      // What nobody will hear of again does not keep a parcel on its way, and a label that waits does.
+      for (const silent of ["LABEL_VOIDED", "MARKED_AS_FULFILLED"]) expect(await parcels(silent, "DELIVERED")).toBe("delivered 2Z");
+      expect(await parcels("LABEL_PRINTED", "DELIVERED")).toBe("shipped 2Z");
+      expect((await follow({ line_items: [{ item: { title: "Merino Wool Socks" }, quantity: { total: 1 } }], fulfillment: { events: [event("delivered", "DELIVERED")] } }))?.shipment?.status).toBe("delivered");
     });
 
     it("sees a cancellation with its refund and reason", async () => {

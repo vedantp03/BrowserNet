@@ -116,6 +116,7 @@ const LooseOrderSchema = OrderSchema.extend({
   refunded: PlausibleMoneySchema,
   // Details that cannot be read must not hide the order, and above all not its cancellation.
   cancelReason: z.string().optional().catch(undefined),
+  arrival: z.string().optional().catch(undefined),
   shipment: ShipmentSchema.extend({ carrier: z.string().optional(), trackingNumber: z.string().optional(), trackingUrl: z.string().optional() })
     .optional()
     .catch(undefined),
@@ -141,9 +142,10 @@ export function cleanOrder(order: Order, purchase: Purchase, merchant: Merchant)
   const text = plainText(parsed.data.id).slice(0, 120);
   const id = hasThisCard(text, last4) ? maskCardNumbers(text) : text;
   if (id === "") return null;
-  const { cancelReason, label, shipment, ...rest } = parsed.data;
+  const { arrival, cancelReason, label, shipment, ...rest } = parsed.data;
   const number = label === undefined ? "" : cleanText(label, 60);
   const reason = cancelReason === undefined ? "" : cleanText(cancelReason, 300);
+  const estimate = arrival === undefined ? "" : cleanText(arrival, 200);
   return {
     ...rest,
     id,
@@ -151,6 +153,7 @@ export function cleanOrder(order: Order, purchase: Purchase, merchant: Merchant)
     permalinkUrl: cleanUrl(rest.permalinkUrl, last4) ?? merchant.origin,
     ...(rest.status !== "cancelled" || reason === "" ? {} : { cancelReason: reason }),
     ...(shipment === undefined ? {} : { shipment: cleanShipment(shipment, last4) }),
+    ...(estimate === "" ? {} : { arrival: estimate }),
   };
 }
 

@@ -3,7 +3,7 @@ import { type Actor, CatalogError, formatMoney, isPlayMoney, type PhoneStatus, t
 import { HelperError, type TextHelper } from "./helper.ts";
 import { isAboutItem, isAboutTrust, isImpatient, isClearlySearch, isPlainTrait, isQuestion, isRejection, isSlipOfNo, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
 import { type Candidate, type Heard, NEW_STATE, type SearchState, type State, StateSchema } from "./state.ts";
-import { accountContext, agentAwakeText, type AgentAnswers, agentConnectedText, agentLostText, agentNamed, agentsReason, blindText, connectedText, doneText, droppedText, earlierContext, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, ownSearchContext, pageLinkText, pickedText, nextContext, pricingContext, questionForAgent, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, trustText, wakingText, waitingText, welcomeText, withdrawnText } from "./wording.ts";
+import { accountContext, agentAwakeText, type AgentAnswers, agentConnectedText, agentLostText, agentNamed, agentsReason, blindText, connectedText, doneText, droppedText, earlierContext, ESTIMATE_KEY, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, ownSearchContext, pageLinkText, pickedText, nextContext, pricingContext, questionForAgent, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, trustText, wakingText, waitingText, welcomeText, withdrawnText } from "./wording.ts";
 
 export interface TextShopperOptions {
   service: PurchaseService;
@@ -100,6 +100,8 @@ const FOLLOWED_MS = 30 * 24 * 60 * 60_000;
 const EARLIER_MS = 6 * 60 * 60_000;
 const MAX_HEARD = 16;
 const MAX_HEARD_TEXT = 500;
+/** How many delivery estimates are told for one order. */
+const MAX_ESTIMATES = 3;
 /** What an agent is asked to do about news. */
 const OFFER_ANOTHER = "Offer them the next best thing, or ask what they want instead.";
 /** A text that has not arrived by then was probably lost. */
@@ -1174,11 +1176,19 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     const canFollow = account === null || purchase.order === null || (await statusOf(account).then(({ state: at }) => at === "connected", () => true));
     const fresh = newsOf(purchase, canFollow).filter(({ key }) => !known.has(key));
     if (fresh.length === 0) return;
-    // A cancellation already names the refund that came with it.
-    const covered = fresh.some(({ key }) => key === "cancelled") ? "refunded:" : null;
+    const estimates = [...known].filter((key) => key.startsWith("estimate:")).length;
+    // A cancellation already names the refund that came with it, both it and the receipt name the order's number, and
+    // word that something was sent names the estimate. An estimate such as "in 2 days" is another one every day.
+    const has = (wanted: string): boolean => fresh.some(({ key }) => key === wanted);
+    const isCovered = (key: string): boolean => (key.startsWith("refunded:") && has("cancelled")) || (key === "number" && (has("ordered") || has("cancelled"))) || (key.startsWith(ESTIMATE_KEY) && (estimates >= MAX_ESTIMATES || has("shipment:shipped") || has("shipment:delayed")));
     for (const { key, text } of fresh) {
+      if (key.startsWith(ESTIMATE_KEY)) {
+        // Only the latest one is kept, so that going back to an earlier day is news as well.
+        for (const before of [...known]) if (before.startsWith(ESTIMATE_KEY)) known.delete(before);
+        known.add(`estimate:${estimates + 1}`);
+      }
       known.add(key);
-      if (!isOld && (covered === null || !key.startsWith(covered))) say(text);
+      if (!isOld && !isCovered(key)) say(text);
     }
     // Moved to the end, so that the longest silent ones are forgotten first.
     told.delete(purchase.id);

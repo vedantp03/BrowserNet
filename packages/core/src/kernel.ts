@@ -210,6 +210,7 @@ export function createKernel(deps: KernelDeps): Kernel {
       request: structuredClone(purchase.request),
       buyer: structuredClone(deps.owner.buyer),
       order: structuredClone(purchase.order),
+      orderedAt: purchase.order === null ? null : (purchase.settledAt ?? purchase.updatedAt),
       // After calling a purchase off, the owner may have bought the same thing by hand. Only the checkout itself can still say otherwise.
       payableSince: purchase.state === "abandoned" ? null : purchase.payableSince,
       signal,

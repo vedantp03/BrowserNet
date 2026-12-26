@@ -472,6 +472,10 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   await page.getByRole("heading", { name: "Nothing was bought" }).waitFor();
   check("decline works", api.find("pur_hostile").state === "abandoned");
 
+  await page.goto(`${app.origin}/purchases/pur_shipped`);
+  const sheet = await page.locator("main").innerText();
+  check("an order shows its number and when it should arrive", sheet.includes("SO-20402") && sheet.includes("Delivery estimate: Arrives Tue, Jan 5") && !sheet.includes("not given it a number"));
+
   // A real store, where the owner pays.
   await page.goto(`${app.origin}/purchases/pur_store`);
   const picture = page.locator("img.product-image");

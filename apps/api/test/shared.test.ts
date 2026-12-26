@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { PurchaseSchema, type Purchase, type PurchaseState, Secret } from "@browsernet/contracts";
 import { openPglite } from "@browsernet/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { ADDRESS, KEY, STORE, VARIANT } from "../../../packages/shop/test/fake-shop.ts";
 import { newVaultKey } from "../src/vault.ts";
@@ -46,6 +46,9 @@ async function appAsks(world: World, returnUri = RETURN_TO) {
 
 describe("a real purchase that happens only by text", () => {
   it("goes from the first text to the receipt, and only the store's word counts as bought", async () => {
+    // Every part of BrowserNet has to see the hours go by, and the timers have to stay real.
+    vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
     const world = await openWorld({ playMoney: false, publicUrl: "https://browsernet.example" });
     const ann = await world.signUp(ANN);
     const heard = (): string[] => world.photon.textsTo(ANN);
@@ -62,10 +65,40 @@ describe("a real purchase that happens only by text", () => {
     const { id } = z.array(PurchaseSchema).length(1).parse((await world.call(ann, "GET", "/v1/purchases")).body)[0] ?? { id: "" };
     expect((await world.call(ann, "POST", `/v1/purchases/${id}/check`)).body).toMatchObject({ state: "handed_off", order: null });
     expect(heard().filter((text) => text.startsWith("Ordered"))).toEqual([]);
-    world.shop.change = (checkout) => ({ ...checkout, status: "completed", order: { id: "gid://shopify/Order/1052", label: "#1052", permalink_url: `https://${STORE}/orders/1052` } });
-    world.time.ahead += 60_000;
-    await world.call(ann, "POST", `/v1/purchases/${id}/check`);
-    await hears(/^Ordered: "Merino Wool Socks[^\n]* for \$18\.21, order #1052\. [^\n]*I will text you if anything changes\./);
+    const look = async (): Promise<void> => {
+      vi.setSystemTime(Date.now() + 11 * 60_000);
+      await world.call(ann, "POST", `/v1/purchases/${id}/check`);
+    };
+    // Right after the payment, the store has the order but no number for it.
+    const completed = (label?: string): void => {
+      world.shop.change = (checkout) => ({ ...checkout, status: "completed", order: { id: "gid://shopify/Order/1052", label, permalink_url: `https://${STORE}/orders/1052` } });
+    };
+    completed();
+    await look();
+    await hears(/^Ordered: "Merino Wool Socks[^\n]* for \$18\.21\. [^\n]*I will text you its number, and if anything changes\./);
+    completed("#1052");
+    await look();
+    await hears(/^The order number for "Merino Wool Socks[^\n]* is #1052\.$/);
+    // From here on, Shop's order history has the news.
+    const shows = (status: string | null, estimate?: string): void => {
+      const parcel = { type: "in_transit", status, occurred_at: new Date().toISOString(), carrier: "UPS", tracking_number: "1Z", tracking_url: "https://www.ups.com/track?num=1Z" };
+      world.shop.orders = [{ id: "shop-1", label: "#1052", placed_at: new Date().toISOString(), seller: { name: "Merinos", domain: STORE }, status: "confirmed", currency: "USD", totals: [{ type: "total", amount: 1_821 }], line_items: [{ item: { title: "Merino Wool Socks" }, quantity: { original: 1, total: 1, fulfilled: status === null ? 0 : 1 } }], fulfillment: { events: status === null ? [] : [parcel], expectations: [{ description: estimate }] } }];
+    };
+    shows(null, "Arrives in 5-8 business days");
+    await look();
+    await hears(/^Delivery estimate for "Merino Wool Socks[^\n]*: "Arrives in 5-8 business days"\.$/);
+    shows("IN_TRANSIT", "2027-01-05");
+    await look();
+    await hears(/ is on its way\. Delivery estimate: "Tue, Jan 5"\. Carrier: "UPS"\.\nTrack it here:\nhttps:\/\/www\.ups\.com\/track\?num=1Z$/);
+    shows("OUT_FOR_DELIVERY", "2027-01-05");
+    await look();
+    await hears(/ is out for delivery\. Carrier: "UPS"\./);
+    shows("DELIVERED");
+    await look();
+    await hears(/ was delivered\. Carrier: "UPS"\./);
+    // Everything was told once, and nothing twice in other words.
+    expect(heard().filter((text) => /Delivery estimate/.test(text))).toHaveLength(2);
+    expect(heard().filter((text) => /#1052/.test(text))).toHaveLength(1);
     // Paid by the owner at the store, and by nobody else.
     expect(world.shop.received.some(({ tool }) => tool === "complete_checkout")).toBe(false);
     expect(world.reports).toEqual([]);

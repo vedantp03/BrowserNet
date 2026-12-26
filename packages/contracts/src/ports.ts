@@ -34,6 +34,8 @@ export interface RouteContext {
   buyer: Buyer;
   /** The order that is already on record, so that `inspect` can ask about it after the checkout itself is gone. */
   order: Order | null;
+  /** When that order was first seen, so it was placed before. Null without an order. */
+  orderedAt: string | null;
   /**
    * The owner may have paid since this moment, so `inspect` may offer orders that were placed after it. Null
    * when no such offer is wanted, in which case the owner's order history should not be searched for one.
@@ -106,7 +108,12 @@ export type ExecuteResult =
  */
 export type InspectResult =
   /** The merchant itself says that this order came from this checkout, or it is the order that is on record. */
-  | { kind: "order"; order: Order }
+  | {
+      kind: "order";
+      order: Order;
+      /** Set when the order on record was only found again by comparing, so that core can rule out that it is another purchase's. */
+      isGuess?: boolean;
+    }
   | { kind: "none"; conclusive: boolean; failure?: Failure; detail: string; candidates?: OrderCandidate[] }
   | { kind: "handoff"; handoff: Handoff }
   /**

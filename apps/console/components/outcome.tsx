@@ -1,4 +1,4 @@
-import { type Failure, formatMoney, type Handoff, type Order, type Purchase, type Receipt, type Shipment } from "@browsernet/contracts";
+import { type Failure, formatMoney, type Handoff, type Order, orderNumberOf, type Purchase, type Receipt, type Shipment } from "@browsernet/contracts";
 import { FAILURE_COPY, HANDOFF_COPY } from "../lib/copy.ts";
 import { isPlayed, paymentFact } from "../lib/purchases.ts";
 import { plainText } from "../lib/text.ts";
@@ -114,6 +114,8 @@ function refundText(purchase: Purchase): string | null {
 
 const SHIPMENT_COPY: Readonly<Record<Shipment["status"], string>> = {
   shipped: "The merchant says it was sent.",
+  delayed: "The merchant says it is delayed.",
+  out_for_delivery: "The merchant says it is out for delivery.",
   delivered: "The merchant says it was delivered.",
   problem: "The merchant reports a problem with the delivery. Contact them about it.",
 };
@@ -124,6 +126,11 @@ function DeliveryRow({ order }: { order: Order }) {
   return (
     <Row label="Delivery">
       <p className="lead">{shipment ? SHIPMENT_COPY[shipment.status] : "The merchant has not said that it was sent."}</p>
+      {order.arrival !== undefined && (shipment === undefined || shipment.status === "shipped" || shipment.status === "delayed") && (
+        <p>
+          Delivery estimate: <bdi>{plainText(order.arrival, 200)}</bdi>
+        </p>
+      )}
       {(shipment?.carrier || shipment?.trackingNumber) && (
         <p>
           <bdi>{plainText([shipment.carrier, shipment.trackingNumber].filter(Boolean).join(", "), 170)}</bdi>
@@ -143,6 +150,7 @@ export async function OrderSheet({ purchase, receipt }: { purchase: Purchase; re
   const differs = approval && (approval.total !== order.total || approval.currency !== order.currency);
   const refund = refundText(purchase);
   const isPlay = isPlayed(purchase);
+  const number = isPlay ? (order.label ?? order.id) : orderNumberOf(purchase);
 
   return (
     <Sheet>
@@ -161,9 +169,7 @@ export async function OrderSheet({ purchase, receipt }: { purchase: Purchase; re
         </Row>
       )}
       <Row label="Order">
-        <p className="lead">
-          <bdi>{plainText(order.label ?? order.id, 120)}</bdi>
-        </p>
+        <p className="lead">{number === null ? "The store has not given it a number yet." : <bdi>{plainText(number, 120)}</bdi>}</p>
         {isPlay ? <p className="note">BrowserNet made this number up. The store does not know it.</p> : <ExternalLink url={order.permalinkUrl}>Open the order page</ExternalLink>}
         {!isPlay && purchase.orderCheckedAt && <p className="note">BrowserNet last checked it with the merchant on {dayTime(purchase.orderCheckedAt)}.</p>}
       </Row>

@@ -55,7 +55,9 @@ Open **Texts** in the console and write what you want, such as "a mug for my dad
 You get one item with its full price.
 YES gets you the link to pay, and NO shows you the next one.
 What stands in quotation marks is the store's own wording, and everything else is BrowserNet's.
-BrowserNet also texts you when one of your other agents wants to buy something, and when an order is placed, shipped or cancelled.
+BrowserNet also texts you when one of your other agents wants to buy something, and when an order is placed, gets its number, is on its way, is late, is out for delivery, arrives or is cancelled.
+When Shop has an estimate of when it arrives, you get that too, and again when it changes, up to three times.
+Not every store gives one, and then the tracking link is the place to look.
 You answer a request of another agent with YES or NO, because that agent does not read your texts.
 
 **Let your own agent answer.**
@@ -166,7 +168,7 @@ Keys, connected agents and purchases are kept in `.data/`, readable by you only.
 
 A confirmed order is not a delivered one.
 BrowserNet keeps asking about each order for 30 days, often at first and at least once an hour later on.
-It shows a cancellation with the store's reason, refunds, and tracking details, and when it last checked.
+It shows a cancellation with the store's reason, refunds, tracking details and Shop's delivery estimate, and when it last checked.
 It never says that an item is on its way unless the store said so.
 
 Before you approve, it warns you when the same item was requested from the same store in the last week, when that store has cancelled earlier orders, and when the item is used.

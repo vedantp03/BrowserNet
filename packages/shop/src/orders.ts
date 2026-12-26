@@ -29,7 +29,7 @@ const OrderRecordSchema = z.object({
       quantity: z.object({ original: z.number().optional(), total: z.number().optional(), fulfilled: z.number().optional() }).optional().catch(undefined),
     }),
   ),
-  fulfillment: z.object({ events: readable(EventSchema) }).optional().catch(undefined),
+  fulfillment: z.object({ events: readable(EventSchema), expectations: readable(z.object({ description: z.string() })) }).optional().catch(undefined),
   adjustments: readable(z.object({ type: z.string(), status: z.string().optional(), amount: z.number().int().optional().catch(undefined), totals: AmountsSchema, description: z.string().optional().catch(undefined) })),
   permalink_url: z.string().nullish().catch(null),
 });
@@ -49,7 +49,7 @@ export interface Bought {
 }
 
 /** Shop's clock and this one can differ a little. */
-const CLOCK_TOLERANCE_MS = 30_000;
+export const CLOCK_TOLERANCE_MS = 30_000;
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 /** Two stores can have the same name, so that alone only counts when the order has no domain that says otherwise. */
@@ -97,30 +97,39 @@ const totalOf = ({ totals }: OrderRecord): number | undefined => totals.find(({ 
 
 /** A label, a confirmation or a "fulfilled" line is no sign that anything has moved. */
 const NOT_SENT_YET = /LABEL|CONFIRMED|PENDING|PRE_|PRETRANSIT|READY|SUBMITTED|FULFILLED|INFO_RECEIVED/i;
-const PROBLEM = /FAIL|ATTEMPT|NOT_DELIVERED|UNDELIVER|RETURN|EXCEPTION|LOST|CANCEL/i;
-const MOVING = /TRANSIT|OUT_FOR_DELIVERY|SHIPPED|PICKED_UP|DELAYED/i;
+/** What will still be sent, unlike a label that was voided or a parcel that nobody tracks. */
+const WAITING = /LABEL_(?!VOID)|CONFIRMED|PENDING|PRE_|PRETRANSIT|READY|SUBMITTED|INFO_RECEIVED/i;
+const CANCELLED = /CANCEL|VOID/i;
+const PROBLEM = /FAIL|ATTEMPT|NOT_DELIVERED|UNDELIVER|RETURN|EXCEPTION|LOST|CANCEL|ACTION_REQUIRED/i;
+const MOVING = /TRANSIT|SHIPPED|PICKED_UP/i;
 
 function shipmentStatus({ type, status }: z.infer<typeof EventSchema>): Shipment["status"] | null {
   // Several of Shop's own statuses share one type, so the status decides when there is one.
   const text = status === "" ? type : status;
   if (PROBLEM.test(text)) return "problem";
+  if (/OUT_FOR_DELIVERY/i.test(text)) return "out_for_delivery";
+  if (/DELAYED/i.test(text)) return "delayed";
   if (/DELIVERED/i.test(text)) return "delivered";
   if (NOT_SENT_YET.test(text)) return null;
   return MOVING.test(text) || MOVING.test(type) ? "shipped" : null;
 }
 
-/** Every event is the latest known state of one parcel. */
+/**
+ * Every event is the latest known state of one parcel. The latest news counts, so that the owner hears about a
+ * new parcel after one that was lost. Only when nothing else is on its way was the order delivered.
+ */
 function readShipment({ fulfillment, line_items }: OrderRecord): Shipment | undefined {
-  const parcels = (fulfillment?.events ?? [])
-    .toSorted((a, b) => (Date.parse(a.occurred_at) || 0) - (Date.parse(b.occurred_at) || 0))
-    .flatMap((event) => {
-      const status = shipmentStatus(event);
-      return status === null ? [] : [{ event, status }];
-    });
-  const unsent = line_items.some(({ quantity }) => (quantity?.fulfilled ?? 0) < (quantity?.total ?? 0)) || (fulfillment?.events.length ?? 0) > parcels.length;
-  const last = (wanted: Shipment["status"]) => parcels.findLast(({ status }) => status === wanted);
-  const shown = last("problem") ?? last("shipped") ?? last("delivered");
+  const events = (fulfillment?.events ?? []).toSorted((a, b) => (Date.parse(a.occurred_at) || 0) - (Date.parse(b.occurred_at) || 0));
+  const all = events.flatMap((event) => {
+    const status = shipmentStatus(event);
+    return status === null ? [] : [{ event, status }];
+  });
+  const kept = all.filter(({ event }) => !CANCELLED.test(event.status || event.type));
+  const parcels = kept.length > 0 ? kept : all;
+  const latest = parcels.at(-1);
+  const shown = latest?.status === "delivered" ? (parcels.findLast(({ status }) => status !== "delivered" && status !== "problem") ?? latest) : latest;
   if (shown === undefined) return undefined;
+  const unsent = line_items.some(({ quantity }) => quantity?.fulfilled !== undefined && quantity.fulfilled < (quantity.total ?? 0)) || events.some(({ status, type }) => WAITING.test(status || type));
   const { carrier, tracking_number, tracking_url } = shown.event;
   const url = webUrl(tracking_url);
   return {
@@ -129,6 +138,17 @@ function readShipment({ fulfillment, line_items }: OrderRecord): Shipment | unde
     ...(tracking_number === undefined || plain(tracking_number, 80) === "" ? {} : { trackingNumber: plain(tracking_number, 80) }),
     ...(url === null ? {} : { trackingUrl: url }),
   };
+}
+
+/** Shop's delivery estimates. There is one for each part of an order that comes on its own. */
+function readArrival({ fulfillment }: OrderRecord): string {
+  // In one order, or the same estimates in another one would look like news.
+  const estimates = (fulfillment?.expectations ?? []).map(({ description }) => plain(description, 200)).toSorted().map((text) => {
+    const day = z.iso.date().safeParse(text);
+    // A time says nothing certain about the day where the owner lives, so it stays as it is.
+    return day.success ? new Date(`${day.data}T00:00:00Z`).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" }) : text;
+  });
+  return plain([...new Set(estimates)].filter((estimate) => estimate !== "").join("; "), 200);
 }
 
 function readRefunded(record: OrderRecord, total: number): number {
@@ -150,6 +170,7 @@ export function toOrder(record: OrderRecord, fallback: { id?: string; permalinkU
   const reason = plain(cancellation?.description ?? "", 300);
   const label = plain(record.label ?? "", 60);
   const shipment = readShipment(record);
+  const arrival = readArrival(record);
   return {
     id: fallback.id ?? record.id,
     ...(label === "" ? {} : { label }),
@@ -160,5 +181,6 @@ export function toOrder(record: OrderRecord, fallback: { id?: string; permalinkU
     refunded: readRefunded(record, total),
     ...(cancelled && reason !== "" ? { cancelReason: reason } : {}),
     ...(shipment === undefined ? {} : { shipment }),
+    ...(arrival === "" ? {} : { arrival }),
   };
 }

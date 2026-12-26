@@ -1,4 +1,4 @@
-import { type Caution, formatMoney, isPlayMoney, type Listing, type Purchase, replaceUnseen, type StoreRecord } from "@browsernet/contracts";
+import { type Caution, formatMoney, isPlayMoney, type Listing, orderNumberOf, type Purchase, replaceUnseen, type StoreRecord } from "@browsernet/contracts";
 import type { Search } from "./read.ts";
 import type { Heard } from "./state.ts";
 
@@ -68,6 +68,12 @@ function quotedSentence(text: string, maxLength: number): string {
   const words = quoted(text, maxLength);
   return /[.!?]"$/.test(words) ? words : `${words}.`;
 }
+
+/** Nothing at all when there are no words, or none that may be shown. */
+const sentenceFrom = (before: string, theirs: string | undefined): string => (theirs === undefined || theirWords(theirs, 200) === "" ? "" : `${before} ${quotedSentence(theirs, 200)}`);
+
+/** The latest estimate that the owner was told, which news about an order is compared with. */
+export const ESTIMATE_KEY = "arrival:";
 
 /** What an agent is called in our own sentences. An app chooses its name itself, and none may speak as BrowserNet. */
 export function agentNamed(name: string): string {
@@ -386,25 +392,36 @@ export function newsOf(purchase: Purchase, canFollow = true): News[] {
     news.push({ key: "failed", text: `Nothing was bought. ${item} from ${store}: ${theirSentence(failure.message, 300)} Text me what you want to see a new price.` });
   }
   if (order !== null) {
-    const label = orderNumber(order.label ?? order.id);
+    // Right after the payment a store may not have a number yet.
+    const known = orderNumberOf(purchase);
+    const number = known === null ? null : orderNumber(known);
     const total = formatMoney(order.total, order.currency);
     if (isPlayMoney(purchase)) return [{ key: "ordered", text: `Done with play money: ${item} from ${store} for ${total}. The store got no order, so nothing was really bought.` }];
     if (state === "confirmed" || state === "cancelled") {
       const other = approval !== null && (approval.total !== order.total || approval.currency !== order.currency) ? ` That is not the ${formatMoney(approval.total, approval.currency)} you said yes to.` : "";
-      news.push({ key: "ordered", text: `Ordered: ${item} from ${store} for ${total}, order ${label}.${other} ${canFollow ? "I will text you if anything changes." : "I am not connected to Shop, so I cannot see if anything changes. Text LINK to connect me again."}` });
+      // They may have picked another delivery on the store's page since then.
+      const delivery = sentenceFrom(" When it gave the price, the store said about delivery:", purchase.review?.delivery?.detail);
+      news.push({ key: "ordered", text: `Ordered: ${item} from ${store} for ${total}${number === null ? "" : `, order ${number}`}.${other}${delivery} ${canFollow ? `I will text you ${number === null ? "its number, and " : ""}if anything changes.` : "I am not connected to Shop, so I cannot see if anything changes. Text LINK to connect me again."}` });
     }
+    if (number !== null) news.push({ key: "number", text: `The order number for ${item} from ${store} is ${number}.` });
     if (order.shipment !== undefined && state === "confirmed") {
       const { status, carrier, trackingUrl } = order.shipment;
-      const what = { shipped: "is on its way", delivered: "was delivered", problem: "has a delivery problem" }[status];
-      const tracking = trackingUrl === undefined ? "" : isKnownTracker(trackingUrl, purchase) ? `\nTrack it here:\n${trackingUrl}` : " The store gave a link for tracking it. You find that on your BrowserNet page.";
-      news.push({ key: `shipment:${status}`, text: `${item} from ${store} ${what}.${carrier === undefined ? "" : ` Carrier: ${quoted(carrier, 40)}.`}${tracking}` });
+      const what = { shipped: "is on its way", delayed: "is delayed", out_for_delivery: "is out for delivery", delivered: "was delivered", problem: "has a delivery problem" }[status];
+      const isComing = status === "shipped" || status === "delayed";
+      const estimate = isComing ? sentenceFrom(" Delivery estimate:", order.arrival) : "";
+      const tracking = trackingUrl === undefined ? "" : isKnownTracker(trackingUrl, purchase) ? `\nTrack it here${isComing && estimate === "" ? ". The page may say when it arrives" : ""}:\n${trackingUrl}` : " The store gave a link for tracking it. You find that on your BrowserNet page.";
+      news.push({ key: `shipment:${status}`, text: `${item} from ${store} ${what}.${estimate}${carrier === undefined ? "" : ` Carrier: ${quoted(carrier, 40)}.`}${tracking}` });
+    }
+    const estimate = sentenceFrom(`Delivery estimate for ${item} from ${store}:`, order.arrival);
+    if (estimate !== "" && state === "confirmed" && (order.shipment === undefined || order.shipment.status === "shipped" || order.shipment.status === "delayed")) {
+      news.push({ key: `${ESTIMATE_KEY}${order.arrival}`, text: estimate });
     }
     if (state === "cancelled") {
       const reason = order.cancelReason === undefined ? "It gave no reason." : `Its reason: ${quotedSentence(order.cancelReason, 200)}`;
       const money = order.refunded > 0 ? `It refunded ${formatMoney(order.refunded, order.currency)}.` : "I see no refund yet, and will text you when there is one.";
-      news.push({ key: "cancelled", text: `${store} cancelled your order ${label} for ${item}. ${reason} ${money}` });
+      news.push({ key: "cancelled", text: `${store} cancelled your order ${number === null ? "" : `${number} `}for ${item}. ${reason} ${money}` });
     }
-    if (order.refunded > 0) news.push({ key: `refunded:${order.refunded}`, text: `${store} refunded ${formatMoney(order.refunded, order.currency)} of order ${label}.` });
+    if (order.refunded > 0) news.push({ key: `refunded:${order.refunded}`, text: `${store} refunded ${formatMoney(order.refunded, order.currency)} of ${number === null ? `your order for ${item}` : `order ${number}`}.` });
   }
   return news;
 }

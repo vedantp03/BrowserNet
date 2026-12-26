@@ -8,6 +8,7 @@ import {
   type Line,
   MinorUnitsSchema,
   type Order,
+  orderNumberOf,
   OrderSchema,
   type Offer,
   type Product,
@@ -37,10 +38,11 @@ const UntrustedSchema = z
     expected: z.string().optional(),
     observed: z.string().optional(),
     continue_url: z.string().optional(),
-    order_id: z.string().optional(),
-    order_number: z.string().optional().describe("The number that the merchant shows to its buyers, when it differs from order_id. Give the owner this one"),
+    order_id: z.string().optional().describe("Can be an internal ID that means nothing to the owner"),
+    order_number: z.string().optional().describe("The number that the merchant shows to its buyers. Give the owner this one. Absent while the merchant has not given one"),
     order_url: z.string().optional(),
     cancel_reason: z.string().optional(),
+    delivery_estimate: z.string().optional().describe("When the order should arrive, in the words of the store or of Shop. An estimate and not a promise"),
     carrier: z.string().optional(),
     tracking_number: z.string().optional(),
     tracking_url: z.string().optional(),
@@ -125,7 +127,7 @@ function untrustedFrom(purchase: Purchase): Untrusted | null {
     expected: failure?.expected === undefined ? undefined : cleanText(failure.expected),
     observed: failure?.observed === undefined ? undefined : cleanText(failure.observed),
     continue_url: webUrl(failure?.continueUrl ?? handoff?.continueUrl),
-    ...orderTexts(order),
+    ...orderTexts(order, orderNumberOf(purchase)),
   };
 }
 
@@ -134,14 +136,15 @@ function orderView(order: Order): z.infer<typeof OrderViewSchema> {
 }
 
 /** Everything a merchant wrote about an order. Tracking details come from it too, so a link can lead anywhere. */
-function orderTexts(order: Order | null) {
+function orderTexts(order: Order | null, number: string | null) {
   if (order === null) return {};
   const text = (value: string | undefined) => (value === undefined ? undefined : cleanText(value));
   return {
     order_id: cleanText(order.id),
-    order_number: text(order.label),
+    order_number: text(number ?? undefined),
     order_url: webUrl(order.permalinkUrl),
     cancel_reason: text(order.cancelReason),
+    delivery_estimate: text(order.arrival),
     carrier: text(order.shipment?.carrier),
     tracking_number: text(order.shipment?.trackingNumber),
     tracking_url: webUrl(order.shipment?.trackingUrl),
@@ -214,7 +217,8 @@ export function receiptView(receipt: Receipt): ReceiptView {
       notice: UNTRUSTED_NOTICE,
       store: cleanText(receipt.merchantName),
       items: items(receipt.lines),
-      ...orderTexts(receipt.order),
+      // A receipt does not say where the order came from, but an ID that is an address is no number anywhere.
+      ...orderTexts(receipt.order, receipt.order.label ?? (receipt.order.id.includes("://") ? null : receipt.order.id)),
     },
   };
 }
@@ -227,7 +231,7 @@ function untrustedText(untrusted: Untrusted): string {
 
 function orderText(order: z.infer<typeof OrderViewSchema>): string {
   const refunded = order.refunded > 0 ? `, ${formatMoney(order.refunded, order.currency)} refunded` : "";
-  const shipment = order.shipment === null || order.status === "cancelled" ? "" : ` Delivery: ${order.shipment}.`;
+  const shipment = order.shipment === null || order.status === "cancelled" ? "" : ` Delivery: ${order.shipment.replaceAll("_", " ")}.`;
   return `Order: ${order.status}, ${formatMoney(order.total, order.currency)}${refunded}.${shipment}`;
 }
 

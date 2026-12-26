@@ -4,7 +4,7 @@ import { z } from "zod";
 import { conditionOf, itemPage, ProductAnswerSchema } from "./catalog.ts";
 import { addressKey, amountPaid, asksMore, CheckoutSchema, deliversElsewhere, isUnexplained, nextUpdate, observe, obstacle, paymentPage, problemCodes, reviewOf, UnreadableCheckout, type Checkout, type Destination } from "./checkout.ts";
 import { ShopError, type ShopClient, wait } from "./client.ts";
-import { isFromStore, OrderSearchSchema, placedSince, toOrder, type OrderRecord } from "./orders.ts";
+import { CLOCK_TOLERANCE_MS, isFromStore, OrderSearchSchema, placedSince, toOrder, type OrderRecord } from "./orders.ts";
 import { siteHost } from "./store-domain.ts";
 import { plain, webUrl } from "./text.ts";
 import type { StoreTrust, Verdict } from "./trust.ts";
@@ -44,6 +44,8 @@ const SECOND_LOOK_MS = 2_000;
 const EAGER_SEARCHES = 5;
 const EAGER_SEARCH_GAP_MS = 60_000;
 const SEARCH_GAP_MS = 10 * 60_000;
+/** How long an order that the store has not numbered waits before it is looked for by what was bought. */
+const GUESS_AFTER_MS = 60 * 60_000;
 const DAY_MS = 86_400_000;
 
 interface Item {
@@ -197,20 +199,39 @@ export function createShopRoute({ client, account, country, trust, clock = Date.
   const hostsOf = ({ shop, site }: State): string[] => (site === null ? [shop] : [shop, site]);
 
   /** News about an order that is on record, or null when Shop does not show it. */
-  async function followOrder(ctx: RouteContext, state: State, known: Order): Promise<InspectResult> {
+  async function followOrder(ctx: RouteContext, state: State, before: Order): Promise<InspectResult> {
+    const number = before.label === undefined ? await numberInCheckout(state, before.id, ctx.signal) : undefined;
+    const known = number === undefined ? before : { ...before, label: number };
+    // The number is news even when Shop has nothing to add to it.
+    const orNumber = (detail: string): InspectResult => (number === undefined ? { kind: "none", conclusive: false, detail } : { kind: "order", order: known });
+    if (known.label === undefined && !maySearch(ctx.purchaseId)) return orNumber("the store has not given the order a number yet");
     const orders = await searchOrders(state, known.label ?? state.storeName, Date.parse(state.openedAt), ctx.signal);
-    if (orders === null) return { kind: "none", conclusive: false, detail: "Shop's order history cannot be read right now" };
+    if (orders === null) return orNumber("Shop's order history cannot be read right now");
     const store = { hosts: hostsOf(state), storeName: state.storeName };
+    // Only once every order from back then has had the time to show up, because the first one to do so may be another.
+    const orderedAt = Date.parse(ctx.orderedAt ?? "");
     const guess = (): OrderRecord | undefined => {
+      if (!(clock() - orderedAt >= GUESS_AFTER_MS)) return undefined;
       const since = Date.parse(ctx.payableSince ?? state.openedAt);
-      const [only, ...others] = placedSince(orders, { ...store, ...state, total: known.total, currency: known.currency, since }, ctx.merchant.origin).filter(({ exact }) => exact);
+      const [only, ...others] = placedSince(orders, { ...store, ...state, total: known.total, currency: known.currency, since }, ctx.merchant.origin).filter(({ exact, placedAt }) => exact && Date.parse(placedAt) <= orderedAt + CLOCK_TOLERANCE_MS);
       return others.length > 0 ? undefined : orders.find(({ id }) => id === only?.order.id);
     };
-    const record =
-      orders.find(({ id }) => id === known.id) ??
-      (known.label === undefined ? guess() : orders.find((candidate) => candidate.label === known.label && isFromStore(candidate, store)));
-    if (record === undefined) return { kind: "none", conclusive: false, detail: "Shop does not show the order yet" };
-    return { kind: "order", order: toOrder(record, known) };
+    const named = orders.find(({ id }) => id === known.id) ?? (known.label === undefined ? undefined : orders.find((candidate) => candidate.label === known.label && isFromStore(candidate, store)));
+    const record = named ?? (known.label === undefined ? guess() : undefined);
+    if (record === undefined) return orNumber("Shop does not show the order yet");
+    return { kind: "order", isGuess: named === undefined, order: { ...(known.label !== undefined && { label: known.label }), ...toOrder(record, known) } };
+  }
+
+  /** A store can take a moment to number an order. Its checkout is the only place that surely means this one. */
+  async function numberInCheckout(state: State, orderId: string, signal: AbortSignal): Promise<string | undefined> {
+    try {
+      const { order } = await readCheckout(state, signal);
+      return (order?.id === orderId && plain(order.label ?? "", 60)) || undefined;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof ShopError || error instanceof z.ZodError) return undefined;
+      throw error;
+    }
   }
 
   /** What the owner bought at this store since they could pay, or undefined when nobody looked. */

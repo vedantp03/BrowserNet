@@ -30,6 +30,24 @@ describe("shopping by text", () => {
     expect(heard().filter((line) => line.startsWith("Ordered"))).toHaveLength(1);
   });
 
+  it("tells an estimate that goes back to an earlier day, but not every day of a countdown", async () => {
+    const { world, text, heard, hears, purchases } = await open();
+    await text("mechanical keyboard");
+    await text("yes");
+    await hears(/Pay \$/);
+    const estimates = (): string[] => heard().filter((line) => line.startsWith("Delivery estimate"));
+    for (const [index, day] of ["Jan 5", "Jan 9", "Jan 5"].entries()) {
+      world.order = order({ total: 5_600, arrival: `Arrives ${day}` });
+      await vi.waitFor(() => expect(estimates()).toHaveLength(index + 1), 10_000);
+      expect(estimates().at(-1)).toContain(`"Arrives ${day}".`);
+    }
+    world.order = order({ total: 5_600, arrival: "Arrives tomorrow" });
+    await vi.waitFor(async () => expect((await purchases())[0]?.order?.arrival).toBe("Arrives tomorrow"), 10_000);
+    world.order = order({ total: 5_600, shipment: { status: "delivered" } });
+    await hears(/ was delivered\./);
+    expect(estimates()).toHaveLength(3);
+  });
+
   it("looks for the same thing at a lower price when it is too dear", async () => {
     const { world, text, purchases } = await open();
     world.products = [product("one", 5_000), product("almost", 4_800), product("less", 3_000)];

@@ -154,7 +154,7 @@ export type Approval = z.infer<typeof ApprovalSchema>;
 
 /** What the merchant has said about sending the order. Nothing here is ever inferred from an order being confirmed. */
 export const ShipmentSchema = z.object({
-  status: z.enum(["shipped", "delivered", "problem"]),
+  status: z.enum(["shipped", "delayed", "out_for_delivery", "delivered", "problem"]),
   carrier: z.string().min(1).max(80).optional(),
   trackingNumber: z.string().min(1).max(80).optional(),
   trackingUrl: z.url().optional(),
@@ -174,6 +174,8 @@ export const OrderSchema = z.object({
   cancelReason: z.string().min(1).max(300).optional(),
   /** Absent until the merchant says that something was sent. */
   shipment: ShipmentSchema.optional(),
+  /** When it should arrive, in the words of whoever delivers or sells it. An estimate and never a promise. */
+  arrival: z.string().min(1).max(200).optional(),
 });
 export type Order = z.infer<typeof OrderSchema>;
 
@@ -299,6 +301,9 @@ export type Purchase = z.infer<typeof PurchaseSchema>;
 
 /** Whether an order of this purchase is one that no store knows about. */
 export const isPlayMoney = ({ cautions }: Pick<Purchase, "cautions">): boolean => cautions.some(({ code }) => code === "PLAY_MONEY");
+
+/** The number that the store's customers know the order by, or null while there is none. Shop's own IDs say nothing to a person. */
+export const orderNumberOf = ({ order, quote }: Pick<Purchase, "order" | "quote">): string | null => order?.label ?? (quote?.route === "shop" ? null : (order?.id ?? null));
 
 export const ReceiptSchema = z.object({
   purchaseId: z.string(),

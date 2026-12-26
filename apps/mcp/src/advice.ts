@@ -158,7 +158,17 @@ function confirmedAdvice({ order }: Purchase): Advice {
     case "shipped":
       return {
         meaning: "The merchant confirmed the order and says that it was sent.",
-        nextStep: `Tell the owner, with the tracking details from the merchant data if there are any. ${ASK_AGAIN}`,
+        nextStep: `Tell the owner, with the tracking details from the merchant data if there are any. Say when it arrives only if delivery_estimate does. Otherwise the tracking page may know. ${ASK_AGAIN}`,
+      };
+    case "delayed":
+      return {
+        meaning: "The merchant says that the order was sent and is delayed.",
+        nextStep: `Tell the owner. Say when it arrives only if delivery_estimate does. Otherwise the tracking page may know. ${ASK_AGAIN}`,
+      };
+    case "out_for_delivery":
+      return {
+        meaning: "The merchant says that the order is out for delivery.",
+        nextStep: `Tell the owner. ${ASK_AGAIN}`,
       };
     case "delivered":
       return {

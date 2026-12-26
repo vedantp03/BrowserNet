@@ -9,6 +9,8 @@ import { StateMark } from "./state-mark.tsx";
 const SHIPMENT_REMARK = {
   none: "The merchant confirmed the order",
   shipped: "The merchant says it was sent",
+  delayed: "The merchant says it is delayed",
+  out_for_delivery: "The merchant says it is out for delivery",
   delivered: "The merchant says it was delivered",
   problem: "The merchant reports a problem with the delivery",
 } as const;

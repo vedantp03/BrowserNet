@@ -27,7 +27,7 @@ export function holderOf(order: Order, others: PurchaseRow[]): PurchaseRow | und
 }
 
 /** Whether an order that fits `mine` exactly could just as well be this other purchase's. */
-function couldClaim(other: Purchase, order: Order): boolean {
+export function couldClaim(other: Purchase, order: Order): boolean {
   if (other.order !== null) return mayBeSameOrder(other.order, order);
   return other.state === "handed_off" && other.quote?.totals.total === order.total && other.quote.currency === order.currency;
 }

@@ -218,6 +218,7 @@ Audit events are append-only and hash-chained; `audit()` recomputes the chain, a
    A refund updates `order.refunded`; a cancelled order moves the state to `cancelled`, with the merchant's reason if it gave one.
    A look that finds nothing new only moves `orderCheckedAt`, without an audit event.
    A confirmed order is never described as sent unless the merchant said so.
+   When it arrives is only ever told in the words of the store or of Shop, as an estimate, and BrowserNet never works out a day itself.
    When it turns out that there is no order after all, the spend that was reserved for it is given back at once.
 8. `start()` recovers unfinished work: `draft` quotes again, `on_hold` goes on waiting, `approved` carries on, `paying` becomes `failed` with `CHECKOUT_INTERRUPTED` and its spend is cancelled, `submitted` and `handed_off` reconcile.
    Never re-execute a `paying` or `submitted` purchase.
@@ -332,6 +333,13 @@ The registration's secret comes from `.env` or the environment, goes only to Sho
   The console shows it unchanged.
 - Only a checkout that is `completed` and names an order counts as bought.
   A checkout without an order is looked up in the owner's order history, at most every 10 minutes after the first few times, because Shop asks not to poll it.
+  A store can take a moment to number an order, so an order without a number is looked up at its checkout until it has one.
+  The checkout is the only place that surely means this order.
+  When it still has no number an hour later, the order is looked for in the history by store, item, total and time, and taken only when exactly one fits and no other purchase could claim it.
+  From then on, news comes from the order history: each entry in `fulfillment.events` is the latest state of one parcel, and each `fulfillment.expectations[].description` is an estimate of when something arrives.
+  Of several parcels, the latest news counts, and the order is delivered only when nothing else is on its way.
+  A parcel that was called off is left out as soon as there is another one.
+  An estimate that Shop no longer gives is dropped, and the owner gets at most three texts with a new one for each order.
   Orders from before `payableSince` and from other stores are left out, and an order from a store that only has the same name never fits exactly.
 - Reads may be repeated.
   A write is sent once, because its answer may be lost after it took effect.

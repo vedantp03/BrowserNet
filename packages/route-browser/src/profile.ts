@@ -95,7 +95,7 @@ export const CheckoutProfileSchema = z.strictObject({
     shipment: z
       .strictObject({
         status: Text,
-        statuses: z.strictObject({ shipped: Text, delivered: Text, problem: Text }),
+        statuses: z.strictObject({ shipped: Text, delayed: Text.optional(), out_for_delivery: Text.optional(), delivered: Text, problem: Text }),
         carrier: Text,
         trackingNumber: Text,
       })

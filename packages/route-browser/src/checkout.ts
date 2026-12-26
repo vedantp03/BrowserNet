@@ -81,7 +81,7 @@ function readOrderNews(rows: Rows, { order }: CheckoutProfile, cancelled: boolea
   const { shipment } = order;
   if (shipment === undefined) return news;
   const label = shown(shipment.status, 80);
-  const status = ShipmentSchema.shape.status.options.find((option) => label !== undefined && sameText(shipment.statuses[option], label));
+  const status = ShipmentSchema.shape.status.options.find((option) => label !== undefined && sameText(shipment.statuses[option] ?? "", label));
   if (status === undefined) return news;
   const carrier = shown(shipment.carrier, 80);
   // Real tracking numbers are as long as card numbers, so only core, which knows the card, can tell them apart.

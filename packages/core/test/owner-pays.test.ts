@@ -460,6 +460,20 @@ describe("telling the owner's orders apart", () => {
     expect((await auditOf(service, second)).events.find(({ type }) => type === "policy.order_claimed_twice")?.data).toMatchObject({ purchaseId: first });
   });
 
+  it("does not take a guess that could just as well be about an equal purchase", async () => {
+    const { settle, ids: [first, second] } = await several(2);
+    const unnumbered = (id: string) => storeOrder({ id: `gid://shopify/Order/${id}`, label: undefined, permalinkUrl: `https://${STORE}/orders/${id}` });
+    for (const [id, order] of [[first, "1"], [second, "2"]] as const) expect((await settle(id, { kind: "order", order: unnumbered(order) })).state).toBe("confirmed");
+    // Shop shows one of the two orders so far, and nobody can tell whose it is.
+    const seen = { ...unnumbered("2"), label: "#1001", status: "cancelled" as const };
+    expect(await settle(second, { kind: "order", isGuess: true, order: seen })).toMatchObject({ state: "confirmed", order: { status: "placed" } });
+    expect((await settle(second, { kind: "order", isGuess: true, order: seen })).order).not.toHaveProperty("label");
+    // The checkout knows.
+    expect((await settle(first, { kind: "order", order: { ...unnumbered("1"), label: "#1001" } })).order?.label).toBe("#1001");
+    // By then, only one is left without a number.
+    expect((await settle(second, { kind: "order", isGuess: true, order: { ...unnumbered("2"), label: "#1002" } })).order?.label).toBe("#1002");
+  });
+
   it("does not follow somebody else's order for one without a number", async () => {
     const { service, answers, settle, ids: [first, second] } = await several(2);
     const { label: _, ...unnamed } = storeOrder({ id: "gid://shopify/Order/1", permalinkUrl: `https://${STORE}/` });
