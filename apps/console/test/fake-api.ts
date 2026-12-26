@@ -128,7 +128,7 @@ export async function startFakeApi(options: { port?: number; token?: string } = 
       const problem = taskToken.endsWith("wrong") ? "Claude did not let BrowserNet start its task." : null;
       if (problem === null) api.helpers = { ...api.helpers, available: api.helpers.available.map((option) => (option.id === agentId ? { ...option, canBeWoken: true } : option)) };
       json(response, 200, { problem });
-    } else if (path === "/v1/agents" && !post) json(response, 200, api.mode === "empty" ? [] : api.agents);
+    } else if (path === "/v1/agents" && !post) json(response, 200, api.agents);
     else if (path === "/v1/agents") {
       const { name } = JSON.parse(body) as { name: string };
       const agent: AgentConnection = { id: `agt_${api.agents.length}`, name, via: "key", connectedAt: new Date().toISOString(), lastUsedAt: null, disconnectedAt: null, signIns: [] };

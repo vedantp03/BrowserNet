@@ -283,11 +283,11 @@ There are two ways to sign in:
   When Shop cannot be asked, the token stays in use until it is over, and nothing is forgotten.
 - With the public client ID that Shop offers for prototypes, it uses the device flow.
   The page works on any device, and the owner signs in again after an hour, because there is nothing to renew it with.
-  This is for a BrowserNet without a registration, and for every link that goes to the owner's phone: a page that leads back to `localhost` cannot be finished there, and Shop refuses the device flow to a registration (`unauthorized_client`, tried in December 2026).
-  Once the console has a public address, the first way works on the phone too, on the Connections page.
-  Links in texts stay with the device flow, because they open without a sign-in at BrowserNet.
-  With the first way, somebody could then send their own link to somebody else and get that person's Shop account connected to theirs.
-  An owner whose connection from a text has ended is told the address of that page.
+  This is for a BrowserNet without a registration, and for one without a public address: a page that leads back to `localhost` cannot be finished on a phone, and Shop refuses the device flow to a registration (`unauthorized_client`, tried in December 2026).
+
+With a registration and a public address, the owner's texts lead to `/connections/shop` in the console, where the first way starts and ends.
+That address is the same for everybody and holds nothing, so it works at any time, and it asks for the owner's sign-in at BrowserNet.
+A texted link that opened Shop's page by itself would be a risk: somebody could send theirs to somebody else and get that person's Shop account connected to their own.
 
 The registration's secret comes from `.env` or the environment, goes only to Shop's token and revoke addresses, and is kept from the console's process.
 
@@ -467,6 +467,7 @@ It then comes for the text in the second way, and goes on waiting for a while, s
 What is sent to wake it only names the text and never holds it, because the agent gets that with its own credentials.
 
 - Claude has cloud tasks with an address of their own (`POST /v1/claude_code/routines/{id}/fire`).
+  Claude's app on a phone does not show that address, so the console also takes the address of the task's own page, which holds the same ID.
   The owner makes one and gives BrowserNet its address and token on the Texts page.
   The address has to be Anthropic's own, so that the token goes nowhere else, and the token can only start that one task.
   It is kept with the owner's other secrets, encrypted where people share a BrowserNet, and is never shown again.
@@ -535,6 +536,7 @@ The owner is asked for their Shop account when a purchase is `on_hold`, whoever 
 - LINK gets a link with a new code, because whoever asks has no use for the one before.
   Everything else repeats the link that is out, because the owner may be on its page.
   When the owner says that Shop shows another code, they are told not to allow it, also when an agent answers their other texts.
+  BrowserNet's own page has neither a code nor an end, so there the same link is texted each time, and a restart changes nothing.
 - NO drops the newest item that waits when no other question is open, and the answer names it and what still waits.
   An agent that has spoken since then gets the NO instead, because it can be an answer to what it said.
 - Fixed rules cannot tell small talk from a search, and people talk about the link while an item waits for it.
@@ -543,6 +545,7 @@ The owner is asked for their Shop account when a purchase is `on_hold`, whoever 
   The waiting item is only dropped once something else was found.
   When the owner's agent looks for something else, it says itself whether that comes instead of the waiting item or as well.
 - When the owner declines at Shop or the link runs out, they are told, and what waits keeps waiting.
+  After BrowserNet's own page, they read it there and not in a text.
   A link does not outlive the process that made it, so the owner gets a new one after a restart if the old one would still have worked.
 - What BrowserNet has settled about Shop without the agent is told to it with the next text, so it does not go by an older state.
 - When Shop ends the connection while an order is being followed, the owner is told, because a cancellation would go unnoticed.

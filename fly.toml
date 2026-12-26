@@ -13,6 +13,8 @@ swap_size_mb = 512
 [env]
   # Has to be the address that people open. With a domain of your own, change it here.
   BROWSERNET_PUBLIC_URL = "https://browsernet.fly.dev"
+  # "real" needs a database of its own, as README.md says under "Real purchases".
+  BROWSERNET_MONEY = "play"
   BROWSERNET_VISITOR_HEADER = "fly-client-ip"
   # Traffic costs $0.02 a GB, and strangers can cause it. This keeps it under $2 a month.
   BROWSERNET_MAX_DAILY_MB = "3000"

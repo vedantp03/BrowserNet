@@ -2,6 +2,7 @@ import { CatalogError, type Purchase } from "@browsernet/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { HelperError, type TextHelper } from "../src/index.ts";
 import { isClearlySearch, readAboutShop } from "../src/read.ts";
+import { accountContext } from "../src/wording.ts";
 import { FakeAccount, MERCHANT, open, order, product, World } from "./world.ts";
 
 const FOUND = 'I found "Keyboard one", $50.00 before delivery and taxes.';
@@ -267,20 +268,72 @@ describe("connecting Shop by text", () => {
     expect(await text("link")).toEqual([LINK(1, "Connect your Shop account here:", false)]);
   });
 
-  it("names the page where a connection lasts to an owner who has just lost one", async () => {
-    const page = "https://browsernet.example/connections";
-    const { world, account, text, hears } = await openWithShop({ lastingConnectUrl: page });
-    const stays = `To stay connected, connect Shop on this page instead:\n${page}`;
-    // Not to somebody who connects for the first time. One link is enough then.
-    expect(await text("keyboard")).toEqual([LINK(1)]);
-    await account.approve();
-    await hears(/^"Keyboard one"\n/);
-    await text("yes");
-    world.order = order();
-    await hears(/^Ordered/);
-    await account.end();
-    await hears(/^Shop has ended our connection, so I cannot see news about your orders[^\n]*on this page instead:\nhttps:\/\/browsernet\.example\/connections$/);
-    expect((await text("usb hub under $70")).at(-1)).toBe(`${LINK(2, `${FOUND} Shop has ended our connection. Connect it again here:`)}\n${stays}`);
+  describe("with a page of BrowserNet's own, where a connection lasts", () => {
+    const page = "https://browsernet.example/connections/shop";
+    const PAGE = (why: string, hasItem = true): string => `${why}\n${page}\nIt stays connected from then on${hasItem ? ", and I go on with your item by myself" : ""}. Text LINK to get this link again${hasItem ? ", or NO to drop the item" : ""}.`;
+
+    it("texts that page instead of one of Shop's, and goes on with the same item once Shop is connected there", async () => {
+      const { world, account, text, heard, hears } = await openWithShop({ connectPageUrl: page });
+      expect(await text("keyboard")).toEqual([PAGE(`${FOUND} ${NEEDED}`)]);
+      expect(await text("link")).toEqual([PAGE("Connect your Shop account here:")]);
+      // A page has no code to compare, whatever the owner means by it.
+      for (const said of ["what is the code", "it shows another code", "done"]) expect(await text(said), said).toEqual([PAGE("Shop is not connected yet. Do it here:")]);
+      // Shop was never asked for a link that ends.
+      expect(account.asked).toEqual([]);
+      account.lastsMs = null;
+      await account.approve();
+      await hears(/^"Keyboard one"\n\$56\.00/);
+      expect(heard().slice(-2)[0]).toBe("Shop is connected. I am getting the full price now.");
+      expect(world.searches).toHaveLength(1);
+    });
+
+    it("is not over after a few minutes, and not after a restart", async () => {
+      const { world, account, text, heard, hears, quiet, restart } = await openWithShop({ connectPageUrl: page });
+      await text("keyboard");
+      world.now += 3 * 60 * 60_000;
+      const before = heard().length;
+      await restart();
+      await quiet();
+      expect(heard()).toHaveLength(before);
+      account.lastsMs = null;
+      await account.approve();
+      await hears(/^Shop is connected\. I am getting the full price now\./);
+    });
+
+    it("says that it worked to somebody who comes back to the link much later, and does not take their other words for it", async () => {
+      const { world, account, text, heard, hears, quiet, restart } = await openWithShop({ connectPageUrl: page });
+      expect(await text("link")).toEqual([PAGE("Connect your Shop account here:", false)]);
+      expect(await text("it does not work")).toEqual([PAGE("Here is the link again. If it does not open, copy it into Safari:", false)]);
+      expect((await text("thanks")).join()).not.toMatch(/Shop is connected|connections\/shop/);
+      world.now += 60 * 60_000;
+      expect((await text("done")).join()).not.toContain(page);
+      world.now += 48 * 60 * 60_000;
+      const before = heard().length;
+      await restart();
+      await quiet();
+      expect(heard()).toHaveLength(before);
+      account.lastsMs = null;
+      await account.approve();
+      await hears(/^Shop is connected\. Text me what you want\.$/);
+    });
+
+    it("names it to an owner whose connection has ended", async () => {
+      const { world, account, text, heard, hears } = await openWithShop({ connectPageUrl: page });
+      await text("keyboard");
+      await account.approve();
+      await hears(/^"Keyboard one"\n/);
+      await text("yes");
+      world.order = order();
+      await hears(/^Ordered/);
+      await account.end();
+      await vi.waitFor(() => expect(heard().at(-1)).toBe(`Shop has ended our connection, so I cannot see news about your orders, such as a cancellation. Connect it again here:\n${page}`));
+      expect((await text("usb hub under $70")).at(-1)).toBe(PAGE(`${FOUND} Shop has ended our connection. Connect it again here:`));
+    });
+
+    it("tells the owner's agent that the link keeps working", async () => {
+      expect(accountContext(false, "page")).toMatch(/keeps working/);
+      expect(accountContext(false, "page")).not.toMatch(/minutes|code/);
+    });
   });
 
   it("stays silent after a stop, and leaves an open question alone", async () => {
@@ -376,7 +429,7 @@ describe("connecting Shop by text", () => {
     for (const words of ["is this legit?", "what's shop?", "i dont have a shop account"]) expect(await text(words)).toEqual([expect.stringMatching(/^Many online stores use Shop [^]*NO to drop the item\.$/)]);
     for (const words of ["where is the link?", "link expired", "link pls", "resend link"]) expect((await text(words))[0]).toContain("Connect your Shop account here:");
     for (const words of ["I allowed it", "approved", "all set", "yeah its done", "sí"]) expect((await text(words))[0]).toContain("Shop is not connected yet. Do it here:");
-    expect(await text("ok")).toEqual(["OK. I go on by myself as soon as Shop is connected. Text LINK for a new link."]);
+    expect(await text("ok")).toEqual(["OK. I go on by myself as soon as Shop is connected. Text LINK for a link."]);
     expect(world.searches).toHaveLength(1);
     expect((await purchases()).map(({ state }) => state)).toEqual(["on_hold"]);
     expect(account.links).toBe(5);
@@ -449,7 +502,7 @@ describe("connecting Shop by text", () => {
 });
 
 describe("talking while something waits for Shop", () => {
-  const WAITS = '"Keyboard one" ($50.00 before delivery and taxes) is waiting for your Shop account. Text LINK for a new link, ';
+  const WAITS = '"Keyboard one" ($50.00 before delivery and taxes) is waiting for your Shop account. Text LINK for a link, ';
 
   it("keeps the item and searches for nothing, whatever small talk comes", async () => {
     const { world, text, purchases } = await openWithShop();
@@ -534,7 +587,7 @@ describe("talking while something waits for Shop", () => {
     await claudeAsks("two");
     await vi.waitFor(() => expect(heard().at(-1)).toContain('Claude picked "Keyboard two"'));
     await quiet();
-    expect(await text("forget the keyboard")).toEqual(['"Keyboard two" and "Keyboard one" are waiting for your Shop account. Text LINK for a new link, or NO to drop "Keyboard two".']);
+    expect(await text("forget the keyboard")).toEqual(['"Keyboard two" and "Keyboard one" are waiting for your Shop account. Text LINK for a link, or NO to drop "Keyboard two".']);
     expect(await text("forget the first one")).toEqual([expect.stringContaining('I dropped "Keyboard one".')]);
     expect((await purchases()).map(({ state }) => state)).toEqual(["on_hold", "abandoned"]);
   });
@@ -543,7 +596,7 @@ describe("talking while something waits for Shop", () => {
     const { world, text, turns, picks, purchases } = await openWithHelper();
     turns.push(async () => (await picks("one"), "One."), () => Promise.reject(new HelperError("You have reached your limit.")), () => Promise.reject(new HelperError("You have reached your limit.")));
     await text("a keyboard");
-    expect(await text("how long will the delivery take")).toEqual(['Claude did not answer. You have reached your limit. "Keyboard one" (picked by Claude, $50.00 before delivery and taxes) is waiting for your Shop account. Text LINK for a new link, or NO to drop the item.']);
+    expect(await text("how long will the delivery take")).toEqual(['Claude did not answer. You have reached your limit. "Keyboard one" (picked by Claude, $50.00 before delivery and taxes) is waiting for your Shop account. Text LINK for a link, or NO to drop the item.']);
     expect(world.searches).toEqual([]);
     expect((await purchases()).map(({ state }) => state)).toEqual(["on_hold"]);
     // A new wish is not about what the agent picked. Both wait after it.
@@ -578,18 +631,18 @@ describe("talking while something waits for Shop", () => {
     const { text, turns, picks } = await openWithHelper();
     turns.push(async () => (await picks("one"), "One."));
     await text("a keyboard");
-    expect(await text("help")).toEqual(['"Keyboard one" is waiting for your Shop account. LINK gets you a new link for it, DONE has me look again, and NO drops the item. STOP ends all texts from me. Text anything else in your own words, and Claude answers. Nothing is bought before your YES.']);
+    expect(await text("help")).toEqual(['"Keyboard one" is waiting for your Shop account. LINK gets you a link for it, DONE has me look again, and NO drops the item. STOP ends all texts from me. Text anything else in your own words, and Claude answers. Nothing is bought before your YES.']);
   });
 
   it("gets along without a name for the item", async () => {
     const { world, text, claudeAsks, heard, quiet } = await openWithShop();
     world.isListed = false;
     expect(await text("keyboard")).toEqual([LINK(1, `I found something for you. ${NEEDED}`)]);
-    expect(await text("what item?")).toEqual(["Your item is waiting for your Shop account. Text LINK for a new link, or NO to drop the item."]);
+    expect(await text("what item?")).toEqual(["Your item is waiting for your Shop account. Text LINK for a link, or NO to drop the item."]);
     await claudeAsks("two");
     await vi.waitFor(() => expect(heard().at(-1)).toBe("Claude picked something for you. My last link for Shop works for that too. Text LINK for a new one, or NO to drop the last one."));
     await quiet();
-    expect(await text("which items?")).toEqual(["2 items are waiting for your Shop account. Text LINK for a new link, or NO to drop the last one."]);
+    expect(await text("which items?")).toEqual(["2 items are waiting for your Shop account. Text LINK for a link, or NO to drop the last one."]);
     expect(await text("no")).toEqual(["OK, I dropped your item. Your item is still open. Text NO to drop that too."]);
   });
 

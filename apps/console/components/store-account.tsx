@@ -38,9 +38,9 @@ export function ConnectShop({ account, now }: { account: StoreAccountStatus; now
   }
   return (
     <>
-      <p>BrowserNet uses it to fill in your delivery address and to follow your orders. You sign in on Shop’s own page, and BrowserNet never sees your password or your cards.</p>
+      <p>Shop is Shopify’s shopping app. BrowserNet uses your account there to fill in your delivery address and to follow your orders. You sign in on Shop’s own page, and BrowserNet never sees your password or your cards.</p>
       <Problem text={account.problem} />
-      <ActionButton action={connectShop} busy="Asking Shop" primary>
+      <ActionButton action={connectShop} busy="Opening Shop" primary>
         Connect Shop
       </ActionButton>
     </>
@@ -62,7 +62,7 @@ export async function StoreAccountSheet({ account, now }: { account: StoreAccoun
             </p>
           )}
           <Problem text={account.problem} />
-          <p className="note">This is the preferred address in your Shop account. Change it there.</p>
+          {account.deliverTo !== null && <p className="note">This is the preferred address in your Shop account. Change it there.</p>}
         </Row>
         <Row label="Connection">
           {account.connectedAt !== null && <p>Connected on {dayTime(account.connectedAt)}.</p>}

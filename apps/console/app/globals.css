@@ -590,6 +590,11 @@ blockquote::after {
   margin-top: 0.5rem;
 }
 
+/* A page about one thing to do. */
+.one-thing > * + * {
+  margin-top: 1rem;
+}
+
 .after-form {
   max-width: 38rem;
   margin-top: 1.5rem;
@@ -749,12 +754,26 @@ dd > .only-touch:first-child + .only-mouse {
   margin: 0.375rem;
 }
 
+.copy-long {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.copy-long pre {
+  max-height: 6.5rem;
+}
+
+.copy-long .button {
+  justify-self: start;
+  margin: 0.75rem 1rem;
+}
+
 .setups {
   background: var(--sheet);
   border-top: 2px solid var(--ink);
 }
 
 .setups details {
+  scroll-margin-top: 1rem;
   border-bottom: 1px solid var(--rule);
 }
 
@@ -1156,7 +1175,7 @@ dd > .external:not(.button) {
   counter-reset: step;
 }
 
-.steps li {
+.steps > li {
   position: relative;
   padding: 0.75rem 0 0.75rem 2rem;
   border-top: 1px solid var(--rule);
@@ -1167,11 +1186,23 @@ dd > .external:not(.button) {
 .steps li > .only-touch,
 .steps li > .only-mouse,
 .steps li > .action,
-.steps li > .callout {
+.steps li > .setups,
+.steps li > .callout,
+[role="status"] > .callout + p {
   margin-top: 0.75rem;
 }
 
-.steps li::before {
+.steps li > ul {
+  margin-top: 0.5rem;
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+
+.steps li > ul > li + li {
+  margin-top: 0.25rem;
+}
+
+.steps > li::before {
   position: absolute;
   left: 0;
   content: counter(step);

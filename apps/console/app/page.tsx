@@ -1,7 +1,7 @@
-import type { StoreAccountStatus } from "@browsernet/contracts";
+import type { AppInfo, StoreAccountStatus, TextHelperOption } from "@browsernet/contracts";
 import type { Metadata } from "next";
 import Link from "next/link";
-import { CopyText } from "@/components/copy-text.tsx";
+import { AppChoice, AppSetup } from "@/components/app-choices.tsx";
 import { Countdown } from "@/components/countdown.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
 import { NumberToText } from "@/components/phone-row.tsx";
@@ -10,7 +10,8 @@ import { PurchaseList } from "@/components/purchase-list.tsx";
 import { QuoteRows } from "@/components/quote-rows.tsx";
 import { Row, Sheet } from "@/components/sheet.tsx";
 import { ConnectShop } from "@/components/store-account.tsx";
-import { answerCommand, isOnInternet, NEEDS, PROGRAMS } from "@/lib/agent-apps.ts";
+import { WakeSetup } from "@/components/text-helper.tsx";
+import { type AgentApp, agentApps } from "@/lib/agent-apps.ts";
 import { plural } from "@/lib/format.ts";
 import { groupOpen, headline, inProgress, listVersion, needsWaking, splitCancelled } from "@/lib/purchases.ts";
 import { agentName, FINISHED_LIMIT, loadAgents, loadInfo, loadPurchases, loadStoreAccount, loadTextHelpers, loadTexts } from "@/lib/server.ts";
@@ -38,35 +39,51 @@ function HowToStart() {
   );
 }
 
+/** The steps without links to other pages of BrowserNet, because this one goes on by itself. */
+const stayingHere = (app: AgentApp): AgentApp => ({ ...app, steps: app.steps.map((step) => (step.link?.href.startsWith("/") ? { text: step.text } : step)) });
+
 /** For somebody who has just signed in with their phone. After these two, everything can happen by text. */
-async function FirstSteps({ hasAgent, isAsleep, account, mcpUrl }: { hasAgent: boolean; isAsleep: boolean; account: StoreAccountStatus | null; mcpUrl: string }) {
+async function FirstSteps({ hasAgent, answers, asleep, account, info }: { hasAgent: boolean; /** Whether an agent of theirs is to answer. */ answers: boolean; asleep: TextHelperOption | null; account: StoreAccountStatus | null; info: AppInfo }) {
   const texts = await loadTexts();
+  const apps = agentApps(info);
+  const [online, program] = [apps.filter(({ id }) => id === "claude" || id === "chatgpt").map(stayingHere), apps.find(({ id }) => id === "by-text")];
   return (
     <section aria-labelledby="start-heading" className="block">
       <h2 id="start-heading">How to start</h2>
       <ol className="steps">
         <li>
-          <p className="lead">Connect your shopping agent{hasAgent && !isAsleep && " - done"}</p>
-          {isAsleep && (
+          <p className="lead">Connect your shopping agent{hasAgent && asleep === null && " - done"}</p>
+          {/* The form that was sent is gone by then, so this is what answers it. */}
+          <div role="status">{hasAgent && asleep === null && <p>{answers ? "It can shop for you, and answers when you text." : "It can shop for you."}</p>}</div>
+          {asleep !== null && asleep.app !== null && (
             <>
-              <p>It is connected, and can shop for you. One thing is left to set up before it can answer your texts as well.</p>
-              <Link href="/texts" className="button">
-                Finish that on Texts
-              </Link>
+              <p>
+                It is connected. Last step: let your texts start it.
+                {asleep.app === "claude" && " This needs a paid Claude plan. Without one, skip this. Claude then shops for you when you ask it in its app, and BrowserNet answers your texts by simple rules."}
+              </p>
+              <WakeSetup option={asleep} app={asleep.app} />
             </>
           )}
-          {!hasAgent && (
+          {!hasAgent && asleep === null && (
             <>
-              <p>It finds things, asks for them and answers your texts. It can never approve a purchase.</p>
-              <div className="only-mouse">
-                <p>If you have {PROGRAMS} on this computer, run this line once in a terminal. Then choose Connect on the page that opens.</p>
-                <CopyText text={answerCommand(mcpUrl)} label="Connect an agent on this computer" />
-                <p className="note">{NEEDS}</p>
+              <p>It finds things, asks for them and answers your texts. It can never approve a purchase. Which AI do you use?</p>
+              <div className="setups">
+                {online.map((app) => (
+                  <AppSetup key={app.id} app={app} />
+                ))}
+                {program !== undefined && <AppSetup app={program} onComputer={online.length > 0} />}
+                <AppChoice name="Another one" hint="Cursor, VS Code or anything that supports MCP">
+                  <p>
+                    You need a computer for this. <Link href="/connections#connect">Connections</Link> shows how to connect it. It can shop for you, and answers your texts only while it waits for them.
+                  </p>
+                </AppChoice>
+                <AppChoice name="I do not have one" hint="You need one to go on">
+                  <p>BrowserNet works with your own AI, so you need an account with one. Claude can shop for you with a free account. To answer your texts, it needs a paid plan.</p>
+                  <a className="button" href="https://claude.com/pricing" target="_blank" rel="noopener noreferrer">
+                    See Claude’s plans
+                  </a>
+                </AppChoice>
               </div>
-              <p className="only-touch">{PROGRAMS} connect with one line on your computer, so sign in there too for one of those.</p>
-              <Link href="/connections#connect" className="button">
-                {isOnInternet(mcpUrl) ? "Claude, ChatGPT or another" : "Another agent"}
-              </Link>
             </>
           )}
         </li>
@@ -110,7 +127,8 @@ export default async function PurchasesPage() {
   const onHold = open.filter(({ state }) => state === "on_hold").length;
   const agents = new Map(await Promise.all(waiting.map(async ({ agentId }) => [agentId, await agentName(agentId)] as const)));
   const hasAgent = connections.ok && connections.data.some(({ disconnectedAt }) => disconnectedAt === null);
-  const isAsleep = helpers.ok && needsWaking(helpers.data);
+  const asleep = (helpers.ok && needsWaking(helpers.data) && helpers.data.available.find(({ id }) => id === helpers.data.chosen)) || null;
+  const isAsleep = asleep !== null;
   const isReady = hasAgent && !isAsleep && (account === null || account.state === "connected");
   const now = Date.now();
   const { cancelled, rest } = splitCancelled(finished, now);
@@ -188,7 +206,7 @@ export default async function PurchasesPage() {
           {finished.length === FINISHED_LIMIT && <p className="note">Only the latest {FINISHED_LIMIT} are listed.</p>}
         </section>
       )}
-      {empty && (info.ok && info.data.hasAccounts ? <FirstSteps hasAgent={hasAgent} isAsleep={isAsleep} account={account} mcpUrl={info.data.mcpUrl} /> : <HowToStart />)}
+      {empty && (info.ok && info.data.hasAccounts ? <FirstSteps hasAgent={hasAgent} answers={helpers.ok && helpers.data.chosen !== null} asleep={asleep} account={account} info={info.data} /> : <HowToStart />)}
     </>
   );
 }

@@ -317,7 +317,7 @@ export function describeProblem(problem: Problem): ProblemCopy {
       return {
         title: "BrowserNet's API is not answering",
         sentence: "The console cannot show or approve anything until it is back. Purchases already under way are not affected by this page.",
-        steps: ["Check that the API is running, by default at http://localhost:4100.", "Then try again."],
+        steps: ["Try again in a minute.", "If you run BrowserNet yourself, check that its API is running, by default at http://localhost:4100."],
       };
     case "unauthorized":
       return {

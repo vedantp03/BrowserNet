@@ -44,6 +44,34 @@ async function appAsks(world: World, returnUri = RETURN_TO) {
   return { requestId, ask, token, exchange: (returnTo: string) => token({ grant_type: "authorization_code", code: new URL(returnTo).searchParams.get("code") ?? "", redirect_uri: returnUri, code_verifier: verifier }) };
 }
 
+describe("a real purchase that happens only by text", () => {
+  it("goes from the first text to the receipt, and only the store's word counts as bought", async () => {
+    const world = await openWorld({ playMoney: false, publicUrl: "https://browsernet.example" });
+    const ann = await world.signUp(ANN);
+    const heard = (): string[] => world.photon.textsTo(ANN);
+    const hears = (wanted: RegExp) => until(() => expect(heard().filter((text) => wanted.test(text))).toHaveLength(1));
+    world.photon.receive("wool socks under $30", { from: ANN });
+    await hears(/I need your Shop account[^\n]*\nhttps:\/\/browsernet\.example\/connections\/shop\n/);
+    await world.connectShop(ann);
+    await hears(/^Shop is connected\. I am getting the full price now\.$/);
+    await hears(/\$18\.21[^]*Buy it\? /);
+    expect(heard().join()).not.toContain("play money");
+    world.photon.receive("YES", { from: ANN });
+    await hears(/^Pay \$18\.21 for "Merino Wool Socks[^\n]* here:\nhttps:\/\/\S+\nOnly pay if the page shows \$18\.21\./);
+    // The store has nothing to say yet, and neither has BrowserNet.
+    const { id } = z.array(PurchaseSchema).length(1).parse((await world.call(ann, "GET", "/v1/purchases")).body)[0] ?? { id: "" };
+    expect((await world.call(ann, "POST", `/v1/purchases/${id}/check`)).body).toMatchObject({ state: "handed_off", order: null });
+    expect(heard().filter((text) => text.startsWith("Ordered"))).toEqual([]);
+    world.shop.change = (checkout) => ({ ...checkout, status: "completed", order: { id: "gid://shopify/Order/1052", label: "#1052", permalink_url: `https://${STORE}/orders/1052` } });
+    world.time.ahead += 60_000;
+    await world.call(ann, "POST", `/v1/purchases/${id}/check`);
+    await hears(/^Ordered: "Merino Wool Socks[^\n]* for \$18\.21, order #1052\. [^\n]*I will text you if anything changes\./);
+    // Paid by the owner at the store, and by nobody else.
+    expect(world.shop.received.some(({ tool }) => tool === "complete_checkout")).toBe(false);
+    expect(world.reports).toEqual([]);
+  });
+});
+
 describe("two people on one BrowserNet", () => {
   it("buy next to each other, each with their own agent, Shop account and phone", async () => {
     const world = await openWorld();

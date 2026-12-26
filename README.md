@@ -97,10 +97,12 @@ A store only names its full price once it knows where to deliver, so your item w
 BrowserNet texts you a link and a code for that, also when another agent picked the item.
 Once you have allowed the connection on Shop's page, it goes on with the same item by itself.
 Text LINK when you need a new link, NO to drop the item, and DONE when you have added something that was missing, such as an address.
-Shop ends a connection from a phone after about an hour.
+Shop ends a connection from such a link after about an hour.
 Until you connect it again, BrowserNet cannot get prices or see news about your orders, so it texts you when that happens while an order is under way.
 A connection that you make in the console lasts, if this BrowserNet has [its own registration with Shop](#settings).
 Without a registration, that one ends after about an hour too.
+On the internet, and with a registration, the text has a link to BrowserNet's own page instead.
+You connect Shop there once, and it stays connected.
 
 Apps that run on somebody else's servers, such as ChatGPT or claude.ai in a browser, cannot reach this BrowserNet, because it is not on the internet.
 One that you [put there](#put-it-on-the-internet) shows how to connect them too.
@@ -213,7 +215,7 @@ These accounts are kept apart from the BrowserNet that `npm start` runs, and the
 
 ## Put it on the internet
 
-This puts a BrowserNet with accounts on [Fly.io](https://fly.io), with play money.
+This puts a BrowserNet with accounts on [Fly.io](https://fly.io), with play money until you [change that](#real-purchases).
 Fly.io wants a credit card.
 In December 2026 this cost about $8 a month in Virginia (`iad`), $3.70 for the server and $4 for the smallest database, and a little more in other places.
 Backups fit into the free 5 GB of storage.
@@ -268,9 +270,34 @@ Two BrowserNets that share one would both read and answer every text.
 On the Free plan it costs about $6 a month, because $5 of usage are free.
 Leave out `fly storage create` then, and add the bucket, the address and the keys of some other storage to `.env.fly`, under the names in the table below.
 
+### Real purchases
+
+`BROWSERNET_MONEY` in `fly.toml` says what people pay with, and BrowserNet does not start without it.
+With `real`, everybody pays at the store themselves, on the page that the text after their YES leads to.
+It needs a database of its own, which costs nothing more in the same cluster, so everybody signs up again.
+
+1. Make the database, and have BrowserNet use it.
+   This leaves the accounts with play money where they are.
+
+   ```sh
+   fly mpg databases create <database ID> --name real
+   fly secrets unset --stage BROWSERNET_DATABASE_URL
+   fly mpg attach <database ID> --variable-name BROWSERNET_DATABASE_URL --username fly-user --database real --hide-connection-string
+   ```
+2. In `fly.toml`, set `BROWSERNET_MONEY = "real"`, and for the beginning a low `BROWSERNET_MAX_PURCHASE` and `BROWSERNET_MAX_DAY`.
+3. Run `fly deploy --ha=false`, and make new invitations.
+   Should BrowserNet say that these accounts are for play money, the server has started once in between.
+   Make another database under another name then.
+4. Make a backup right away with `fly ssh console -C "browsernet backup"`.
+   The next one by itself can take a day, because the last one with play money counts too.
+
+### Your own domain
+
 For a domain of your own, run `fly certs add <domain>` and make the records that it shows.
 Then change `BROWSERNET_PUBLIC_URL`, add the new redirect address at Shopify, and deploy again.
 Agents have to be connected again after that, because their address has changed.
+
+### Watch it, and keep backups
 
 Fly.io starts the server again when it stops answering, but tells nobody.
 Let a service such as [UptimeRobot](https://uptimerobot.com) look at `https://<name>.fly.dev/status` every few minutes, and write to you when that fails.
@@ -302,7 +329,8 @@ Elsewhere, the `Dockerfile` works with any server that does the HTTPS in front o
 
 | Variable | Default | |
 | --- | --- | --- |
-| `BROWSERNET_PUBLIC_URL` | none | Where people open it, such as `https://example.com`. Also needs `BROWSERNET_SECRET_KEY` and `BROWSERNET_DATABASE_URL` |
+| `BROWSERNET_PUBLIC_URL` | none | Where people open it, such as `https://example.com`. Also needs `BROWSERNET_SECRET_KEY`, `BROWSERNET_DATABASE_URL` and `BROWSERNET_MONEY` |
+| `BROWSERNET_MONEY` | none | What people pay with: `play` or `real`. BrowserNet with accounts does not start without it, unless it runs with `--play-money` |
 | `BROWSERNET_PUBLIC_PORT` | `8080` | Where it waits for what comes from the internet |
 | `BROWSERNET_VISITOR_HEADER` | none | The header in which the server in front says who the visitor is, such as `fly-client-ip`. It must not let visitors set that themselves |
 | `BROWSERNET_MAX_DAILY_MB` | none | How many MB it may send in one day, and a tenth of that to any one visitor. After that, its pages and its way for agents are closed until midnight UTC, and texts still work |
@@ -357,8 +385,7 @@ npm run build -w @browsernet/console && npm run check:browser -w @browsernet/con
 - Claude Code, Codex, OpenCode and OpenClaw were tried in their versions of December 2026.
   OpenCode 2 cannot be used yet, only OpenCode 1.
   Each is told to leave out everything but BrowserNet's tools in its own way, and a new version can change that, which `npm run check:programs` finds out.
-- Connecting Shop from a phone lasts about an hour, because Shop only lets a registered app stay connected through a page with a public address.
-  On the internet, a connection that you make on the Connections page of your phone lasts, but one from a texted link does not.
+- Without a public address or a registration with Shop, connecting Shop from a phone lasts about an hour.
 - When the practice shop's BrowserNet is killed with SIGKILL, its headless Chrome keeps running and has to be ended by hand.
   It cannot reach any site, because its proxy ends with BrowserNet.
 - Only one BrowserNet process may use a database at a time.

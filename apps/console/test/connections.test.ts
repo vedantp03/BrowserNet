@@ -4,7 +4,7 @@ import { agentApps, desktopConfig } from "../lib/agent-apps.ts";
 import { type ApiProblem, createOwnerApi, type OwnerApi } from "../lib/api.ts";
 import { type ApiSource, answerConnect, chooseHelper, connectPhone, connectStore, createKey, disconnectAgent, disconnectPhone, disconnectStore, sendText, wakeByTask } from "../lib/connections.ts";
 import { type FakeApi, NEW_KEY, NO_PHONE, startFakeApi } from "./fake-api.ts";
-import { APP_INFO, STDIO } from "./fixtures.ts";
+import { APP_INFO, STDIO, STORE_ACCOUNTS } from "./fixtures.ts";
 
 const headers = new Headers({ host: "localhost:4200", origin: "http://localhost:4200" });
 const form = (values: Record<string, string>) => {
@@ -28,6 +28,20 @@ describe("connections against the API", () => {
     expect(fake.account.state).toBe("disconnected");
     expect(await connectStore(headers, source)).toEqual({ kind: "done", value: null });
     expect(fake.account.state).toBe("connecting");
+  });
+
+  it("goes on to Shop right away, unless there is a code to compare first or the address is none", async () => {
+    const expiresAt = new Date(Date.now() + 600_000).toISOString();
+    const url = "https://accounts.shop.app/oauth/authorize?state=abc";
+    for (const [signIn, value] of [
+      [{ url, code: null, expiresAt }, url],
+      [{ url, code: "WXYZ-2345", expiresAt }, null],
+      [{ url: "https://owner:secret@shop.example/", code: null, expiresAt }, null],
+    ] as const) {
+      const api = createOwnerApi({ apiUrl: fake.url, ownerToken: new Secret(fake.token) });
+      const answer = async () => ({ ok: true as const, data: { ...STORE_ACCOUNTS.connecting, signIn } });
+      expect(await connectStore(headers, async () => ({ ok: true, api: { ...api, connectStore: answer } }))).toEqual({ kind: "done", value });
+    }
   });
 
   it("makes a key under a name that fits, and hands it over once", async () => {
@@ -91,18 +105,34 @@ describe("connections against the API", () => {
     const address = "https://api.anthropic.com/v1/claude_code/routines/trig_01AbC/fire";
     const token = `sk-ant-oat01-${"x".repeat(40)}`;
     const command = `curl -X POST ${address} \\\n  -H "Authorization: Bearer ${token}" -H "anthropic-version: 2026-10-21"`;
-    for (const given of [{ address, token }, { address: ` ${address}\n`, token: `Bearer ${token}` }, { address: command, token: "" }]) {
+    for (const given of [
+      { address, token },
+      { address: ` ${address}\n`, token: `Bearer ${token}` },
+      { address: command, token: "" },
+      // What a phone has: the address of the task's page, or its ID.
+      { address: "https://claude.ai/code/routines/trig_01AbC", token },
+      { address: "BrowserNet texts https://claude.ai/code/routines/trig_01AbC?tab=runs#latest", token },
+      { address: " trig_01AbC ", token },
+      { address: "claude.ai/code/routines/trig_01AbC/", token },
+      { address: "Claude.ai/code/routines/trig_01AbC.", token },
+      { address: "“trig_01AbC”.", token },
+      { address: token, token: "https://claude.ai/code/routines/trig_01AbC" },
+    ]) {
       fake.requests.length = 0;
       expect(await wakeByTask(headers, form({ agentId: "agt_1", ...given }), source)).toEqual({ kind: "done", value: null });
       expect(fake.requests).toEqual([{ method: "POST", path: "/v1/texts/helpers/task", body: JSON.stringify({ agentId: "agt_1", address, token }) }]);
     }
     expect(await wakeByTask(headers, form({ agentId: "agt_1", address, token: `${token}wrong` }), source)).toEqual({ kind: "refused", message: "Claude did not let BrowserNet start its task." });
     fake.requests.length = 0;
-    for (const bad of ["https://evil.example/v1/claude_code/routines/trig_1/fire", "http://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "https://api.anthropic.com.evil.example/v1/claude_code/routines/trig_1/fire", "https://api.anthropic.com/v1/messages/fire", `${address}/more`]) {
-      expect(await wakeByTask(headers, form({ agentId: "agt_1", address: bad, token }), source), bad).toMatchObject({ kind: "refused", message: expect.stringContaining("not a Fire URL") });
+    for (const bad of ["https://evil.example/v1/claude_code/routines/trig_1/fire", "http://api.anthropic.com/v1/claude_code/routines/trig_1/fire", "https://api.anthropic.com.evil.example/v1/claude_code/routines/trig_1/fire", "https://api.anthropic.com/v1/messages/fire", `${address}/more`, "https://claude.ai.evil.example/code/routines/trig_1", "http://claude.ai/code/routines/trig_1", "https://claude.ai/code/routines", "https://claude.ai/code/session_01AbC", "my trig_1 task", "https://claude.ai/code/routines/trig_1…", "https://claude.ai/code/routines/trig_1...", "https://evil.example/claude.ai/code/routines/trig_1", "notclaude.ai/code/routines/trig_1"]) {
+      expect(await wakeByTask(headers, form({ agentId: "agt_1", address: bad, token }), source), bad).toMatchObject({ kind: "refused", message: expect.stringContaining("not a link to a task in Claude") });
     }
     expect(await wakeByTask(headers, form({ agentId: "agt_1", address, token: "hunter2" }), source)).toMatchObject({ kind: "refused", message: expect.stringContaining("not a token") });
-    expect(await wakeByTask(headers, form({ agentId: "agt_1", address: "", token }), source)).toMatchObject({ kind: "refused", message: expect.stringMatching(/^The Fire URL is missing\./) });
+    expect(await wakeByTask(headers, form({ agentId: "agt_1", address: "", token }), source)).toMatchObject({ kind: "refused", message: expect.stringMatching(/^The link to the task is missing\./) });
+    // One that never ends may not keep everybody else waiting.
+    const before = performance.now();
+    for (const field of ["token", "address"]) expect(await wakeByTask(headers, form({ agentId: "agt_1", address, token, [field]: `x${"\n".repeat(60_000)}trig_1 x` }), source)).toMatchObject({ kind: "refused", message: expect.stringContaining("too long") });
+    expect(performance.now() - before).toBeLessThan(500);
     // The first field first.
     for (const given of [{ address, token: " " }, { address: "", token: "" }]) expect(await wakeByTask(headers, form({ agentId: "agt_1", ...given }), source)).toMatchObject({ kind: "refused", message: expect.stringMatching(/^The token is missing\./) });
     expect(fake.requests).toEqual([]);
@@ -167,10 +197,13 @@ describe("setup steps", () => {
     expect(apps.map(({ id }) => id)).not.toContain("claude");
   });
 
-  it("begin with the one command after which everything happens by text, where BrowserNet does not start agents itself", () => {
-    const [first] = agentApps({ mcpUrl: "https://browsernet.example/mcp", stdio: null, hasAccounts: true });
-    expect(first).toMatchObject({ name: "Claude Code, Codex, OpenCode or OpenClaw", hint: "One line, once. Shops for you and answers your texts" });
-    expect(first?.steps[0]?.copy).toBe("curl -fsSL https://browsernet.example/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs --stay");
+  it("begin with what works in any browser, and then the one command, where BrowserNet does not start agents itself", () => {
+    const online = agentApps({ mcpUrl: "https://browsernet.example/mcp", stdio: null, hasAccounts: true });
+    expect(online.slice(0, 3).map(({ id }) => id)).toEqual(["claude", "chatgpt", "by-text"]);
+    const [first] = agentApps({ mcpUrl: "http://localhost:4100/mcp", stdio: null, hasAccounts: true });
+    expect(first?.id).toBe("by-text");
+    expect(online[2]).toMatchObject({ name: "Claude Code, Codex, OpenCode or OpenClaw", hint: "One line, once. Shops for you and answers your texts" });
+    expect(online[2]?.steps[0]?.copy).toBe("curl -fsSL https://browsernet.example/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs --stay");
     expect(apps.map(({ id }) => id)).not.toContain("by-text");
   });
 

@@ -15,6 +15,10 @@ export async function GET(request: NextRequest): Promise<Response> {
     const [agents, account] = await Promise.all([loadAgents(), loadStoreAccount()]);
     return agents.ok && account.ok ? answer(connectionsVersion(agents.data, account.data)) : failed([agents, account]);
   }
+  if (request.nextUrl.searchParams.has("shop")) {
+    const account = await loadStoreAccount();
+    return account.ok ? answer(connectionsVersion([], account.data)) : failed([account]);
+  }
   if (request.nextUrl.searchParams.has("texts")) {
     const [texts, account, helpers] = await Promise.all([loadTexts(), loadStoreAccount(), loadTextHelpers()]);
     return texts.ok && account.ok && helpers.ok ? answer(textsVersion(texts.data, account.data, helpers.data)) : failed([texts, account, helpers]);

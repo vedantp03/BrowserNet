@@ -144,7 +144,7 @@ export async function openSpace<P extends Phone>({ service, catalog, storeAccoun
     agentName: (id) => agents.list().find((agent) => agent.id === id)?.name ?? (id === TEXT_AGENT.id ? TEXT_AGENT.name : "One of your agents"),
     helper: () => answering.current(),
     phone: () => phone?.status() ?? null,
-    ...(connectionsUrl !== undefined && { connectionsUrl, ...(isShopLasting && { lastingConnectUrl: connectionsUrl }) }),
+    ...(connectionsUrl !== undefined && { connectionsUrl, ...(isShopLasting && { connectPageUrl: `${connectionsUrl}/shop` }) }),
     store: files.texts,
   });
   texts = shopper;

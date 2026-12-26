@@ -23,5 +23,5 @@ RUN printf '#!/bin/sh\nset -e\ncd /app\nname="$1"\nshift\nexec npm run --silent 
   && touch apps/console/.next/BUILD_ID
 USER node
 EXPOSE 8080
-# Without --play-money, people pay at the stores for real. That needs a database of its own.
-CMD ["node", "--import", "tsx", "apps/api/src/main.ts", "--accounts", "--play-money", "--no-open"]
+# BROWSERNET_MONEY says whether people pay at the stores for real.
+CMD ["node", "--import", "tsx", "apps/api/src/main.ts", "--accounts", "--no-open"]

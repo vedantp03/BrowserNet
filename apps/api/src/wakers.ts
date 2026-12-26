@@ -47,7 +47,7 @@ const TROUBLE: Record<WakeTrouble, string> = {
 };
 /** What the owner reads where they have just entered the address and the token. */
 const NOT_SAVED = {
-  refused: "Claude did not accept these. Copy the Fire URL again, and make a new token with Regenerate. A task that is paused has to be turned on first.",
+  refused: "Claude did not accept these. Copy the link to the task again, and make a new token in its API trigger. A task that is paused has to be turned on first.",
   limit: "Claude has reached its limit for this hour, so BrowserNet could not try this. Try again later.",
   failed: "Claude could not start the task just now. Try again in a moment.",
 } as const;

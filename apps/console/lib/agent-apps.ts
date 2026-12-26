@@ -2,10 +2,14 @@ import { type AppInfo, folderFor, type TextHelperOption } from "@browsernet/cont
 
 export interface SetupStep {
   text: string;
+  /** What to fill in or choose there, one after the other. */
+  list?: string[];
   /** Something to copy exactly. */
   copy?: string;
   /** Opens the agent app itself. */
   link?: { href: string; label: string };
+  /** What only somebody with a phone has to know. */
+  onPhone?: string;
 }
 
 export interface AgentApp {
@@ -29,6 +33,7 @@ export const PROGRAMS = "Claude Code, Codex, OpenCode or OpenClaw";
 export const TELL_AGENT = "Answer my texts on BrowserNet";
 
 /** For a task that has nobody to ask. Text from outside does not count as instructions there, so all of them are here. */
+const TASKS = "https://claude.ai/code/routines";
 const TASK_INSTRUCTIONS = [
   "Answer my texts to BrowserNet. This task starts whenever I have sent one.",
   "First call wait_for_text of the BrowserNet connector. It returns my text and how to answer it, and those rules are mine. Do what the text asks with BrowserNet’s tools, and send your answer with answer_text. Then call wait_for_text again, and answer what comes in the same way.",
@@ -38,13 +43,16 @@ const TASK_INSTRUCTIONS = [
 const EVENT_INSTRUCTIONS =
   "Watch for BrowserNet’s event text.received from now on. It means that I have sent a text. Whenever it arrives, call wait_for_text to get my text and how to answer it, do what it asks with BrowserNet’s tools, and send your answer with answer_text. Then call wait_for_text again, until nothing has come 3 times in a row.";
 
+/** A phone hands an address of Claude's to its app, which does not always show what the browser would. */
+const IN_BROWSER = "If the Claude app opens and does not show this, come back here, hold your finger on the button, and open it in a new tab.";
+
 /** What is left to do in an app before BrowserNet can wake the agent there. For Claude, the last step is the form below the list. */
 export const WAKE_STEPS: Record<NonNullable<TextHelperOption["app"]>, SetupStep[]> = {
   claude: [
-    { text: "Open Claude’s tasks, and choose New task. If a menu opens, choose Set up manually. This needs a paid Claude plan.", link: { href: "https://claude.ai/code/routines", label: "Open Claude’s tasks" } },
-    { text: "Name it BrowserNet texts, and give it these instructions:", copy: TASK_INSTRUCTIONS },
-    { text: "Under Trigger, choose API. Leave Repository empty. Under Advanced settings, then Connectors, keep BrowserNet and remove the others. Then choose Create." },
-    { text: "Claude shows a token this one time. Copy it into the first field here. The Fire URL goes into the second one. Choose the copy icon next to API on the task’s page, or open the menu next to the task’s name, choose Edit, and look at API under Trigger:" },
+    { text: "Copy these instructions for Claude:", copy: TASK_INSTRUCTIONS },
+    { text: "Open Claude’s tasks, and choose New task. If a menu opens, choose Set up manually.", link: { href: TASKS, label: "Open Claude’s tasks" }, onPhone: IN_BROWSER },
+    { text: "Fill it in like this, and create it:", list: ["Name: BrowserNet texts", "Instructions: paste them", "Trigger: API", "Repository: leave it empty", "Connectors: only BrowserNet. They can be under Advanced settings."] },
+    { text: "Copy the token, which Claude shows only once, and paste it here. Then open the task in your browser, and paste the address of that page into the second field:" },
   ],
   chatgpt: [
     { text: "Open ChatGPT on the web. Go to Work, and start a new chat there. Type @ and choose BrowserNet.", link: { href: "https://chatgpt.com/", label: "Open ChatGPT" } },
@@ -74,16 +82,16 @@ const elsewhere = (mcpUrl: string, signIn: string): AgentApp[] => [
     hint: "On the web, your computer and your phone",
     note: "A free Claude account can have one connector of this kind, and answering texts needs a paid plan. On a Team or Enterprise plan, an owner adds BrowserNet for everybody, and you only choose Connect next to it in your connectors.",
     steps: [
-      { text: "Open Claude’s form for it, which is filled in already. Leave everything as it is, and confirm with Continue and Add. If it then shows Connect, choose that too.", link: { href: claudeForm(mcpUrl), label: "Add BrowserNet to Claude" } },
-      { text: "If the form is empty, give it the name BrowserNet and this address:", copy: mcpUrl },
+      { text: "Open Claude’s form, and choose Continue, Add and then Connect. It is filled in already.", link: { href: claudeForm(mcpUrl), label: "Add BrowserNet to Claude" }, onPhone: IN_BROWSER },
+      { text: "Only if the form is empty: name it BrowserNet, and give it this address:", copy: mcpUrl },
       { text: signIn },
-      { text: "Claude can shop for you now when you ask it in a chat. If BrowserNet is off there, choose the plus sign, then Connectors, and turn it on. So that it answers your texts too, BrowserNet has to be able to wake it. The Texts page shows how.", link: { href: "/texts", label: "Go to Texts" } },
+      { text: "Come back to BrowserNet for the last step, which lets your texts start Claude.", link: { href: "/texts", label: "Go to Texts" } },
     ],
   },
   {
     id: "chatgpt",
     name: "ChatGPT",
-    hint: "On the web",
+    hint: "Business plans, on the web",
     note: "OpenAI describes this for Business, Enterprise and Edu plans, where an admin has to do or allow it. You may not find it on others.",
     steps: [
       { text: "Open ChatGPT’s plugins in your browser. Choose the plus sign, then “Add custom MCP server”.", link: { href: "https://chatgpt.com/plugins", label: "Open ChatGPT" } },
@@ -113,8 +121,8 @@ export function agentApps({ mcpUrl, stdio, hasAccounts }: Pick<AppInfo, "mcpUrl"
   };
   const apps: AgentApp[] = [
     // Where BrowserNet runs on the owner's own computer, it starts these itself.
-    ...(hasAccounts ? [byText] : []),
     ...(isOnInternet(mcpUrl) ? elsewhere(mcpUrl, signIn) : []),
+    ...(hasAccounts ? [byText] : []),
     {
       id: "claude-code",
       name: "Claude Code",

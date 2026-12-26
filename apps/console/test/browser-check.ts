@@ -261,15 +261,15 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   api.account = STORE_ACCOUNTS.connecting;
   await capture(browser, app.origin, { shopcode: "/connections" });
   api.account = { ...STORE_ACCOUNTS.connecting, signIn: { ...STORE_ACCOUNTS.connecting.signIn, code: null } };
-  await capture(browser, app.origin, { shoplink: "/connections", textsnone: "/texts" });
+  await capture(browser, app.origin, { shoplink: "/connections", textsnone: "/texts", shopopen: "/connections/shop" });
   api.texts = TEXTS;
   api.account = STORE_ACCOUNTS.expired;
-  await capture(browser, app.origin, { shopexpired: "/connections", homeexpired: "/", hold: "/purchases/pur_hold", texts: "/texts" });
+  await capture(browser, app.origin, { shopexpired: "/connections", shopagain: "/connections/shop", homeexpired: "/", hold: "/purchases/pur_hold", texts: "/texts" });
   api.account = STORE_ACCOUNTS.connected;
   const phone = { owner: "+1 ... 0100", number: "+14155550199", problem: null };
   api.helpers = { ...api.helpers, chosen: "claude-code" };
   api.texts = { ...TEXTS, answeredBy: "Claude", phone: { ...phone, state: "connected" } };
-  await capture(browser, app.origin, { textsphone: "/texts" });
+  await capture(browser, app.origin, { textsphone: "/texts", shopdone: "/connections/shop" });
   api.texts = { ...api.texts, phone: { ...phone, state: "trouble", problem: "I cannot reach Photon. Check the internet connection." } };
   await capture(browser, app.origin, { textstrouble: "/texts" });
   api.texts = { ...api.texts, phone: { ...phone, state: "waiting" } };
@@ -285,6 +285,27 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
   api.info = { ...info, hasAccounts: true, stdio: null, mcpUrl: "https://browsernet.example/mcp" };
   api.helpers = { chosen: null, available };
   await capture(browser, app.origin, { answerrules: "/texts" });
+  // Somebody who has just signed in, first without an agent, and then with one that cannot be woken yet.
+  const { agents, account } = api;
+  Object.assign(api, { mode: "empty", agents: [], account: STORE_ACCOUNTS.disconnected });
+  await capture(browser, app.origin, { startnew: "/" });
+  await capture(browser, app.origin, { startopen: "/" }, async (page) => {
+    await page.evaluate(() => {
+      for (const setup of document.querySelectorAll("details")) {
+        setup.removeAttribute("name");
+        setup.open = true;
+      }
+    });
+  });
+  Object.assign(api, { helpers: { chosen: "agt_c", available: [{ ...agent, id: "agt_c", name: "Claude", isListening: false, app: "claude" }] } });
+  await capture(browser, app.origin, { startasleep: "/" });
+  api.agents = agents;
+  await setUpOnPhone(browser, { api, app });
+  api.account = { ...STORE_ACCOUNTS.connected, deliverTo: null };
+  await capture(browser, app.origin, { shopnoaddress: "/connections/shop" });
+  api.helpers = { chosen: null, available: [] };
+  await capture(browser, app.origin, { answernobody: "/texts" });
+  Object.assign(api, { mode: "normal", agents, account });
   api.helpers = { chosen: "agt_a", available };
   await capture(browser, app.origin, { answeragent: "/texts", connecttakes: "/connect/cr_texts" }, (page) => page.evaluate(() => document.querySelectorAll("details").forEach((more) => (more.open = true))));
   api.helpers = { chosen: "agt_b", available };
@@ -300,6 +321,38 @@ async function takePictures(browser: Browser, { api, app }: World): Promise<void
     await capture(browser, app.origin, { [`${app_}${trouble}`]: "/texts" });
   }
   Object.assign(api, { info, helpers: { ...helpers, chosen: null } });
+}
+
+/** The start page with a finger: another choice, a mistake, and the end of it. */
+async function setUpOnPhone(browser: Browser, { api, app }: Pick<World, "api" | "app">): Promise<void> {
+  const asleep = api.helpers;
+  const context = await signedIn(browser, { viewport: { width: 390, height: 660 }, hasTouch: true, isMobile: true });
+  await watch(context);
+  const page = await context.newPage();
+  const { agents } = api;
+  Object.assign(api, { helpers: { chosen: null, available: [] }, agents: [] });
+  await page.goto(app.origin);
+  await page.locator("summary", { hasText: "Claude" }).first().tap();
+  await page.locator("summary", { hasText: "ChatGPT" }).tap();
+  const isInView = await page.waitForFunction(() => {
+    const open = document.querySelector("details[open] summary");
+    return open?.textContent?.includes("ChatGPT") === true && open.getBoundingClientRect().top >= 0 && open.getBoundingClientRect().bottom <= innerHeight;
+  }, undefined, { timeout: 3_000 }).then(() => true, () => false);
+  check("another choice on a phone starts at its title, although the one above it has closed", isInView);
+  Object.assign(api, { helpers: asleep, agents });
+  await page.reload();
+  const lists = await page.locator(".steps li > ul > li").evaluateAll((items) => items.map((item) => getComputedStyle(item, "::before").content));
+  check("only the steps have numbers, not what is listed in one", lists.length > 0 && lists.every((content) => content === "none"), lists.join());
+  await page.getByLabel("Token").fill(`sk-ant-oat01-${"x".repeat(40)}wrong`);
+  await page.getByLabel("Link to the task").fill("https://claude.ai/code/routines/trig_01AbC");
+  await page.getByRole("button", { name: "Try it and save" }).tap();
+  await page.getByText("Claude did not let BrowserNet start its task.").waitFor();
+  check("a refusal has the focus", await page.waitForFunction(() => document.activeElement?.textContent === "Claude did not let BrowserNet start its task.", undefined, { timeout: 3_000 }).then(() => true, () => false));
+  await page.getByLabel("Token").fill(`sk-ant-oat01-${"x".repeat(40)}`);
+  await page.getByRole("button", { name: "Try it and save" }).tap();
+  check("what was saved is confirmed where the form was", await page.getByRole("status").getByText("It can shop for you, and answers when you text.").waitFor({ timeout: 5_000 }).then(() => true, () => false));
+  await context.close();
+  api.helpers = asleep;
 }
 
 async function useIt(browser: Browser, { api, app }: World): Promise<void> {
@@ -503,11 +556,11 @@ async function useIt(browser: Browser, { api, app }: World): Promise<void> {
   // Shop sends the owner back with a code, which goes to the API and leaves the address.
   const finished = () => posts().filter(({ path }) => path === "/v1/store-account/finish");
   await page.goto(`${app.origin}/connections/shop/callback?code=one-time&state=abc`);
-  check("the way back from Shop ends on the connections page", page.url() === `${app.origin}/connections` && finished().at(-1)?.body === JSON.stringify({ state: "abc", code: "one-time" }), page.url());
+  check("the way back from Shop ends on the page about Shop", page.url() === `${app.origin}/connections/shop` && finished().at(-1)?.body === JSON.stringify({ state: "abc", code: "one-time" }), page.url());
   await page.goto(`${app.origin}/connections/shop/callback?error=access_denied&state=abc`);
   check("a no at Shop is passed on too", finished().at(-1)?.body === JSON.stringify({ state: "abc", error: "access_denied" }));
   await page.goto(`${app.origin}/connections/shop/callback?code=one-time`);
-  check("an answer that belongs to no sign-in is dropped", page.url() === `${app.origin}/connections` && finished().length === 2);
+  check("an answer that belongs to no sign-in is dropped", page.url() === `${app.origin}/connections/shop` && finished().length === 2);
 
   // Shopping by text, on the simulated phone.
   await page.goto(`${app.origin}/texts`);
@@ -619,7 +672,7 @@ async function breakIt(browser: Browser, { api, app }: World, bare: RunningConso
   await page.getByText("so this page may be out of date").waitFor({ state: "detached", timeout: 20_000 });
   check("the page says when it lost the API, and recovers", true);
 
-  api.mode = "empty";
+  Object.assign(api, { mode: "empty", agents: [] });
   await capture(browser, app.origin, { empty: "/", metricsempty: "/metrics" });
   api.mode = "down";
   await capture(browser, app.origin, { apidown: "/" });

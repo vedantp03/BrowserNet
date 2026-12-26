@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { unbroken } from "./unbroken.tsx";
 
 /** Text to copy as it is, with a button that does it. */
-export function CopyText({ text, label }: { text: string; label: string }) {
+export function CopyText({ text, label, isLong = false }: { text: string; label: string; isLong?: boolean }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   useEffect(() => {
     if (state === "idle") return;
@@ -22,7 +22,7 @@ export function CopyText({ text, label }: { text: string; label: string }) {
   };
 
   return (
-    <div className="copy">
+    <div className={isLong ? "copy copy-long" : "copy"}>
       <pre tabIndex={0} aria-label={label}>
         <code>{unbroken(text)}</code>
       </pre>

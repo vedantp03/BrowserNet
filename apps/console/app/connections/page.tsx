@@ -1,10 +1,9 @@
 import { type AgentConnection, BY_TEXT, type TextHelpers } from "@browsernet/contracts";
 import type { Metadata } from "next";
 import { ActionButton } from "@/components/action-button.tsx";
-import { KeyMaker } from "@/components/key-maker.tsx";
+import { AppSetup } from "@/components/app-choices.tsx";
 import { LiveRefresh } from "@/components/live-refresh.tsx";
 import { ProblemPage } from "@/components/problem.tsx";
-import { Steps } from "@/components/steps.tsx";
 import { StoreAccountSheet } from "@/components/store-account.tsx";
 import { agentApps, isOnInternet } from "@/lib/agent-apps.ts";
 import { connectionsVersion } from "@/lib/purchases.ts";
@@ -95,18 +94,8 @@ export default async function ConnectionsPage() {
       <section className="block" id="connect" aria-labelledby="connect-heading">
         <h2 id="connect-heading">Connect an agent</h2>
         <div className="setups">
-          {agentApps(info.data).map(({ id, name, hint, steps, note, key }) => (
-            // Only one is open at a time, because they share a name.
-            <details key={id} name="agent-app">
-              <summary>
-                <span className="setup-name">
-                  <span className="lead">{name}</span> <span className="note">{hint}</span>
-                </span>
-              </summary>
-              {note !== undefined && <p className="note">{note}</p>}
-              <Steps steps={steps} of={name} />
-              {key !== undefined && <KeyMaker kind={key} appName={key === "desktop" ? name : "My agent"} />}
-            </details>
+          {agentApps(info.data).map((app) => (
+            <AppSetup key={app.id} app={app} />
           ))}
         </div>
         {!isOnInternet(info.data.mcpUrl) && <p className="note">Apps that run on somebody else’s servers, such as ChatGPT or claude.ai in a browser, cannot reach this BrowserNet, because it is not on the internet.</p>}

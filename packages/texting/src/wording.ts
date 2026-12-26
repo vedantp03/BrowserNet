@@ -227,10 +227,10 @@ export const holdContext = (id: string, isConnected: boolean): string => `[Brows
 /** So that the agent can answer when the owner asks about it. */
 export const otherHoldContext = (purchase: Purchase, picker: string | null): string => `[BrowserNet: something that ${picker === null ? "BrowserNet itself found" : `another agent (${JSON.stringify(theirWords(picker, 60))}) picked`} for the owner also waits for their Shop account (${JSON.stringify(itemWords(purchase))}). You cannot change that one.]`;
 /** What the agent would otherwise only know from texts that it cannot see. */
-export const accountContext = (isConnected: boolean, linkMinutes: number | null): string =>
+export const accountContext = (isConnected: boolean, linkMinutes: number | "page" | null): string =>
   isConnected
     ? "[BrowserNet: the owner's Shop account is connected.]"
-    : `[BrowserNet: the owner's Shop account is not connected. ${linkMinutes === null ? "No link is open. When you pick something that needs the account, they are texted one right after your answer, without asking for it. At other times they get one when they text LINK." : `They were texted a link to Shop's own page, with a code that Shop shows there too. It works for ${linkMinutes} more minutes, and they get a new one when they text LINK.`}]`;
+    : `[BrowserNet: the owner's Shop account is not connected. ${linkMinutes === null ? "No link is open. When you pick something that needs the account, they are texted one right after your answer, without asking for it. At other times they get one when they text LINK." : linkMinutes === "page" ? "They were texted a link to the page for that, which keeps working. They get it again when they text LINK." : `They were texted a link to Shop's own page, with a code that Shop shows there too. It works for ${linkMinutes} more minutes, and they get a new one when they text LINK.`}]`;
 export const pricingContext = (id: string): string => `[BrowserNet: the price of your purchase ${id} is still being worked out. The owner is asked about it next, so do not request it again.]`;
 
 /** An agent may get the same text twice, after BrowserNet has started anew, and not know what it did the first time. */
@@ -245,12 +245,7 @@ export interface LinkContext {
   why: "first" | "ended" | "asked" | "trouble" | "not_yet" | "restarted";
   /** What waits for it, the newest first. */
   items: Purchase[];
-  /** The page where a connection is made that does not end after an hour. Null when there is none. */
-  lasting: string | null;
 }
-
-/** For an owner who has just seen a connection end. */
-export const lastingText = (page: string): string => `To stay connected, connect Shop on this page instead:\n${page}`;
 
 const beforeDelivery = ({ price, currency }: Listing, quantity: number): string => `${formatMoney(price, currency)} ${quantity > 1 ? "each " : ""}before delivery and taxes`;
 
@@ -280,7 +275,7 @@ export function waitingText(items: Purchase[], pickerOf: (purchase: Purchase) =>
   const price = only === undefined || others.length > 0 || only.listing === null ? null : beforeDelivery(only.listing, only.request.quantity);
   const details = [...(picker === null ? [] : [`picked by ${agentNamed(picker)}`]), ...(price === null ? [] : [price])];
   const what = `${capital(namesOf(items))}${details.length === 0 ? "" : ` (${details.join(", ")})`}`;
-  const choices = [missing === null ? "LINK for a new link" : "DONE when I should try again", `NO to drop ${droppable(items)}`, ...(search === null ? [] : [`SEARCH to look for "${theirWords(search, 60)}" instead`])];
+  const choices = [missing === null ? "LINK for a link" : "DONE when I should try again", `NO to drop ${droppable(items)}`, ...(search === null ? [] : [`SEARCH to look for "${theirWords(search, 60)}" instead`])];
   return `${what} ${are(items)} waiting for your Shop account.${missing === null ? "" : ` ${theirSentence(missing, 300)}`} Text ${choices.slice(0, -1).join(", ")}, or ${choices.at(-1)}.`;
 }
 
@@ -298,7 +293,7 @@ export function droppedText(item: Purchase, others: Purchase[]): string {
 }
 
 export const helpWhileWaiting = (items: Purchase[], helper: string | null): string =>
-  `${capital(namesOf(items))} ${are(items)} waiting for your Shop account. LINK gets you a new link for it, DONE has me look again, and NO drops ${droppable(items)}. STOP ends all texts from me.${helper === null ? "" : ` Text anything else in your own words, and ${agentNamed(helper)} answers.`} Nothing is bought before your YES.`;
+  `${capital(namesOf(items))} ${are(items)} waiting for your Shop account. LINK gets you a link for it, DONE has me look again, and NO drops ${droppable(items)}. STOP ends all texts from me.${helper === null ? "" : ` Text anything else in your own words, and ${agentNamed(helper)} answers.`} Nothing is bought before your YES.`;
 
 const WHY_LINK: Record<LinkContext["why"], string> = {
   first: "I need your Shop account to know where to deliver and what it costs in full. Connect it here:",
@@ -314,15 +309,24 @@ const inMinutes = (minutes: number): string => (minutes === 1 ? "1 minute" : `${
 const orDrop = (items: Purchase[]): string => (items.length === 0 ? "" : `, or NO to drop ${droppable(items)}`);
 
 /** Asks the owner to connect Shop. The link is on a line of its own, and the code tells it from a stranger's. */
-export function linkText({ signIn: { url, code }, minutes, intro, why, items, lasting }: LinkContext): string {
+export function linkText({ signIn: { url, code }, minutes, intro, why, items }: LinkContext): string {
   return [
     `${intro}${intro === "" ? "" : " "}${WHY_LINK[why]}`,
     url,
     ...(code === null ? [] : [`Only allow it if Shop shows the code ${theirWords(code, 40)}.`]),
     `${items.length === 0 ? "" : `I then go on with your ${items.length === 1 ? "item" : "items"} by myself. `}The link works for ${inMinutes(minutes)}. Text LINK for a new one${orDrop(items)}.`,
-    ...(why === "ended" && lasting !== null ? [lastingText(lasting)] : []),
   ].join("\n");
 }
+
+/** The same with BrowserNet's own page, which always works and makes a connection that lasts. */
+export function pageLinkText(page: string, { intro, why, items }: Pick<LinkContext, "intro" | "why" | "items">): string {
+  const goesOn = items.length === 0 ? "" : `, and I go on with your ${items.length === 1 ? "item" : "items"} by myself`;
+  return `${intro}${intro === "" ? "" : " "}${why === "trouble" ? "Here is the link again. If it does not open, copy it into Safari:" : WHY_LINK[why]}\n${page}\nIt stays connected from then on${goesOn}. Text LINK to get this link again${orDrop(items)}.`;
+}
+
+/** For an owner whose orders cannot be followed any more. */
+export const blindText = (page: string | null): string =>
+  `Shop has ended our connection, so I cannot see news about your orders, such as a cancellation. ${page === null ? "Text LINK to connect it again." : `Connect it again here:\n${page}`}`;
 
 /** `minutes` is how long Shop keeps the connection. Null when it lasts. */
 export function connectedText(minutes: number | null, then: "price" | "question" | "nothing"): string {
@@ -506,13 +510,12 @@ export const SAY = {
   connected: "Shop is connected. Text me what you want.",
   connectedAlready: "Shop is connected.",
   gettingPrice: "Shop is connected, and I am getting the full price. Give me a moment.",
-  waitsForShop: "OK. I go on by myself as soon as Shop is connected. Text LINK for a new link.",
-  aboutShop: "Many online stores use Shop for their checkout. I need your account there to know where to deliver and what it costs. My link opens Shop's own page, and I never see your password. No account yet? Make one in the Shop app first. Text LINK for a new link, or NO to drop the item.",
+  waitsForShop: "OK. I go on by myself as soon as Shop is connected. Text LINK for a link.",
+  aboutShop: "Many online stores use Shop for their checkout. I need your account there to know where to deliver and what it costs. You sign in on Shop's own page, and I never see your password. No account yet? Make one in the Shop app first. Text LINK for a link, or NO to drop the item.",
   waitedTooLong: "Your Shop account was not ready for a whole day, so I dropped the item. Text me again if you still want it.",
   noLink: "I could not get a link from Shop just now. Text LINK to try again.",
-  shopFirst: "I need your Shop account for that. Text LINK for a new link, or NO to drop the item.",
+  shopFirst: "I need your Shop account for that. Text LINK for a link, or NO to drop the item.",
   otherCode: "Then do not allow it. Somebody else may be behind that page. Text LINK for a new link, and only allow it if Shop shows the code from my text.",
-  blind: "Shop has ended our connection, so I cannot see news about your orders, such as a cancellation. Text LINK to connect it again.",
   onlyText: "I can only read words. Please type it.",
   signInCode: "That is a code for signing in to BrowserNet, so I removed it. It goes into the page that asked for it, and nobody else should ever see it.",
   plainAnswer: "I only take a plain answer to that. Reply YES to buy it or NO to turn it down.",

@@ -260,15 +260,14 @@ async function live(browser: Browser, app: App, shop: FakeShop): Promise<void> {
     await page.goto(app.consoleUrl);
     await page.getByRole("heading", { name: "1 purchase waits for your Shop account" }).waitFor();
     await page.getByRole("link", { name: "Go to Connections" }).click();
+    const other = await page.context().newPage();
+    await other.goto(`${app.consoleUrl}/connections`);
     await page.getByRole("button", { name: "Connect Shop" }).click();
-    const opened = page.waitForEvent("popup");
-    await page.getByRole("link", { name: "Open Shop" }).click();
-    const popup = await opened;
-    await popup.waitForURL(`${app.consoleUrl}/connections`);
-    check("live: Shop leads back to the console", await popup.getByText(ADDRESS.street_address).isVisible());
-    await popup.close();
-    await page.getByText(ADDRESS.street_address).waitFor({ timeout: 20_000 });
-    check("live: the first page notices the finished sign-in by itself", true);
+    await page.waitForURL(`${app.consoleUrl}/connections/shop`);
+    check("live: one press leads to Shop, and Shop leads back", await page.getByText(ADDRESS.street_address).isVisible());
+    await other.getByText(ADDRESS.street_address).waitFor({ timeout: 20_000 });
+    await other.close();
+    check("live: another page notices the finished sign-in by itself", true);
 
     await settle(tools, id, ["awaiting_approval"]);
     check("live: the same purchase goes on by itself after that", true);
@@ -319,9 +318,7 @@ async function play(browser: Browser, app: App, shop: FakeShop): Promise<void> {
   await page.goto(`${app.consoleUrl}/connections`);
   check("play: every page says what it is", (await page.locator(".mode").innerText()) === "Play money: real stores, but nothing is really bought");
   await page.getByRole("button", { name: "Connect Shop" }).click();
-  const opened = page.waitForEvent("popup");
-  await page.getByRole("link", { name: "Open Shop" }).click();
-  await (await opened).waitForURL(`${app.consoleUrl}/connections`);
+  await page.waitForURL(`${app.consoleUrl}/connections/shop`);
   await page.getByText(ADDRESS.street_address).waitFor({ timeout: 20_000 });
   await page.goto(`${app.consoleUrl}/texts`);
   await page.getByLabel("Your text").fill("wool socks under $30");
@@ -502,6 +499,43 @@ async function answeredByOwnAgent(page: Page, app: App, photon: FakePhoton, phon
   }
 }
 
+/** Everything after connecting an agent, on a phone that has never opened BrowserNet: from the first text to the receipt. */
+async function onlyByText(browser: Browser, app: App, photon: FakePhoton, phone: string, label: string): Promise<void> {
+  const { defaultBrowserType: _, ...iphone } = devices["iPhone 15"];
+  photon.receive("wool socks under $30", { from: phone });
+  const asked = await until(photon, phone, /\/connections\/shop\n/);
+  const link = /https:\S+/.exec(asked)?.[0] ?? "";
+  check(`${label}: the text about Shop leads to BrowserNet's own page`, link === `${app.consoleUrl}/connections/shop`, asked);
+  const { page, problems } = await newPage(browser, app, iphone);
+  await page.goto(link);
+  await page.getByLabel("Your phone number").fill(phone);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByRole("heading", { name: "Enter your code" }).waitFor();
+  await page.getByLabel("The code").fill(CODE.exec(await until(photon, phone, CODE))?.[1] ?? "");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("heading", { name: "Connect Shop", exact: true }).waitFor();
+  await look(page, `${label}-text-1-shop`);
+  const early = await newPage(browser, app, { ...iphone, javaScriptEnabled: false });
+  await early.page.context().addCookies(await page.context().cookies());
+  await early.page.goto(link);
+  await early.page.getByRole("button", { name: "Connect Shop" }).click();
+  check(`${label}: a press before the scripts are there leads to a link to Shop`, ((await early.page.getByRole("link", { name: "Open Shop" }).getAttribute("href")) ?? "").includes("/oauth/authorize?"));
+  await early.page.context().close();
+  await page.reload();
+  await page.getByRole("button", { name: "Stop connecting" }).click();
+  await page.getByRole("button", { name: "Connect Shop" }).click();
+  await page.getByRole("heading", { name: "Shop is connected" }).waitFor();
+  await look(page, `${label}-text-2-connected`);
+  check(`${label}: and back to the texts`, ((await page.getByRole("main").getByRole("link").first().getAttribute("href")) ?? "").startsWith("sms:+"));
+  await until(photon, phone, /Buy it\? Reply YES, NO or CHEAPER\./);
+  // It lasts, so nothing is said about an end.
+  check(`${label}: the connection from a text lasts`, photon.textsTo(phone).includes("Shop is connected. I am getting the full price now."));
+  photon.receive("YES", { from: phone });
+  await until(photon, phone, /^Done with play money: /);
+  check(`${label}: from the first text to the receipt, with one link`, problems.length === 0, problems.join(" | "));
+  await page.context().close();
+}
+
 /** Two people on one BrowserNet, with nothing replaced but Shop, the service that carries the texts and the network in front. */
 async function people(browser: Browser, app: App, shop: FakeShop, photon: FakePhoton, label: string): Promise<void> {
   const [ANN, BEN] = ["+14155550111", "+14155550122"];
@@ -566,8 +600,14 @@ async function people(browser: Browser, app: App, shop: FakeShop, photon: FakePh
   // Left open while everything else happens in other windows.
   const start = await page.context().newPage();
   await start.goto(app.consoleUrl);
-  await start.getByRole("link", { name: app.front === null ? "Another agent" : "Claude, ChatGPT or another" }).waitFor();
-  check(`${label}: the first page has the line that connects an own agent`, (await start.locator(".copy").innerText()).includes("/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs --stay"));
+  await start.getByText(/Which AI do you use\?$/).waitFor();
+  check(`${label}: the first page offers what works in any browser when it can be reached`, (await start.getByText("ChatGPT", { exact: true }).count()) === (app.front === null ? 0 : 1));
+  for (const name of app.front === null ? ["I do not have one"] : ["Claude", "I do not have one"]) {
+    await start.getByText(name, { exact: true }).click();
+    await look(start, `${label}-start-${name.replaceAll(" ", "-").toLowerCase()}`);
+  }
+  await start.getByText("Claude Code, Codex, OpenCode or OpenClaw").click();
+  check(`${label}: the first page has the line that connects an own agent`, (await start.locator("details[open] .copy").first().innerText()).includes("/agent.mjs -o ~/browsernet-agent.mjs && node ~/browsernet-agent.mjs --stay"));
 
   const agent = new AgentApp("Ann's Agent", await freePort());
   const { tools, close } = await connect(app, page, "Ann's Agent", agent, async (address) => {
@@ -616,9 +656,7 @@ async function people(browser: Browser, app: App, shop: FakeShop, photon: FakePh
     await again.close();
 
     await page.getByRole("button", { name: "Connect Shop" }).click();
-    const opened = page.waitForEvent("popup");
-    await page.getByRole("link", { name: "Open Shop" }).click();
-    await (await opened).waitForURL(`${app.consoleUrl}/connections`);
+    await page.waitForURL(`${app.consoleUrl}/connections/shop`);
     await page.getByText(ADDRESS.street_address).waitFor({ timeout: 20_000 });
     await start.getByText("Everything is connected.").waitFor();
     await look(start, `${label}-ann-5-start-ready`);
@@ -673,6 +711,8 @@ async function people(browser: Browser, app: App, shop: FakeShop, photon: FakePh
     await ben.page.getByLabel("The code").fill(CODE.exec(await until(photon, BEN, CODE))?.[1] ?? "");
     await ben.page.getByRole("button", { name: "Sign in" }).click();
     await ben.page.getByRole("heading", { name: "Your account" }).waitFor();
+
+    if (app.front !== null) await onlyByText(browser, app, photon, BEN, label);
 
     // A page that is open somewhere else notices that it was signed out.
     const second = await page.context().newPage();

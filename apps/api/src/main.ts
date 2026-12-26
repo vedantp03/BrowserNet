@@ -59,6 +59,8 @@ const EnvironmentSchema = z.object({
   BROWSERNET_DATABASE_URL: DatabaseUrlSchema.optional(),
   /** For many people only: where they find it on the internet. Something in front has to do the HTTPS, and pass everything on to the port. */
   BROWSERNET_PUBLIC_URL: OriginSchema.refine((url) => url.startsWith("https://"), "must begin with https://").optional(),
+  /** For many people only: what they pay with. It has no default, because either would be a bad surprise to somebody who meant the other. */
+  BROWSERNET_MONEY: z.enum(["play", "real"]).optional(),
   BROWSERNET_PUBLIC_PORT: z.coerce.number().int().min(1).max(65_535).default(8080),
   /** The header in which what is in front says who the visitor is. It must not let visitors set it themselves. */
   BROWSERNET_MAX_DAILY_MB: z.coerce.number().int().min(100).max(1_000_000).optional(),
@@ -111,11 +113,17 @@ if (args === null) {
 } else if (environment.data.BROWSERNET_PUBLIC_URL !== undefined && (!args.accounts || !args.ownConsole)) {
   console.error("BrowserNet did not start. Only one with accounts and its console can be on the internet: npm run accounts");
   process.exitCode = 1;
+} else if (args.accounts && !args.playMoney && environment.data.BROWSERNET_MONEY === undefined) {
+  console.error("BrowserNet did not start. Say what people pay with: BROWSERNET_MONEY has to be play or real.");
+  process.exitCode = 1;
+} else if (environment.data.BROWSERNET_MONEY !== undefined && (!args.accounts || (args.playMoney && environment.data.BROWSERNET_MONEY === "real"))) {
+  console.error(args.accounts ? "BrowserNet did not start. BROWSERNET_MONEY=real and --play-money are not possible together." : "BrowserNet did not start. BROWSERNET_MONEY is only for one with --accounts.");
+  process.exitCode = 1;
 } else {
   const { BROWSERNET_WALLET: wallet, BROWSERNET_LINK_CLI: linkCli, BROWSERNET_COUNTRY: country, BROWSERNET_CURRENCY: currency, BROWSERNET_MAX_PURCHASE: maxPurchase, BROWSERNET_MAX_DAY: maxDay, BROWSERNET_BLOCKED_STORES: blockedStores, SHOP_CLIENT_ID: clientId, SHOP_CLIENT_SECRET: clientSecret, PHOTON_PROJECT_ID: projectId, PHOTON_API_KEY: apiKey, BROWSERNET_SECRET_KEY: key, BROWSERNET_DATABASE_URL: databaseUrl, BROWSERNET_PUBLIC_URL: publicUrl, BROWSERNET_PUBLIC_PORT: publicPort, BROWSERNET_VISITOR_HEADER: visitorHeader = null, BROWSERNET_MAX_DAILY_MB: maxDailyMb } = environment.data;
   const internet: Internet | undefined = publicUrl === undefined ? undefined : { url: publicUrl, port: publicPort, visitorHeader, maxDailyBytes: maxDailyMb === undefined ? null : maxDailyMb * 1_000_000 };
   const photon = projectId !== undefined && apiKey !== undefined && { photon: { projectId, apiKey } };
-  const stores = { playMoney: args.playMoney, country, currency, perPurchaseCap: minorUnits(maxPurchase, currency), dailyCap: minorUnits(maxDay, currency), blockedStores, ...(clientId !== undefined && clientSecret !== undefined && { shopRegistration: { clientId, clientSecret } }) };
+  const stores = { playMoney: args.playMoney || environment.data.BROWSERNET_MONEY === "play", country, currency, perPurchaseCap: minorUnits(maxPurchase, currency), dailyCap: minorUnits(maxDay, currency), blockedStores, ...(clientId !== undefined && clientSecret !== undefined && { shopRegistration: { clientId, clientSecret } }) };
   await runUntilSignal({
     dataDir: resolve(import.meta.dirname, "../../../.data"),
     consolePort: args.ownConsole ? CONSOLE_PORT : null,

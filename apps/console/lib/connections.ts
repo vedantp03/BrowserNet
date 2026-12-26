@@ -4,6 +4,7 @@ import { desktopConfig } from "./agent-apps.ts";
 import { AgentIdSchema, type ApiProblem, type ApiResult, ConnectIdSchema, type OwnerApi } from "./api.ts";
 import type { Problem } from "./copy.ts";
 import { checkSameOrigin, type HeaderReader } from "./request-guard.ts";
+import { safeLink } from "./text.ts";
 import { UNCLEAR } from "./unclear.ts";
 
 export type ActionResult<T = null> = { kind: "done"; value: T } | { kind: "refused"; message: string };
@@ -32,7 +33,9 @@ export async function run<T, V>(headers: HeaderReader, source: ApiSource, work: 
   return result.ok ? { kind: "done", value: value(result.data) } : refused(explain(result.problem, gone));
 }
 
-export const connectStore = (headers: HeaderReader, source: ApiSource) => run(headers, source, (api) => api.connectStore(), () => null);
+/** Its value is where to go on right away. A sign-in with a code has none, because the owner has to see the code first. */
+export const connectStore = (headers: HeaderReader, source: ApiSource): Promise<ActionResult<string | null>> =>
+  run(headers, source, (api) => api.connectStore(), ({ signIn }) => (signIn === null || signIn.code !== null ? null : (safeLink(signIn.url)?.href ?? null)));
 export const disconnectStore = (headers: HeaderReader, source: ApiSource) => run(headers, source, (api) => api.disconnectStore(), () => null);
 
 export async function sendText(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
@@ -70,16 +73,33 @@ export async function chooseHelper(headers: HeaderReader, form: FormData, source
 }
 
 /** People also paste the whole command that Claude shows as an example, so both are looked for in all of it. */
+const TASK_ID = "trig_[A-Za-z0-9_-]{1,100}";
+/** What Claude calls the Fire URL, the address of the task's own page, or only its ID. A phone shows the first one nowhere. */
+const FIRE_URL = new RegExp(`https://api\\.anthropic\\.com/v1/claude_code/routines/(${TASK_ID})/fire(?![\\w/-])`);
+/** Also without https://, which some browsers leave out. A link that was cut short ends with dots and names another task. */
+const TASK_PAGE = new RegExp(`(?:https://|(?<![\\w.@/:-]))claude\\.ai/(?:[\\w-]+/)+(${TASK_ID})/?(?![\\w/…-]|\\.\\.)`, "i");
+/** By itself, or with the marks around it that come along from a sentence. */
+const ONLY_ID = new RegExp(`^["'“‘(<]?(${TASK_ID})[.,;"'”’)>]{0,2}$`);
+/** Far more than Claude shows. Looking through a text without end would keep everybody else waiting. */
+const MAX_PASTED = 4_000;
+
+/** Where a task is started, from whatever the owner has copied about it. Always at Anthropic, because the token goes there. */
+function startAddress(fields: string[]): string | null {
+  const id = [FIRE_URL, TASK_PAGE, ONLY_ID].flatMap((link) => fields.map((field) => link.exec(field)?.[1])).find((found) => found !== undefined);
+  return ClaudeTaskSchema.shape.address.safeParse(`https://api.anthropic.com/v1/claude_code/routines/${id}/fire`).data ?? null;
+}
+
 export async function wakeByTask(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {
   const agentId = AgentIdSchema.safeParse(form.get("agentId"));
   if (!agentId.success) return refused("This request was incomplete, so it was not sent.");
-  const [first, second] = [form.get("token"), form.get("address")].map((field) => (typeof field === "string" ? field.trim() : ""));
-  const given = `${first}\n${second}`;
-  const token = ClaudeTaskSchema.shape.token.safeParse(/sk-ant-[\w-]+/.exec(given)?.[0]);
+  const fields = [form.get("token"), form.get("address")].map((field) => (typeof field === "string" ? field.trim() : ""));
+  if (fields.some(({ length }) => length > MAX_PASTED)) return refused("This is too long. Paste only the token and the link.");
+  const [first, second] = fields;
+  const token = ClaudeTaskSchema.shape.token.safeParse(/sk-ant-[\w-]+/.exec(fields.join("\n"))?.[0]);
   if (!token.success) return refused(`${first === "" ? "The token is missing." : "This is not a token from Claude."} It begins with sk-ant- and is shown once, when you make it.`);
-  const address = ClaudeTaskSchema.shape.address.safeParse(/https:\/\/api\.anthropic\.com\/[\w/-]+\/fire(?![\w/-])/.exec(given)?.[0]);
-  if (!address.success) return refused(`${second === "" ? "The Fire URL is missing." : "This is not a Fire URL from Claude."} It begins with https://api.anthropic.com and ends with /fire.`);
-  return runAnswered(headers, source, (api) => api.wakeByTask({ agentId: agentId.data, address: address.data, token: token.data }));
+  const address = startAddress(fields);
+  if (address === null) return refused(`${second === "" ? "The link to the task is missing." : "This is not a link to a task in Claude, or not all of it."} It looks like https://claude.ai/code/routines/trig_… and is the address of the task’s own page.`);
+  return runAnswered(headers, source, (api) => api.wakeByTask({ agentId: agentId.data, address, token: token.data }));
 }
 
 export async function disconnectAgent(headers: HeaderReader, form: FormData, source: ApiSource): Promise<ActionResult> {

@@ -24,6 +24,18 @@ interface Place {
 function Choices({ options, mcpUrl }: { options: TextHelperOption[] } & Place) {
   const programs = options.filter(({ kind }) => kind === "program");
   const agents = options.filter(({ kind }) => kind === "agent");
+  // On the internet, somebody may only have a phone, so what needs a terminal comes last there.
+  const isOnline = mcpUrl !== null && isOnInternet(mcpUrl);
+  const oneLine = mcpUrl !== null && (
+    <div className={isOnline ? "way only-mouse" : "way"}>
+      <h3>{PROGRAMS}</h3>
+      <p>Run this line once in a terminal on your computer, and choose Connect on the page that opens. Your agent answers from then on, whenever that computer is awake and you are logged in there. It uses your own plan, and gets no tools but BrowserNet’s.</p>
+      <CopyText text={answerCommand(mcpUrl)} label="Let an agent on your computer answer" />
+      <p className="note">
+        {NEEDS} The same line again brings the newest version, and asks which agent you want if there are several. To stop it: {unbroken(stopCommand(mcpUrl))}
+      </p>
+    </div>
+  );
   return (
     <>
       {programs.length > 0 && (
@@ -37,16 +49,7 @@ function Choices({ options, mcpUrl }: { options: TextHelperOption[] } & Place) {
           {programs.map(({ id, problem }) => problem !== null && <p key={id} className="callout">{problem}</p>)}
         </div>
       )}
-      {mcpUrl !== null && (
-        <div className="way">
-          <h3>{PROGRAMS}</h3>
-          <p>Run this line once in a terminal on your computer, and choose Connect on the page that opens. Your agent answers from then on, whenever that computer is awake and you are logged in there. It uses your own plan, and gets no tools but BrowserNet’s.</p>
-          <CopyText text={answerCommand(mcpUrl)} label="Let an agent on your computer answer" />
-          <p className="note">
-            {NEEDS} The same line again brings the newest version, and asks which agent you want if there are several. To stop it: {unbroken(stopCommand(mcpUrl))}
-          </p>
-        </div>
-      )}
+      {!isOnline && oneLine}
       {agents.length > 0 && (
         <div className="way">
           <h3>An agent that is already connected</h3>
@@ -55,7 +58,7 @@ function Choices({ options, mcpUrl }: { options: TextHelperOption[] } & Place) {
           ) : agents.some(({ app }) => app !== null) ? (
             <p>Choose it here. This page then shows what is left to do, so that it can answer whenever you text.</p>
           ) : mcpUrl !== null && agents.every(isFromProgram) ? (
-            <p>Choose it here, and start it again with the line above if its computer is awake.</p>
+            <p>Choose it here, and start it on its computer with the same line as before.</p>
           ) : (
             <p>Choose it here. Then tell it in its own app: “{TELL_AGENT}”. It answers for as long as it listens, and a chat app may stop that by itself after a while.</p>
           )}
@@ -77,6 +80,7 @@ function Choices({ options, mcpUrl }: { options: TextHelperOption[] } & Place) {
           </Link>
         </div>
       )}
+      {isOnline && oneLine}
     </>
   );
 }
@@ -100,7 +104,8 @@ const TROUBLE: Record<NonNullable<TextHelperOption["app"]>, Record<WakeTrouble, 
 };
 const AGAIN = { claude: "Set up the task in Claude again", chatgpt: "Have ChatGPT watch for your texts again" } as const;
 
-function WakeSetup({ option, app }: { option: TextHelperOption; app: NonNullable<TextHelperOption["app"]> }) {
+/** What is left to do before BrowserNet can wake this agent. */
+export function WakeSetup({ option, app }: { option: TextHelperOption; app: NonNullable<TextHelperOption["app"]> }) {
   return (
     <div className="way">
       <Steps steps={WAKE_STEPS[app]} of={nameOf(option)} />
@@ -137,7 +142,7 @@ function Chosen({ option, mcpUrl }: { option: TextHelperOption } & Place) {
         ) : (
           <p className="callout">
             {option.app !== null
-              ? "One thing is left to set up. This agent only works while somebody talks to it in its app, so BrowserNet has to be able to wake it when you text. Until then BrowserNet answers by simple rules."
+              ? `One thing is left to set up. This agent only works while somebody talks to it in its app, so BrowserNet has to be able to wake it when you text.${option.app === "claude" ? " This needs a paid Claude plan." : ""} Until then BrowserNet answers by simple rules.`
               : "It is not listening right now, so BrowserNet answers by simple rules until it is back."}
           </p>
         )}

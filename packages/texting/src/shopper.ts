@@ -3,7 +3,7 @@ import { type Actor, CatalogError, formatMoney, isPlayMoney, type PhoneStatus, t
 import { HelperError, type TextHelper } from "./helper.ts";
 import { isAboutItem, isAboutTrust, isImpatient, isClearlySearch, isPlainTrait, isQuestion, isRejection, isSlipOfNo, namedIn, type Reading, readAboutShop, readPlainWord, readText, refined, type Search } from "./read.ts";
 import { type Candidate, type Heard, NEW_STATE, type SearchState, type State, StateSchema } from "./state.ts";
-import { accountContext, agentAwakeText, type AgentAnswers, agentConnectedText, agentLostText, agentNamed, agentsReason, connectedText, doneText, droppedText, earlierContext, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, lastingText, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, ownSearchContext, pickedText, nextContext, pricingContext, questionForAgent, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, trustText, wakingText, waitingText, welcomeText, withdrawnText } from "./wording.ts";
+import { accountContext, agentAwakeText, type AgentAnswers, agentConnectedText, agentLostText, agentNamed, agentsReason, blindText, connectedText, doneText, droppedText, earlierContext, helperContext, helperText, helperTrouble, helpWhileWaiting, helpWith, holdContext, itemOf, itemWords, type LinkContext, linkOverText, linkText, missingText, newsOf, noPriceText, notThereText, nothingFor, otherHoldContext, ownSearchContext, pageLinkText, pickedText, nextContext, pricingContext, questionForAgent, questionText, quoted, reminderText, sameLinkText, SAY, searchText, stillWaiting, tellTheAgent, theirWords, trustText, wakingText, waitingText, welcomeText, withdrawnText } from "./wording.ts";
 
 export interface TextShopperOptions {
   service: PurchaseService;
@@ -23,8 +23,8 @@ export interface TextShopperOptions {
   phone?: () => PhoneStatus | null;
   /** The page with the owner's connections, if they can open it from their phone. */
   connectionsUrl?: string | null;
-  /** The same page, if Shop also stays connected when they connect it there. */
-  lastingConnectUrl?: string | null;
+  /** The page where they connect Shop so that it stays connected. Without one, they get links to Shop's own page, for an hour. */
+  connectPageUrl?: string | null;
   /** Holds the owner's address and payment links, so it must be private to them. */
   store: { load(): Promise<unknown>; save(value: unknown): Promise<void> };
   clock?: () => number;
@@ -85,6 +85,8 @@ const TOO_FAST_MS = 5_000;
 const JUST_ENDED_MS = 60_000;
 /** A link that the owner has already is only pointed to when it still works for this long. */
 const LINK_LEAST_MS = 5 * 60_000;
+/** The link to BrowserNet's own page keeps working. This is only how long "done" is about it when nothing waits. */
+const PAGE_LINK_MS = 15 * 60_000;
 /** Shop is asked every five seconds whether the owner has approved. */
 const APPROVAL_MS = 8_000;
 /** After this, "done" no longer means that the owner has connected Shop. */
@@ -115,7 +117,7 @@ const defaultReport = (context: string, error: unknown): void => console.error(`
  * agent answers when there is one, and fixed rules do otherwise. A yes, a no and a stop never reach the agent.
  */
 export async function openTextShopper(options: TextShopperOptions): Promise<TextShopper> {
-  const { service, catalog, account = null, owner, limit, agentName, helper = () => null, holdsCode = () => false, phone = () => null, connectionsUrl = null, lastingConnectUrl = null, store, clock = Date.now, approvalMs = APPROVAL_MS, report = defaultReport } = options;
+  const { service, catalog, account = null, owner, limit, agentName, helper = () => null, holdsCode = () => false, phone = () => null, connectionsUrl = null, connectPageUrl = null, store, clock = Date.now, approvalMs = APPROVAL_MS, report = defaultReport } = options;
   const agent: Actor = { kind: "agent", id: TEXT_AGENT.id };
   const saved = StateSchema.safeParse(await store.load());
   const state: State = saved.data ?? structuredClone(NEW_STATE);
@@ -601,12 +603,16 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
 
   /** Texts a link that connects Shop from any device. `items` is what waits for it, the newest first. */
   async function sendLink(from: StoreAccount, why: LinkContext["why"], items: Purchase[], intro = ""): Promise<void> {
+    if (connectPageUrl !== null) {
+      state.linkUntil = clock() + PAGE_LINK_MS;
+      return sayAboutShop(pageLinkText(connectPageUrl, { intro, why, items }));
+    }
     // Whoever asks for a link has no use for the one before.
     const { signIn } = await untilAborted(from.connect({ onAnyDevice: true, isNew: why === "asked" || why === "trouble" }), closing.signal);
     state.linkUntil = null;
     if (signIn === null) return sayAboutShop(`${intro}${intro === "" ? "" : " "}${SAY.noLink}`);
     state.linkUntil = Date.parse(signIn.expiresAt);
-    sayAboutShop(linkText({ signIn, minutes: minutesUntil(state.linkUntil), intro, why, items, lasting: lastingConnectUrl }));
+    sayAboutShop(linkText({ signIn, minutes: minutesUntil(state.linkUntil), intro, why, items }));
   }
 
   /** Says what waits and what the owner can do about it. `wanted` is what they may have meant to look for. */
@@ -633,7 +639,8 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       state.connection = connectedAt;
       return sayAboutShop(missingText(intro, first.hold.message, held));
     }
-    if (state.linkUntil !== null && state.linkUntil - clock() > LINK_LEAST_MS) return sayAboutShop(sameLinkText(intro, held));
+    // The page always works, and a link from hours ago is hard to find again.
+    if (connectPageUrl === null && state.linkUntil !== null && state.linkUntil - clock() > LINK_LEAST_MS) return sayAboutShop(sameLinkText(intro, held));
     await sendLink(from, at === "expired" ? "ended" : "first", held, intro);
   }
 
@@ -699,16 +706,19 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
     const since = clock() - FOLLOWED_MS;
     const followed = await service.listPurchases(owner, { states: ["submitted", "handed_off", "confirmed"], limit: RECENT });
     if (followed.some((purchase) => !isPlayMoney(purchase) && purchase.order?.shipment?.status !== "delivered" && Date.parse(purchase.updatedAt) > since)) {
-      say(lastingConnectUrl === null ? SAY.blind : `${SAY.blind} ${lastingText(lastingConnectUrl)}`);
+      say(blindText(connectPageUrl));
+      if (connectPageUrl !== null) state.linkUntil = clock() + PAGE_LINK_MS;
       await remindAnew();
     }
   }
 
-  /** A link only works for as long as the BrowserNet that made it runs. */
+  /** A link to Shop's own page only works for as long as the BrowserNet that made it runs. */
   async function resumeLink(from: StoreAccount): Promise<void> {
     if (state.linkUntil === null || state.muted) return;
     const now = await statusOf(from);
     if (now.state === "connected") return void (await noteConnected(now));
+    // Kept, so that whoever uses the page a day later still hears that it worked.
+    if (connectPageUrl !== null) return;
     if (state.linkUntil <= clock()) {
       state.linkUntil = null;
       return;
@@ -756,8 +766,8 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       return true;
     }
     if ((said === "code" || said === "other_code") && isLinkOut()) {
-      // The same link again, because a new one would have another code than the page that the owner looks at.
-      if (said === "code") await sendLink(account, "not_yet", held);
+      // The same link again, because a new one would have another code than the page that the owner looks at. BrowserNet's own page has none.
+      if (said === "code" || connectPageUrl !== null) await sendLink(account, "not_yet", held);
       else sayAboutShop(SAY.otherCode);
       await remindAnew();
       return true;
@@ -800,7 +810,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       return true;
     }
     // An agent can answer the rest better, and fixed rules would search a store for it.
-    if (word === "thanks" ? turn !== null : helper() !== null) return false;
+    if (word === "thanks" ? turn !== null || onHold.length === 0 : helper() !== null) return false;
     // Once Shop is connected, nothing goes on by itself, and the owner has to hear what is missing.
     if (onHold.length > 0 && (await statusOf(account)).state === "connected") await sayWaiting(account, onHold);
     else if (said === "trouble") await sendLink(account, "trouble", onHold);
@@ -880,7 +890,7 @@ export async function openTextShopper(options: TextShopperOptions): Promise<Text
       const open = asked?.state === "awaiting_approval" ? asked : null;
       const lines = state.unanswered.slice(0, given).map(({ from, text }) => (from === "owner" ? `The owner texts: ${text}` : `[BrowserNet: ${text} ${OFFER_ANOTHER}]`));
       const context = [
-        ...(account === null ? [] : [accountContext(isConnected, linkUntil !== null && isLinkOut() ? minutesUntil(linkUntil) : null)]),
+        ...(account === null ? [] : [accountContext(isConnected, linkUntil === null || !isLinkOut() ? null : connectPageUrl !== null ? "page" : minutesUntil(linkUntil))]),
         ...state.notes.slice(0, notes).map((text) => `[BrowserNet: ${text}]`),
         ...(state.search === null || isSearchOnHold || isSearchAsked() ? [] : [ownSearchContext(state.search.search, limit.currency)]),
         ...(open === null ? [] : [helperContext(open, open.agentId === agentOfOwner.agentId ? "theirs" : isSearchAsked() ? "browsernet" : "another")]),
